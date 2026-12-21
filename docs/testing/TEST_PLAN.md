@@ -7,6 +7,18 @@
 - Desktop/security Node tests: API allowlist; exact origin; packaged file URL; bounded restart backoff; loopback Vite, public preview without backend proxy, token not exposed in preload, single backend owner.
 - Strict TypeScript, Vite production build, npm dependency audit.
 
+## Етап 03 — Ledger
+
+- Golden vectors із зафіксованими очікуваними Decimal балансами: opening entry та внутрішнє резервування з 8 fractional digits.
+- Дебет/кредит балансується окремо за кожним активом; активи різних валют ніколи не взаємозаліковуються.
+- Відхилити float, NaN/Infinity, від'ємний/нульовий/надмірний масштаб, duplicate account/asset, невідомий тип рахунку та незбалансований запис без побічних змін.
+- Повторний і конкурентний idempotency key не впливає на баланс удруге; той самий ключ з іншим payload має conflict.
+- Журнал і рахунки append-only; перевірити rollback при account-type conflict.
+- Пошкодити тільки похідний balance projection, підтвердити невдалий audit, rebuild із незмінного журналу, закрити/відкрити БД і повторно звірити balances.
+- Звірити high-precision Decimal golden value без float/округлення.
+
+Поточний набір цих перевірок — `backend/tests/test_ledger.py`. Це автоматичні тести SQLite-модуля, не Windows E2E, не wallet UI, не fee engine та не approval для торгівлі.
+
 ## Інтеграційні перевірки (вимагають дозволеної Binance мережі)
 
 1. `GET /api/health` доступний без токена.

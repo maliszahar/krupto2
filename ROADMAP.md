@@ -5,7 +5,7 @@
 | 00 | Аудит середовища, документація, матриця | середовище і межі позначені verified/user-provided/blocked | `cat HARDWARE_PROFILE.md` | IMPLEMENTED |
 | 01 | Electron + React + TS + Vite + Python API, інтерфейс українською, локальна безпека | health працює; IPC обмежений; застосунок не використовує реальну торгівлю | `npm run typecheck`, backend tests, `npm run build` | IMPLEMENTED; частина тестів у перевірці |
 | 02 | Binance Spot для 5 монет, ціна/Bid/Ask/spread/volume/candles, stale/error UX | live data з офіційного джерела або чесна помилка; немає вигаданих цін | API live check; ручне перемикання монет; network disconnect | IMPLEMENTED; live check BLOCKED/UNVERIFIED поки не перевірений |
-| 03 | Double-entry ledger, Decimal, idempotency, recovery | rebuild balances і дублікати не змінюють баланс | golden/unit/property tests | NOT_STARTED |
+| 03 | Double-entry ledger, Decimal, idempotency, recovery | rebuild balances і дублікати не змінюють баланс | 11 isolated ledger tests: fixed golden balances, atomic per-asset posting, idempotency, immutable journal, repair/reopen | TESTED (sandbox; не app integration/Windows VERIFIED) |
 | 04 | BNB Fee Engine, Net PnL, break-even | golden cases 01–09 та граничні кейси пройдено | незалежні Decimal еталони | NOT_STARTED |
 | 05 | Spot wallet і paper orders | цикл entry/exit, partial fill, журнал узгоджені | integration/replay tests | NOT_STARTED |
 | 06 | Risk manager, stop/TP, аварійні перемикачі | block new exposure, захисний вихід лишається дозволеним | boundary tests | NOT_STARTED |

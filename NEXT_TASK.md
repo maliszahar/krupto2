@@ -1,7 +1,7 @@
 # Наступна конкретна задача
 
-1. Після виправлення запуску через абсолютні Node CLI шляхи перевірити `npm run dev` на Windows-папці з пробілами: Electron GUI, один backend process, authenticated readiness, IPC і контрольоване завершення.
-2. На Windows 11 перевірити setup/start/logging/restart, шляхи з пробілами та Electron GUI; не ставити VERIFIED до фактичного прогону.
-3. У дозволеній користувачем мережі перевірити Binance public REST і зафіксувати, що event time для ticker/book не надається. Не маркувати котирування як точно актуальні без джерельного event timestamp.
-4. Після цих gates розпочати Етап 03: розробити Decimal double-entry ledger, починаючи з окремих незалежних golden tests із повної Master Specification.
+1. Провести окреме review ledger API/schema та незалежних golden vectors; підтвердити, що межі масштабу/precision достатні для майбутнього Spot wallet, не послаблюючи strict Decimal.
+2. Не підключати ledger до user-facing wallet, доки не визначено verified userData database path, backup/restore policy та acceptance на Windows.
+3. Після ledger review перейти до Етапу 04: побудувати окремий fee engine з незалежними expected values із Master Specification cases 01–09, fill-level BNB conversion та комісіями maker/taker. Не використовувати фактичні біржові ставки без джерела/дати.
+4. Windows 11 Electron/startup acceptance і Binance live integration лишаються окремими незакритими gates; не оголошувати їх VERIFIED.
 5. Окремо отримати/зберегти повний Master Specification V3.0 (69 розділів) і деталізувати traceability; поточний `PROJECT_SPEC.md` є контрольованим скороченням, не повним дослівним архівом.

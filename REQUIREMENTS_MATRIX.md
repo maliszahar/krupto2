@@ -17,9 +17,9 @@
 | DATA-001 | P0 / 02 | Показати received-with-unknown-event-time/stale/unavailable | TESTED | API/UI відокремлюють локальний receive time від невідомого event time; live integration UNVERIFIED |
 | DATA-002 | P0 / 02 | UTC timestamps і Kyiv display | IMPLEMENTED | API ISO UTC; UI Kyiv clock |
 | SYS-003 | P0 / 01 | Показувати системні ресурси без вигаданого GPU | IMPLEMENTED | psutil; GPU показує «не перевірено» |
-| TEST-001 | P0 / 01–02 | API, security, market tests | TESTED | 19 Python tests, 4 frontend tests, 9 Node security tests — sandbox; див. TEST_REPORT.md |
+| TEST-001 | P0 / 01–03 | API, security, market і ledger tests | TESTED | 35 Python tests, 5 frontend tests, 9 Node security tests — sandbox; див. TEST_REPORT.md |
 | WIN-001 | P0 / 01 | Подвійне натискання SETUP/START/DIAGNOSTICS на Windows | IMPLEMENTED | scripts/*.bat; фізично на Windows не перевірено |
-| LEDGER-001 | P0 / 03 | Double-entry Decimal ledger з rebuild/idempotency | NOT_STARTED | — |
+| LEDGER-001 | P0 / 03 | Double-entry Decimal ledger з exact balances і rebuild | TESTED | `backend/app/ledger.py`; fixed golden vectors у `backend/tests/test_ledger.py` |
 | FEE-001 | P0 / 04 | Spot/Futures maker/taker і BNB | NOT_STARTED | golden tests очікують реалізації |
 | WALLET-001 | P0 / 05 | Spot virtual wallet та журнал ордерів | NOT_STARTED | — |
 | RISK-001 | P0 / 06 | Незалежні gates і emergency stop | NOT_STARTED | — |
@@ -49,8 +49,8 @@
 | TIME-001 | P0 / 07,10 | `event_time`, `available_at`, UTC та no-lookahead | NOT_STARTED | — |
 | INSTRUMENT-001 | P0 / 07 | Point-in-time реєстр лістингів/делістингів/фільтрів | NOT_STARTED | — |
 | LATENCY-001 | P0 / 02,14 | Вимірювати локальну затримку без хибної оцінки RTT | NOT_STARTED | — |
-| LEDGER-002 | P0 / 03 | Атомарні подвійні проводки, баланс у кількох активах | NOT_STARTED | — |
-| LEDGER-003 | P0 / 03 | Idempotency, аудит, відновлення і reconciliation | NOT_STARTED | — |
+| LEDGER-002 | P0 / 03 | Атомарні подвійні проводки, типізовані рахунки й баланс per asset | TESTED | SQLite BEGIN IMMEDIATE; asset-by-asset double-entry tests |
+| LEDGER-003 | P0 / 03 | Idempotency, immutable journal, audit/rebuild/reopen recovery | TESTED | concurrent duplicate, conflict, immutable triggers, projection repair tests |
 | WALLET-002 | P0 / 04–05 | Spot/Futures/BNB/експерименти ізольовані між собою | NOT_STARTED | — |
 | FEE-002 | P0 / 04 | Maker/Taker, fill-level fee, BNB conversion, rounding | NOT_STARTED | — |
 | FEE-003 | P0 / 04 | Funding/BNB discount та подвійне списання не змішуються | NOT_STARTED | — |
@@ -116,5 +116,5 @@
 Підсумок нижче генерується та перевіряється `scripts/check_requirements.py`; не редагуйте його вручну.
 
 <!-- generated-requirements-summary:start -->
-**Згенеровано перевіркою:** 99 унікальних ID. IMPLEMENTED 17; TESTED 17; IN_PROGRESS 1; NOT_STARTED 42; DEFERRED 20; BLOCKED 2; VERIFIED 0.
+**Згенеровано перевіркою:** 99 унікальних ID. IMPLEMENTED 17; TESTED 20; IN_PROGRESS 1; NOT_STARTED 39; DEFERRED 20; BLOCKED 2; VERIFIED 0.
 <!-- generated-requirements-summary:end -->

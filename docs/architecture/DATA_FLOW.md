@@ -10,4 +10,4 @@
 8. Локальний Vite у dev слухає loopback і не має API proxy. Public sandbox preview слухає зовнішній preview host лише для frontend; backend і token proxy там не запускаються.
 9. Інтерфейс не виконує фінансову бізнес-логіку й не може створювати реальні ордери.
 
-Наразі немає WebSocket, SQLite, order engine, ledger чи forecasting pipeline. Electron runtime/Windows поведінка ще не перевірені.
+Market API/UI зараз не відкривають SQLite й не використовують ledger. Ізольований SQLite/Decimal ledger foundation описаний у `docs/architecture/LEDGER.md`; він не є частиною live data flow. Немає WebSocket, order engine чи forecasting pipeline. Electron runtime/Windows поведінка ще не перевірені.

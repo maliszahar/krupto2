@@ -12,11 +12,12 @@
 - Один backend-власник: Electron Main; Vite loopback-only у локальному dev без token-injecting proxy. Public preview роздає лише UI.
 - Dev orchestration запускає Electron CLI через Node argv без Windows `.cmd` shell shim; шляхи проєкту з пробілами не розбиваються на частини. Vite автоматично обирає наступний вільний loopback порт, а Electron і CSP отримують саме фактичний `127.0.0.1` origin.
 - Authenticated readiness, backend log та bounded supervised restart із backoff 1, 2, 4, 8, 16 секунд (максимум п'ять повторних спроб).
+- Етап 03: ізольований SQLite double-entry journal на Decimal — атомарні per-asset проводки, унікальні idempotency keys, незмінні journal rows, audit/rebuild похідних балансів і reopen recovery. Немає trading API, exchange інтеграції чи UI інтеграції.
 - Регресійні backend/frontend/security тести й оновлені документи/матриця.
 
 ## Перевірено в sandbox (не Windows, не live Binance)
 
-- Python: 24 tests (останній прогін — `docs/testing/TEST_REPORT.md`).
+- Python: 35 tests, з них 11 для ledger (останній прогін — `docs/testing/TEST_REPORT.md`).
 - Frontend: 5 тестів; Desktop/security: 9 Node tests.
 - `npm run typecheck`, `npm run build`, `npm audit` (0 vulnerabilities), syntax checks.
 - Binance live, Electron binary/runtime, Windows GUI та installer не перевірені.
@@ -24,5 +25,5 @@
 ## Важливі обмеження
 
 - Тільки відкриті Spot REST endpoints; event time для ціни/Bid/Ask не підтверджений.
-- Немає WebSocket, фінансового журналу, симулятора угод, ШІ чи Futures.
+- Немає WebSocket, інтегрованого paper wallet/order simulator, комісійного engine, risk, ШІ чи Futures. Ledger — лише ізольоване ядро без користувацького гаманця.
 - Публічне preview — лише frontend, не запускає backend і не проксить токен.
