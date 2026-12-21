@@ -10,7 +10,7 @@
 - Per-symbol stale/відсутній стан, без статичних декоративних графіків; захист від переплутування пізніх candle-відповідей.
 - Electron security: token залишається в Main; preload надає лише `request()`, точний origin allowlist, заблоковані нові вікна.
 - Один backend-власник: Electron Main; Vite loopback-only у локальному dev без token-injecting proxy. Public preview роздає лише UI.
-- Dev orchestration запускає Vite/Electron CLI напряму через Node argv без Windows `.cmd` shell shim; шляхи проєкту з пробілами не розбиваються на частини. Electron використовує ту саму адресу `127.0.0.1`, на якій слухає Vite, і CSP явно дозволяє цей loopback origin.
+- Dev orchestration запускає Electron CLI через Node argv без Windows `.cmd` shell shim; шляхи проєкту з пробілами не розбиваються на частини. Vite автоматично обирає наступний вільний loopback порт, а Electron і CSP отримують саме фактичний `127.0.0.1` origin.
 - Authenticated readiness, backend log та bounded supervised restart із backoff 1, 2, 4, 8, 16 секунд (максимум п'ять повторних спроб).
 - Регресійні backend/frontend/security тести й оновлені документи/матриця.
 

@@ -3,7 +3,7 @@ const { spawn } = require('node:child_process');
 const { randomBytes } = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
-const { isAllowedApiRoute, isAllowedNavigation, restartDelayMs } = require('./security.cjs');
+const { isAllowedApiRoute, isAllowedNavigation, restartDelayMs, buildDevelopmentCsp } = require('./security.cjs');
 
 let backend;
 let mainWindow;
@@ -141,7 +141,7 @@ async function createWindow() {
   mainWindow.once('ready-to-show', () => mainWindow.show());
   const devOrigin = process.env.VITE_DEV_SERVER_URL ? new URL(process.env.VITE_DEV_SERVER_URL).origin : null;
   const csp = process.env.VITE_DEV_SERVER_URL
-    ? "default-src 'self'; script-src 'self' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self' ws://127.0.0.1:5173 http://127.0.0.1:5173"
+    ? buildDevelopmentCsp(devOrigin)
     : "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'";
   mainWindow.webContents.session.webRequest.onHeadersReceived((details, callback) => {
     callback({ responseHeaders: { ...details.responseHeaders, 'Content-Security-Policy': [csp] } });

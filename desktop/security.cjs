@@ -23,9 +23,17 @@ function isAllowedNavigation(url, devOrigin, productionIndexPath) {
   return url === pathToFileURL(path.resolve(productionIndexPath)).href;
 }
 
+function buildDevelopmentCsp(devOrigin) {
+  const url = new URL(devOrigin);
+  if (url.protocol !== 'http:' || url.hostname !== '127.0.0.1') {
+    throw new TypeError('Development CSP requires an HTTP 127.0.0.1 origin.');
+  }
+  return `default-src 'self'; script-src 'self' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self' ws://${url.host} ${url.origin}`;
+}
+
 function restartDelayMs(attemptIndex) {
   if (!Number.isInteger(attemptIndex) || attemptIndex < 0) throw new RangeError('attemptIndex must be a non-negative integer');
   return Math.min(16000, 1000 * (2 ** attemptIndex));
 }
 
-module.exports = { isAllowedApiRoute, isAllowedNavigation, restartDelayMs };
+module.exports = { isAllowedApiRoute, isAllowedNavigation, restartDelayMs, buildDevelopmentCsp };

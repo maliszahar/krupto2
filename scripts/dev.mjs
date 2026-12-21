@@ -1,17 +1,22 @@
 import { spawn } from 'node:child_process';
+import path from 'node:path';
 import process from 'node:process';
-import { setTimeout as delay } from 'node:timers/promises';
-import { buildDevCommands } from './dev-config.mjs';
+import { createServer } from 'vite';
+import { buildDevCommands, getLocalDevUrl } from './dev-config.mjs';
 
 const root = process.cwd();
 const commands = buildDevCommands(root);
 const children = [];
+let viteServer;
 let shuttingDown = false;
 
-function shutdown(code = 0) {
+async function shutdown(code = 0) {
   if (shuttingDown) return;
   shuttingDown = true;
   for (const child of children) if (!child.killed) child.kill();
+  try { await viteServer?.close(); } catch (error) {
+    console.error(`Не вдалося коректно зупинити Vite: ${error.message}`);
+  }
   process.exit(code);
 }
 
@@ -25,33 +30,35 @@ function run(command, args, options = {}) {
   children.push(child);
   child.once('error', error => {
     console.error(`Не вдалося запустити компонент: ${error.message}`);
-    shutdown(1);
+    void shutdown(1);
   });
   child.once('exit', (code, signal) => {
     if (shuttingDown) return;
-    if (options.stopOnExit || (code !== 0 && code !== null)) shutdown(code ?? 1);
-    else if (signal) shutdown(1);
+    if (options.stopOnExit || (code !== 0 && code !== null)) void shutdown(code ?? 1);
+    else if (signal) void shutdown(1);
   });
   return child;
 }
 
-process.on('SIGINT', () => shutdown(0));
-process.on('SIGTERM', () => shutdown(0));
+process.on('SIGINT', () => { void shutdown(0); });
+process.on('SIGTERM', () => { void shutdown(0); });
 
-// Electron Main Process is the only owner of the backend and session token.
-// Vite is loopback-only and does not proxy protected API requests.
-const vite = run(commands.vite.command, commands.vite.args);
-let ready = false;
-for (let attempt = 0; attempt < 80 && !ready; attempt += 1) {
-  if (vite.exitCode !== null) break;
-  try {
-    const response = await fetch('http://127.0.0.1:5173', { signal: AbortSignal.timeout(500) });
-    ready = response.ok;
-  } catch {}
-  if (!ready) await delay(250);
+try {
+  // Electron Main remains the sole owner of the backend/session token.
+  // Vite binds to loopback and automatically chooses the next free port if needed.
+  viteServer = await createServer({
+    configFile: path.join(root, 'vite.config.ts'),
+    server: { port: 5173, strictPort: false },
+  });
+  await viteServer.listen();
+  const devUrl = getLocalDevUrl(viteServer.resolvedUrls);
+  console.log('\nЛокальний Vite-сервер готовий:');
+  viteServer.printUrls();
+  run(commands.electron.command, commands.electron.args, {
+    env: { VITE_DEV_SERVER_URL: devUrl },
+    stopOnExit: true,
+  });
+} catch (error) {
+  console.error(`Не вдалося запустити сервер розробки: ${error.message}`);
+  await shutdown(1);
 }
-if (!ready) {
-  console.error('Vite не запустився. Перевірте Node.js залежності та порт 5173.');
-  shutdown(1);
-}
-run(commands.electron.command, commands.electron.args, { env: { VITE_DEV_SERVER_URL: 'http://127.0.0.1:5173' }, stopOnExit: true });

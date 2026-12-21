@@ -19,7 +19,7 @@
 - Некоректні/нефінітні/поза межами Decimal значення відхиляються, а не конвертуються в нуль.
 - Batch quote snapshot позначає частковий/неякісний результат як DEGRADED/DISCONNECTED; невдалий цикл не заважає наступному recovery.
 - Electron security helpers мають тести на API allowlist, точний origin, bundled URL, обмежений restart backoff, preview без backend proxy та відсутність токена в Renderer bridge.
-- Dev launcher запускає Vite/Electron JS CLI без `.cmd` через shell; regression test із кореневим шляхом, що містить пробіли, підтверджує формування аргументів без split. Electron dev URL і CSP використовують однаковий `127.0.0.1:5173`, як і Vite bind. Це тести конфігурації, не фактичний Windows runtime прогін.
+- Dev launcher запускає Electron JS CLI без `.cmd` через shell; regression test із кореневим шляхом, що містить пробіли, підтверджує формування аргументів без split. Vite fallback port протестовано в sandbox: при зайнятому 5173 сервер автоматично запустився на 5174, URL передається Electron, CSP формується для того самого loopback origin. Це не фактичний Windows runtime прогін.
 - Статус матриці перевіряється автоматично; summary має 0 VERIFIED.
 
 Це автоматичні локальні перевірки та огляд коду. Вони **не** доводять фактичне блокування через OS firewall/ACL, поведінку запущеного Electron, безпеку runtime у Windows чи live біржову свіжість.
