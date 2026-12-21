@@ -1,0 +1,9 @@
+node_modules/
+dist/
+release/
+.venv/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+.local/
+*.py[cod]

@@ -1,0 +1,16 @@
+# План етапів і перевірок
+
+| Етап | Результат | Критерій приймання | Перевірка | Статус |
+|---|---|---|---|---|
+| 00 | Аудит середовища, документація, матриця | середовище і межі позначені verified/user-provided/blocked | `cat HARDWARE_PROFILE.md` | IMPLEMENTED |
+| 01 | Electron + React + TS + Vite + Python API, інтерфейс українською, локальна безпека | health працює; IPC обмежений; застосунок не використовує реальну торгівлю | `npm run typecheck`, backend tests, `npm run build` | IMPLEMENTED; частина тестів у перевірці |
+| 02 | Binance Spot для 5 монет, ціна/Bid/Ask/spread/volume/candles, stale/error UX | live data з офіційного джерела або чесна помилка; немає вигаданих цін | API live check; ручне перемикання монет; network disconnect | IMPLEMENTED; live check BLOCKED/UNVERIFIED поки не перевірений |
+| 03 | Double-entry ledger, Decimal, idempotency, recovery | rebuild balances і дублікати не змінюють баланс | golden/unit/property tests | NOT_STARTED |
+| 04 | BNB Fee Engine, Net PnL, break-even | golden cases 01–09 та граничні кейси пройдено | незалежні Decimal еталони | NOT_STARTED |
+| 05 | Spot wallet і paper orders | цикл entry/exit, partial fill, журнал узгоджені | integration/replay tests | NOT_STARTED |
+| 06 | Risk manager, stop/TP, аварійні перемикачі | block new exposure, захисний вихід лишається дозволеним | boundary tests | NOT_STARTED |
+| 07 | Data quality, history, Parquet, storage | point-in-time і контроль диска | test dataset / checksums | NOT_STARTED |
+| 08–14 | Backtest, baselines, prediction log/labels, ML, validation, coin stats, автономний paper цикл | відтворюваність; no leakage; незалежний аудит | walk-forward regression suite | NOT_STARTED |
+| 15–24 | Універсальний scanner, Futures, мікроструктура, Arena, advanced ML, research lab, остаточний UI, Windows release | окремі acceptance gates на кожен підетап | повний test plan і тривалі тести | DEFERRED |
+
+Етапи не оголошуються VERIFIED лише через наявність коду. Наступний критичний фінансовий модуль не починається до незалежного тестування ledger та формул.
