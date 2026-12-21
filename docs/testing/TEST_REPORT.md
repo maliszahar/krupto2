@@ -18,7 +18,7 @@
 - Ticker/book event time не вигадується з 24h close time: `event_time_ms: null`, local receive time відокремлений, UI не називає невідомий event time підтвердженим live.
 - Некоректні/нефінітні/поза межами Decimal значення відхиляються, а не конвертуються в нуль.
 - Batch quote snapshot позначає частковий/неякісний результат як DEGRADED/DISCONNECTED; невдалий цикл не заважає наступному recovery.
-- Electron security helpers мають тести на API allowlist, точний origin, bundled URL, обмежений restart backoff, preview без backend proxy та відсутність токена в Renderer bridge.
+- Electron security helpers мають тести на API allowlist, точний origin, bundled URL, обмежений restart backoff, preview без backend proxy та відсутність токена в Renderer bridge. Dev CSP дозволяє inline React Fast Refresh preamble лише для loopback Vite; production CSP лишається без `unsafe-inline` та `unsafe-eval`.
 - Dev launcher запускає Electron JS CLI без `.cmd` через shell; regression test із кореневим шляхом, що містить пробіли, підтверджує формування аргументів без split. Vite fallback port протестовано в sandbox: при зайнятому 5173 сервер автоматично запустився на 5174, URL передається Electron, CSP формується для того самого loopback origin. Це не фактичний Windows runtime прогін.
 - Статус матриці перевіряється автоматично; summary має 0 VERIFIED.
 

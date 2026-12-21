@@ -28,7 +28,8 @@ function buildDevelopmentCsp(devOrigin) {
   if (url.protocol !== 'http:' || url.hostname !== '127.0.0.1') {
     throw new TypeError('Development CSP requires an HTTP 127.0.0.1 origin.');
   }
-  return `default-src 'self'; script-src 'self' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self' ws://${url.host} ${url.origin}`;
+  // Vite's React Fast Refresh injects an inline preamble in dev only; production CSP stays strict.
+  return `default-src 'self'; script-src 'self' 'unsafe-eval' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self' ws://${url.host} ${url.origin}`;
 }
 
 function restartDelayMs(attemptIndex) {

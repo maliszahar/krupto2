@@ -58,6 +58,7 @@ test('dev orchestrator falls back to the next free loopback port and keeps Windo
   const devUrl = getLocalDevUrl({ local: ['http://127.0.0.1:5174/'] });
   assert.equal(devUrl, 'http://127.0.0.1:5174');
   const csp = buildDevelopmentCsp(devUrl);
+  assert.match(csp, /script-src 'self' 'unsafe-eval' 'unsafe-inline'/);
   assert.match(csp, /ws:\/\/127\.0\.0\.1:5174/);
   assert.match(csp, /http:\/\/127\.0\.0\.1:5174/);
   assert.throws(() => buildDevelopmentCsp('http://example.com:5174'), TypeError);
@@ -67,6 +68,7 @@ test('dev orchestrator falls back to the next free loopback port and keeps Windo
   assert.equal(dev.includes('shell: false'), true);
   assert.match(dev, /port: 5173, strictPort: false/);
   assert.match(dev, /VITE_DEV_SERVER_URL: devUrl/);
+  assert.match(main, /script-src 'self';/);
   assert.equal((main.match(/spawn\(pythonPath\(\)/g) || []).length, 1);
   assert.match(dev, /stopOnExit: true/);
 });
