@@ -1,12 +1,10 @@
 import { spawn } from 'node:child_process';
-import path from 'node:path';
 import process from 'node:process';
 import { setTimeout as delay } from 'node:timers/promises';
+import { buildDevCommands } from './dev-config.mjs';
 
 const root = process.cwd();
-const win = process.platform === 'win32';
-const npm = win ? 'npm.cmd' : 'npm';
-const electronBin = path.join(root, 'node_modules', '.bin', win ? 'electron.cmd' : 'electron');
+const commands = buildDevCommands(root);
 const children = [];
 let shuttingDown = false;
 
@@ -22,7 +20,7 @@ function run(command, args, options = {}) {
     cwd: root,
     stdio: 'inherit',
     env: { ...process.env, ...options.env },
-    shell: win,
+    shell: false,
   });
   children.push(child);
   child.once('error', error => {
@@ -42,7 +40,7 @@ process.on('SIGTERM', () => shutdown(0));
 
 // Electron Main Process is the only owner of the backend and session token.
 // Vite is loopback-only and does not proxy protected API requests.
-const vite = run(npm, ['run', 'dev:web', '--', '--strictPort']);
+const vite = run(commands.vite.command, commands.vite.args);
 let ready = false;
 for (let attempt = 0; attempt < 80 && !ready; attempt += 1) {
   if (vite.exitCode !== null) break;
@@ -56,4 +54,4 @@ if (!ready) {
   console.error('Vite не запустився. Перевірте Node.js залежності та порт 5173.');
   shutdown(1);
 }
-run(electronBin, ['.'], { env: { VITE_DEV_SERVER_URL: 'http://localhost:5173' }, stopOnExit: true });
+run(commands.electron.command, commands.electron.args, { env: { VITE_DEV_SERVER_URL: 'http://localhost:5173' }, stopOnExit: true });

@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
-import { buildViteServerOptions } from '../scripts/dev-config.mjs';
+import { buildDevCommands, buildViteServerOptions } from '../scripts/dev-config.mjs';
 
 const require = createRequire(import.meta.url);
 const { isAllowedApiRoute, isAllowedNavigation, restartDelayMs } = require('../desktop/security.cjs');
@@ -50,10 +50,17 @@ test('public preview binds for the sandbox but still has no backend proxy', () =
   assert.equal('proxy' in preview, false);
 });
 
-test('dev orchestrator starts Vite and Electron; only Electron Main launches the backend', () => {
+test('dev orchestrator launches Vite and Electron via Node argv, safely handling spaces in Windows paths', () => {
+  const rootWithSpaces = path.join(os.tmpdir(), 'Crypto AI Scalper Pro');
+  const commands = buildDevCommands(rootWithSpaces, process.execPath);
+  assert.equal(commands.vite.command, process.execPath);
+  assert.equal(commands.vite.args[0], path.join(rootWithSpaces, 'node_modules', 'vite', 'bin', 'vite.js'));
+  assert.equal(commands.electron.command, process.execPath);
+  assert.equal(commands.electron.args[0], path.join(rootWithSpaces, 'node_modules', 'electron', 'cli.js'));
   const dev = fs.readFileSync(new URL('../scripts/dev.mjs', import.meta.url), 'utf8');
   const main = fs.readFileSync(new URL('../desktop/main.cjs', import.meta.url), 'utf8');
   assert.equal(dev.includes('uvicorn'), false);
+  assert.equal(dev.includes('shell: false'), true);
   assert.equal((main.match(/spawn\(pythonPath\(\)/g) || []).length, 1);
   assert.match(dev, /stopOnExit: true/);
 });
