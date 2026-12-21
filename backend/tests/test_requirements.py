@@ -45,3 +45,7 @@ def test_windows_batch_files_use_crlf_and_repository_enforces_it():
         assert content.replace(crlf, b"").find(lf) == -1, f"{path.relative_to(ROOT)} contains bare LF"
     attributes = (ROOT / ".gitattributes").read_text(encoding="utf-8")
     assert "*.bat text eol=crlf" in attributes
+    start_script = (ROOT / "scripts/START.bat").read_text(encoding="utf-8")
+    assert "call npm run dev" in start_script
+    assert "pause >nul" in start_script
+    assert "exit /b %APP_EXIT_CODE%" in start_script
