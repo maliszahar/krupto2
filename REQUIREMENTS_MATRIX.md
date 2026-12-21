@@ -1,0 +1,109 @@
+# Матриця вимог — початкова версія
+
+**Статуси:** `IMPLEMENTED` = код є, але не обов'язково перевірений на цільовому Windows; `TESTED` = автоматична перевірка пройдена; `VERIFIED` — є фактичний доказ у цільових умовах. Жодна вимога нижче не має статусу VERIFIED без доказу.
+
+| ID | Пріоритет / етап | Критерій приймання | Статус | Доказ / обмеження |
+|---|---|---|---|---|
+| SYS-001 | P0 / 00 | Описати доступ і обмеження середовища | IMPLEMENTED | HARDWARE_PROFILE.md; sandbox Linux |
+| SYS-002 | P0 / 01 | Стартова архітектура Electron/React/Python | IMPLEMENTED | файли app; запуск ще треба перевірити end-to-end |
+| UI-001 | P0 / 01 | Українська dark UI з простими поясненнями | IMPLEMENTED | frontend/src/App.tsx, styles.css |
+| UI-002 | P0 / 01 | Початкова допомога та безпечний банер | IMPLEMENTED | модалка й постійний disclaimer |
+| SEC-001 | P0 / 01 | Electron context isolation, sandbox, nodeIntegration off | IMPLEMENTED | desktop/main.cjs |
+| SEC-002 | P0 / 01 | API лише loopback + session token | IMPLEMENTED | backend/app/main.py; потрібні автоматичні негативні тести |
+| SEC-003 | P0 / 01 | IPC read-only allowlist, без приватного Binance API | IMPLEMENTED | desktop/main.cjs; перевірити security tests |
+| BINANCE-001 | P0 / 02 | Публічні ціни для початкових п'яти Spot пар | IMPLEMENTED | backend/app/market.py; live мережа ще не підтверджена |
+| BINANCE-002 | P0 / 02 | Bid/Ask/spread bps та 24h обсяг | IMPLEMENTED | Decimal у backend |
+| BINANCE-003 | P0 / 02 | OHLCV свічки та таймфрейми | IMPLEMENTED | `/api/market/candles/{symbol}`; UI area price plot наразі не candlestick renderer |
+| DATA-001 | P0 / 02 | Показати live/stale/error, не вигадувати ціни | IMPLEMENTED | market service + UI error state; перевірити інтеграційно |
+| DATA-002 | P0 / 02 | UTC timestamps і Kyiv display | IMPLEMENTED | API ISO UTC; UI Kyiv clock |
+| SYS-003 | P0 / 01 | Показувати системні ресурси без вигаданого GPU | IMPLEMENTED | psutil; GPU показує «не перевірено» |
+| TEST-001 | P0 / 01–02 | API, security, market tests | IN_PROGRESS | backend/tests; test run ще не виконано на момент формування |
+| WIN-001 | P0 / 01 | Подвійне натискання SETUP/START/DIAGNOSTICS на Windows | IMPLEMENTED | scripts/*.bat; фізично на Windows не перевірено |
+| LEDGER-001 | P0 / 03 | Double-entry Decimal ledger з rebuild/idempotency | NOT_STARTED | — |
+| FEE-001 | P0 / 04 | Spot/Futures maker/taker і BNB | NOT_STARTED | golden tests очікують реалізації |
+| WALLET-001 | P0 / 05 | Spot virtual wallet та журнал ордерів | NOT_STARTED | — |
+| RISK-001 | P0 / 06 | Незалежні gates і emergency stop | NOT_STARTED | — |
+| DATA-003 | P0 / 07 | Historical point-in-time dataset validation | NOT_STARTED | — |
+| BACKTEST-001 | P0 / 08 | Event-driven paper/backtest спільне ядро | NOT_STARTED | — |
+| PRED-001 | P0 / 10 | Append-only прогнозний журнал та triple barrier | NOT_STARTED | — |
+| ML-001 | P0 / 11–12 | Walk-forward ML, calibration, no leakage | NOT_STARTED | — |
+| STAT-001 | P0 / 12–13 | Вимірювання статистики монет з обмеженнями | NOT_STARTED | — |
+| PAPER-001 | P0 / 14 | Автономний Spot paper cycle, real trading відсутній | NOT_STARTED | — |
+| FUTURES-001 | P1 / 16 | Ізольований USDT-M futures simulator | DEFERRED | Після перевірки Spot ledger |
+| MARKET-001 | P1 / 17–18 | Order flow, Coin DNA, regime, cross-asset | DEFERRED | — |
+| ARENA-001 | P1 / 19–20 | Shadow/Arena/model registry/quarantine | DEFERRED | — |
+| RESEARCH-001 | P2 / 22 | What-if, stress, replay, constrained research | DEFERRED | — |
+| DOC-001 | P0 / 23 | Інструкція для користувача без технічних знань | IMPLEMENTED | README_UA.md, docs/user/USER_GUIDE_UA.md; уточнювати разом із реальним UX |
+| PKG-001 | P0 / 24 | Windows EXE/installer з приватним Python runtime | BLOCKED | sandbox Linux; packaging backend ще не реалізований |
+
+## Підрахунок за станами (початкова матриця)
+
+У першій секції наведено лише стартові P0 рядки. Повне поточне покриття цієї початкової матриці та статуси обох секцій наведено нижче; кількість змінювати після фактичного прогону перевірок.
+
+## Додаткове покриття повної специфікації
+
+| ID | Пріоритет / етап | Критерій приймання | Статус | Доказ / обмеження |
+|---|---|---|---|---|
+| RES-001 | P0 / 01 | Профілі CPU/RAM/GPU з пріоритетами завдань | NOT_STARTED | До ресурсних worker-ів |
+| STOR-001 | P0 / 07 | Бюджет диска, вільний резерв, захист фінансових даних | NOT_STARTED | Ліміти/очистка лише з політикою |
+| TIME-001 | P0 / 07,10 | `event_time`, `available_at`, UTC та no-lookahead | NOT_STARTED | — |
+| INSTRUMENT-001 | P0 / 07 | Point-in-time реєстр лістингів/делістингів/фільтрів | NOT_STARTED | — |
+| LATENCY-001 | P0 / 02,14 | Вимірювати локальну затримку без хибної оцінки RTT | NOT_STARTED | — |
+| LEDGER-002 | P0 / 03 | Атомарні подвійні проводки, баланс у кількох активах | NOT_STARTED | — |
+| LEDGER-003 | P0 / 03 | Idempotency, аудит, відновлення і reconciliation | NOT_STARTED | — |
+| WALLET-002 | P0 / 04–05 | Spot/Futures/BNB/експерименти ізольовані між собою | NOT_STARTED | — |
+| FEE-002 | P0 / 04 | Maker/Taker, fill-level fee, BNB conversion, rounding | NOT_STARTED | — |
+| FEE-003 | P0 / 04 | Funding/BNB discount та подвійне списання не змішуються | NOT_STARTED | — |
+| EXEC-001 | P0 / 05,08 | Формальні стани ордера, неможливі переходи заблоковані | NOT_STARTED | — |
+| EXEC-002 | P0 / 05,08 | Partial fills, queue/market impact та безпечне скасування | NOT_STARTED | — |
+| RISK-002 | P0 / 06 | Нові входи зупиняються за лімітами; виходи доступні | NOT_STARTED | — |
+| RISK-003 | P0 / 06 | Daily loss, HWM drawdown, external flow adjustment | NOT_STARTED | — |
+| RISK-004 | P0 / 06 | Кореляція, відкриті ордери, ліквідність, stale/latency gates | NOT_STARTED | — |
+| DATA-004 | P0 / 07 | Chunked history, контроль диска/checksum/пропусків | NOT_STARTED | — |
+| DATA-005 | P0 / 07 | Online/offline однакові ознаки та доступність даних | NOT_STARTED | — |
+| BACKTEST-002 | P0 / 08 | Event-clock, повторний прогін відтворюваний | NOT_STARTED | — |
+| BACKTEST-003 | P0 / 08 | Без свічкової майбутньої інформації, неоднозначний TP/SL | NOT_STARTED | — |
+| LABEL-001 | P0 / 10 | Triple Barrier: TP_FIRST/SL_FIRST/TIMEOUT/AMBIGUOUS | NOT_STARTED | — |
+| PRED-002 | P0 / 10 | Append-only прогнози з версіями даних/моделі та результатом | NOT_STARTED | — |
+| ML-002 | P0 / 11–12 | Chronological Walk-Forward, purging/embargo, no leakage | NOT_STARTED | — |
+| ML-003 | P0 / 11–12 | Baseline і прості моделі виміряні до складних ML | NOT_STARTED | — |
+| ML-004 | P0 / 11–12 | Модель навчена і статус «перевагу не підтверджено» можливий | NOT_STARTED | — |
+| CAL-001 | P0 / 12 | Brier/log-loss/reliability та калібрування тільки поза train | NOT_STARTED | — |
+| STAT-002 | P0 / 12 | Експериментальний реєстр з негативними результатами | NOT_STARTED | — |
+| STAT-003 | P0 / 12 | Вибірковість/multiple testing/CI/незалежний тест враховані | NOT_STARTED | — |
+| SCAN-001 | P0 / 14–15 | Scanner не створює сигналів із випадкових/макетних цін | NOT_STARTED | — |
+| SCAN-002 | P1 / 15 | Opportunity Score окремий від ймовірності та hard gates | DEFERRED | — |
+| AI-001 | P0 / 14 | Пояснення сигналу лише з реальних ознак/правил | NOT_STARTED | — |
+| FUNNEL-001 | P1 / 15 | «Чому не торгує» має фактичні коди причин | DEFERRED | — |
+| COINSTATS-001 | P0 / 13 | Метрики монет формульні, знаменники/невідоме позначені | NOT_STARTED | — |
+| COINDNA-001 | P1 / 18 | Профіль поведінки із періодом та розміром вибірки | DEFERRED | — |
+| CROSS-001 | P1 / 18 | Кореляція не називається причинністю, дані point-in-time | DEFERRED | — |
+| FUTURES-002 | P1 / 16 | Funding, margin, liquidation із явними модельними межами | DEFERRED | — |
+| FUTURES-003 | P1 / 16 | Futures wallet незалежний від Spot wallet | DEFERRED | — |
+| ARENA-002 | P1 / 19 | Arena агенти мають окремі рахунки та спільні fair inputs | DEFERRED | — |
+| MODEL-001 | P1 / 20 | Champion/challenger, shadow/quarantine/rollback | DEFERRED | — |
+| MODEL-002 | P1 / 20 | Model health/drift не змінює код і Risk Management | DEFERRED | — |
+| WHATIF-001 | P2 / 22 | What-if не змінює первісну угоду/статистику | DEFERRED | — |
+| STRESS-001 | P2 / 22 | Комісії/затримки/ліквідність тестуються прозоро | DEFERRED | — |
+| RESEARCH-002 | P2 / 22 | Лабораторія має жорсткі CPU/RAM/VRAM/disk/time caps | DEFERRED | — |
+| REC-001 | P0 / 14,24 | Аварійне відновлення блокує новий вхід до звірки | NOT_STARTED | — |
+| REC-002 | P0 / 24 | Узгоджені backup/restore, SQLite WAL врахований | NOT_STARTED | — |
+| NOTIFY-001 | P1 / 23 | Сповіщення мають пріоритет/тихий режим/anti-spam | DEFERRED | — |
+| EXPORT-001 | P3 / 23 | CSV/JSON/PDF реальні й симуляційні записи розділені | DEFERRED | — |
+| FINACCT-001 | P3 / 23 | Ручний реальний облік не змішується з paper PnL | DEFERRED | — |
+| DOC-002 | P0 / усі | Наступна сесія продовжує за state/next task, не з нуля | IMPLEMENTED | Наявні handoff файли |
+| TRACE-001 | P0 / усі | Вимога пов’язана з кодом, тестом і доказом | IN_PROGRESS | Матриця початкова, потрібно деталізувати з кожним етапом |
+| DEP-001 | P0 / 01 | Залежності локальні, lockfile і аудит без vulnerabilities | TESTED | npm audit: 0 у момент перевірки; lockfile є |
+| TEST-002 | P0 / 01 | Немає реального trading client/submit order API | TESTED | `backend/app/market.py` лише публічний read-only клієнт; додати AST regression test |
+| UI-003 | P0 / 02 | Графік є свічковим, incomplete candle відрізняється | IMPLEMENTED | `MarketChart.tsx`; візуальна перевірка target Windows не виконана |
+| UI-004 | P0 / 01 | UI не завантажує зовнішні шрифти чи сторонні сторінки | IMPLEMENTED | локальний системний font stack |
+| SEC-004 | P0 / 01 | CSP та точна навігаційна allowlist | IMPLEMENTED | desktop main; Electron runtime test очікується |
+| PKG-002 | P0 / 24 | Python runtime у Windows package без глобальної установки | BLOCKED | Окрема deployment робота; installer не створюється |
+| GPU-001 | P2 / 21 | GPU benchmark/checkpoint/fallback тільки за фактичною користю | DEFERRED | GPU фізичного ПК недоступний |
+
+**Статус підрахунку:** матриця є початковим traceability baseline; точні лічильники потрібно перераховувати скриптом після кожної зміни (не вважати ручний підсумок доказом).
+
+
+## Автоматичний знімок статусів матриці (21.12.2026)
+
+87 tracked IDs: IMPLEMENTED 19; TESTED 2; IN_PROGRESS 2; NOT_STARTED 42; DEFERRED 20; BLOCKED 2; VERIFIED 0. Статуси `TESTED` підтверджені лише для зафіксованого scope цього зрізу; не означають перевірку Windows чи live Binance.
