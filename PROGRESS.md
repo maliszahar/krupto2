@@ -17,7 +17,7 @@
 ## Перевірено в sandbox (не Windows, не live Binance)
 
 - Python: 24 tests (останній прогін — `docs/testing/TEST_REPORT.md`).
-- Frontend: 4 тести; Desktop/security: 9 Node tests.
+- Frontend: 5 тестів; Desktop/security: 9 Node tests.
 - `npm run typecheck`, `npm run build`, `npm audit` (0 vulnerabilities), syntax checks.
 - Binance live, Electron binary/runtime, Windows GUI та installer не перевірені.
 

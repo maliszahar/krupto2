@@ -5,7 +5,7 @@
 ## Автоматичні перевірки — пройшли
 
 - `npm run typecheck` — успішно.
-- `npm test` — успішно: frontend Vitest **4/4**, Node security/orchestration **9/9**. Тепер runner явно розділяє ці два набори, щоб Vitest не збирав Node `node:test` suite.
+- `npm test` — успішно: frontend Vitest **5/5**, Node security/orchestration **9/9**. Тепер runner явно розділяє ці два набори, щоб Vitest не збирав Node `node:test` suite.
 - `.venv/bin/python -m pytest -q backend/tests` — **24 passed**. Покриття включає malformed Decimal/JSON, Binance payload/market invariants, freshness/stale/recovery/aggregate states, API security, routes, requirement matrix summary та CRLF для Windows `.bat`.
 - `npm run build` — успішно; Vite production bundle зібраний.
 - `npm audit` — **0 vulnerabilities** у цьому прогоні; це не гарантія майбутнього.
@@ -21,6 +21,7 @@
 - Electron security helpers мають тести на API allowlist, точний origin, bundled URL, обмежений restart backoff, preview без backend proxy та відсутність токена в Renderer bridge. Dev CSP дозволяє inline React Fast Refresh preamble лише для loopback Vite; production CSP лишається без `unsafe-inline` та `unsafe-eval`.
 - Dev launcher запускає Electron JS CLI без `.cmd` через shell; regression test із кореневим шляхом, що містить пробіли, підтверджує формування аргументів без split. Vite fallback port протестовано в sandbox: при зайнятому 5173 сервер автоматично запустився на 5174, URL передається Electron, CSP формується для того самого loopback origin. Це не фактичний Windows runtime прогін.
 - Статус матриці перевіряється автоматично; summary має 0 VERIFIED.
+- Per-coin freshness label скорочений до «Час події невідомий»; повне застереження доступне через tooltip і пояснювальну примітку графіка, без обрізаного повтору тексту.
 
 Це автоматичні локальні перевірки та огляд коду. Вони **не** доводять фактичне блокування через OS firewall/ACL, поведінку запущеного Electron, безпеку runtime у Windows чи live біржову свіжість.
 
