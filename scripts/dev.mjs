@@ -54,4 +54,4 @@ if (!ready) {
   console.error('Vite не запустився. Перевірте Node.js залежності та порт 5173.');
   shutdown(1);
 }
-run(commands.electron.command, commands.electron.args, { env: { VITE_DEV_SERVER_URL: 'http://localhost:5173' }, stopOnExit: true });
+run(commands.electron.command, commands.electron.args, { env: { VITE_DEV_SERVER_URL: 'http://127.0.0.1:5173' }, stopOnExit: true });

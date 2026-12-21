@@ -61,6 +61,9 @@ test('dev orchestrator launches Vite and Electron via Node argv, safely handling
   const main = fs.readFileSync(new URL('../desktop/main.cjs', import.meta.url), 'utf8');
   assert.equal(dev.includes('uvicorn'), false);
   assert.equal(dev.includes('shell: false'), true);
+  assert.match(dev, /VITE_DEV_SERVER_URL: 'http:\/\/127\.0\.0\.1:5173'/);
+  assert.match(main, /connect-src 'self' ws:\/\/127\.0\.0\.1:5173 http:\/\/127\.0\.0\.1:5173/);
+  assert.doesNotMatch(dev, /VITE_DEV_SERVER_URL: 'http:\/\/localhost:5173'/);
   assert.equal((main.match(/spawn\(pythonPath\(\)/g) || []).length, 1);
   assert.match(dev, /stopOnExit: true/);
 });
