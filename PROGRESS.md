@@ -1,27 +1,27 @@
 # Прогрес розробки
 
-## Реалізовано в першому циклі
+## Реалізовано
 
-- Початкова документація, roadmap, матриця вимог і hardware profile.
-- Українська темна панель із мобільним/віконним layout, сповіщенням про paper-only режим і довідкою для новачка.
-- Python API: health, system status, whitelisted symbols, ticker, candles.
-- Публічні Binance Spot endpoints із Decimal spread, джерелом та timestamp.
-- API loopback/auth guard і Electron preload IPC allowlist.
-- Періодичне оновлення в інтерфейсі, no-data/stale UX.
-- Windows helper `.bat` scripts і локальне Python virtualenv.
-- Свічковий графік реалізовано локальним SVG; зовнішніх шрифтів і mock-spakrline немає.
-- npm dependency audit після видалення невикористаного installer tool: 0 vulnerabilities.
+- Українська темна панель і покрокове пояснення для початківця.
+- Read-only Binance Spot API для п'яти пар; сувора перевірка чисел, символу, bid/ask та OHLC, без malformed-to-zero підміни.
+- Нестверджений event time для 24hr ticker/bookTicker: `event_time_ms: null`, окремий `local_receive_time`, UI чесно показує невизначеність.
+- Batch snapshot із агрегованим `CONNECTED` / `DEGRADED` / `DISCONNECTED`; цикл успішний лише коли всі п'ять котирувань пройшли schema/data-quality перевірки.
+- Окремі `poll_interval_seconds` та `stale_after_seconds`; свічки використовують Binance server clock.
+- Per-symbol stale/відсутній стан, без статичних декоративних графіків; захист від переплутування пізніх candle-відповідей.
+- Electron security: token залишається в Main; preload надає лише `request()`, точний origin allowlist, заблоковані нові вікна.
+- Один backend-власник: Electron Main; Vite loopback-only у локальному dev без token-injecting proxy. Public preview роздає лише UI.
+- Authenticated readiness, backend log та bounded supervised restart із backoff 1, 2, 4, 8, 16 секунд (максимум п'ять повторних спроб).
+- Регресійні backend/frontend/security тести й оновлені документи/матриця.
 
-## Фактично пройшло перевірки
+## Перевірено в sandbox (не Windows, не live Binance)
 
-- 6 Python unit/security tests, 2 frontend tests.
-- TypeScript strict check та Vite production build.
-- `npm audit`: 0 vulnerabilities.
-- Локальний Vite preview і token-auth API перевірені curl.
+- Python: 24 tests (останній прогін — `docs/testing/TEST_REPORT.md`).
+- Frontend: 4 тести; Desktop/security: 9 Node tests.
+- `npm run typecheck`, `npm run build`, `npm audit` (0 vulnerabilities), syntax checks.
+- Binance live, Electron binary/runtime, Windows GUI та installer не перевірені.
 
-## Ще не підтверджено
+## Важливі обмеження
 
-- Інтеграційне з’єднання Binance з sandbox (TLS EOF; public API повертає контрольований 503).
-- Запуск Electron (Electron binary install перервався через TLS сертифікат).
-- Windows запуск/GUI/installer.
-- Тести, typecheck та production build — виконати до позначення статусу.
+- Тільки відкриті Spot REST endpoints; event time для ціни/Bid/Ask не підтверджений.
+- Немає WebSocket, фінансового журналу, симулятора угод, ШІ чи Futures.
+- Публічне preview — лише frontend, не запускає backend і не проксить токен.

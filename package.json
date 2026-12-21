@@ -6,10 +6,10 @@
   "main": "desktop/main.cjs",
   "scripts": {
     "dev": "node scripts/dev.mjs",
-    "dev:web": "vite --host 0.0.0.0",
+    "dev:web": "vite --strictPort",
     "build": "tsc -b && vite build",
     "typecheck": "tsc -b --pretty",
-    "test": "vitest run",
+    "test": "node scripts/run-tests.mjs",
     "electron": "electron .",
     "preview": "node scripts/preview.mjs"
   },

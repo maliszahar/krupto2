@@ -9,15 +9,15 @@
 | UI-001 | P0 / 01 | Українська dark UI з простими поясненнями | IMPLEMENTED | frontend/src/App.tsx, styles.css |
 | UI-002 | P0 / 01 | Початкова допомога та безпечний банер | IMPLEMENTED | модалка й постійний disclaimer |
 | SEC-001 | P0 / 01 | Electron context isolation, sandbox, nodeIntegration off | IMPLEMENTED | desktop/main.cjs |
-| SEC-002 | P0 / 01 | API лише loopback + session token | IMPLEMENTED | backend/app/main.py; потрібні автоматичні негативні тести |
-| SEC-003 | P0 / 01 | IPC read-only allowlist, без приватного Binance API | IMPLEMENTED | desktop/main.cjs; перевірити security tests |
+| SEC-002 | P0 / 01 | API лише loopback + session token; зовнішній Vite proxy відсутній | TESTED | backend/tests/test_security.py; `test/security.test.mjs`; Electron runtime ще UNVERIFIED |
+| SEC-003 | P0 / 01 | IPC read-only allowlist, без приватного Binance API | TESTED | `desktop/security.cjs`; `test/security.test.mjs`; runtime ще UNVERIFIED |
 | BINANCE-001 | P0 / 02 | Публічні ціни для початкових п'яти Spot пар | IMPLEMENTED | backend/app/market.py; live мережа ще не підтверджена |
 | BINANCE-002 | P0 / 02 | Bid/Ask/spread bps та 24h обсяг | IMPLEMENTED | Decimal у backend |
-| BINANCE-003 | P0 / 02 | OHLCV свічки та таймфрейми | IMPLEMENTED | `/api/market/candles/{symbol}`; UI area price plot наразі не candlestick renderer |
-| DATA-001 | P0 / 02 | Показати live/stale/error, не вигадувати ціни | IMPLEMENTED | market service + UI error state; перевірити інтеграційно |
+| BINANCE-003 | P0 / 02 | OHLCV свічки та таймфрейми | IMPLEMENTED | `/api/market/candles/{symbol}`; SVG японські свічки, server-time closure |
+| DATA-001 | P0 / 02 | Показати received-with-unknown-event-time/stale/unavailable | TESTED | API/UI відокремлюють локальний receive time від невідомого event time; live integration UNVERIFIED |
 | DATA-002 | P0 / 02 | UTC timestamps і Kyiv display | IMPLEMENTED | API ISO UTC; UI Kyiv clock |
 | SYS-003 | P0 / 01 | Показувати системні ресурси без вигаданого GPU | IMPLEMENTED | psutil; GPU показує «не перевірено» |
-| TEST-001 | P0 / 01–02 | API, security, market tests | IN_PROGRESS | backend/tests; test run ще не виконано на момент формування |
+| TEST-001 | P0 / 01–02 | API, security, market tests | TESTED | 19 Python tests, 4 frontend tests, 9 Node security tests — sandbox; див. TEST_REPORT.md |
 | WIN-001 | P0 / 01 | Подвійне натискання SETUP/START/DIAGNOSTICS на Windows | IMPLEMENTED | scripts/*.bat; фізично на Windows не перевірено |
 | LEDGER-001 | P0 / 03 | Double-entry Decimal ledger з rebuild/idempotency | NOT_STARTED | — |
 | FEE-001 | P0 / 04 | Spot/Futures maker/taker і BNB | NOT_STARTED | golden tests очікують реалізації |
@@ -36,9 +36,9 @@
 | DOC-001 | P0 / 23 | Інструкція для користувача без технічних знань | IMPLEMENTED | README_UA.md, docs/user/USER_GUIDE_UA.md; уточнювати разом із реальним UX |
 | PKG-001 | P0 / 24 | Windows EXE/installer з приватним Python runtime | BLOCKED | sandbox Linux; packaging backend ще не реалізований |
 
-## Підрахунок за станами (початкова матриця)
+## Статуси вимог
 
-У першій секції наведено лише стартові P0 рядки. Повне поточне покриття цієї початкової матриці та статуси обох секцій наведено нижче; кількість змінювати після фактичного прогону перевірок.
+Матриця має 99 унікальних ID на момент цього знімка. Автоматичний підсумок унизу перевіряє обидві секції; після правки статусів запускайте `python3 scripts/check_requirements.py --update`.
 
 ## Додаткове покриття повної специфікації
 
@@ -94,16 +94,27 @@
 | DOC-002 | P0 / усі | Наступна сесія продовжує за state/next task, не з нуля | IMPLEMENTED | Наявні handoff файли |
 | TRACE-001 | P0 / усі | Вимога пов’язана з кодом, тестом і доказом | IN_PROGRESS | Матриця початкова, потрібно деталізувати з кожним етапом |
 | DEP-001 | P0 / 01 | Залежності локальні, lockfile і аудит без vulnerabilities | TESTED | npm audit: 0 у момент перевірки; lockfile є |
-| TEST-002 | P0 / 01 | Немає реального trading client/submit order API | TESTED | `backend/app/market.py` лише публічний read-only клієнт; додати AST regression test |
-| UI-003 | P0 / 02 | Графік є свічковим, incomplete candle відрізняється | IMPLEMENTED | `MarketChart.tsx`; візуальна перевірка target Windows не виконана |
+| TEST-002 | P0 / 01 | Немає реального trading client/submit order API | TESTED | public client methods + read-only route tests |
+| UI-003 | P0 / 02 | Графік є свічковим, incomplete candle відрізняється | IMPLEMENTED | `MarketChart.tsx`; Windows visual acceptance UNVERIFIED |
 | UI-004 | P0 / 01 | UI не завантажує зовнішні шрифти чи сторонні сторінки | IMPLEMENTED | локальний системний font stack |
-| SEC-004 | P0 / 01 | CSP та точна навігаційна allowlist | IMPLEMENTED | desktop main; Electron runtime test очікується |
+| SEC-004 | P0 / 01 | CSP та точна навігаційна allowlist | TESTED | CSP config та exact-origin helper tests; Electron runtime UNVERIFIED |
 | PKG-002 | P0 / 24 | Python runtime у Windows package без глобальної установки | BLOCKED | Окрема deployment робота; installer не створюється |
 | GPU-001 | P2 / 21 | GPU benchmark/checkpoint/fallback тільки за фактичною користю | DEFERRED | GPU фізичного ПК недоступний |
+| DATA-006 | P0 / 02 | Ticker/book event time не підмінюється closeTime; receive time окремий | TESTED | `event_time_ms=null`, `local_receive_time`; regression tests |
+| DATA-007 | P0 / 02 | Malformed numbers/OHLC не стають нулем; payload відхиляється | TESTED | Decimal finite/range/schema tests |
+| SEC-005 | P0 / 01 | Local Vite loopback-only; public preview не має backend proxy | TESTED | `scripts/dev-config.mjs`, `test/security.test.mjs` |
+| DATA-008 | P0 / 02 | Aggregate partial state = DEGRADED; full cycle лише 5 якісних quotes | TESTED | MarketService snapshot tests |
+| UI-005 | P0 / 02 | Per-coin age/status; без статичних декоративних mini charts | IMPLEMENTED | Quote status label per card; mock sparkline removed |
+| UI-006 | P0 / 02 | Старі candle responses не підміняють вибрані symbol/interval | TESTED | selection/version guards + frontend tests |
+| SYS-004 | P0 / 02 | poll interval відокремлений від stale threshold | TESTED | `/api/system/status` schema test |
+| SYS-005 | P0 / 02 | Невдалий quote cycle не зупиняє наступне опитування | TESTED | failure-then-recovery snapshot test |
+| SYS-006 | P0 / 01 | Electron supervises backend with capped exponential restart | IMPLEMENTED | 1–16 s/5 attempts helper tests; actual process restart UNVERIFIED |
+| SEC-006 | P0 / 01 | Відхиляти неперевірені origin, new windows deny-by-default | TESTED | exact-origin tests; Electron runtime UNVERIFIED |
+| TIME-002 | P0 / 02 | Kline closure uses Binance server clock, not local wall clock | TESTED | fake exchange-time regression test |
+| DOC-003 | P0 / усі | Вимоги унікальні, статуси допустимі, підсумок матриці generated | TESTED | `python3 scripts/check_requirements.py` |
 
-**Статус підрахунку:** матриця є початковим traceability baseline; точні лічильники потрібно перераховувати скриптом після кожної зміни (не вважати ручний підсумок доказом).
+Підсумок нижче генерується та перевіряється `scripts/check_requirements.py`; не редагуйте його вручну.
 
-
-## Автоматичний знімок статусів матриці (21.12.2026)
-
-87 tracked IDs: IMPLEMENTED 19; TESTED 2; IN_PROGRESS 2; NOT_STARTED 42; DEFERRED 20; BLOCKED 2; VERIFIED 0. Статуси `TESTED` підтверджені лише для зафіксованого scope цього зрізу; не означають перевірку Windows чи live Binance.
+<!-- generated-requirements-summary:start -->
+**Згенеровано перевіркою:** 99 унікальних ID. IMPLEMENTED 17; TESTED 17; IN_PROGRESS 1; NOT_STARTED 42; DEFERRED 20; BLOCKED 2; VERIFIED 0.
+<!-- generated-requirements-summary:end -->

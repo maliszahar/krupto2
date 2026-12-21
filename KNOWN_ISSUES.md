@@ -1,9 +1,9 @@
 # Відомі проблеми та обмеження
 
-1. Середовище розробки Linux, а не фізична Windows 11; Windows GUI, GPU і installer не перевірені.
-2. Під час першого `npm install` Electron не зміг завантажити платформний binary через `unable to verify the first certificate`. Залежності встановлено повторно з `--ignore-scripts` лише для frontend build/tests; Electron runtime не готовий у цьому sandbox. Не вимикали перевірку TLS.
-3. Доступність Binance API з sandbox не підтверджена. Поточні помилки мають відображатися без вигаданих чисел.
-4. Windows installer не реалізується на цьому кроці: немає Windows GUI/runtime у sandbox; окрім того, Python runtime packaging ще не готовий. Не розповсюджувати build.
-5. Графік наразі показує area-лінію закриття, а не японські свічки; це обмеження UI першого етапу.
-6. У меню є майбутні розділи, які не реалізовані: вони показують чесне повідомлення «ще готується».
-7. Після вилучення невикористаного Electron Builder та оновлення Electron/Vitest до актуальних сумісних версій, `npm audit` показав 0 vulnerabilities. Повторювати аудит перед релізом.
+1. **Windows / Electron runtime — UNVERIFIED.** Середовище розробки Linux, а не фізична Windows 11; Electron binary не було завантажено через TLS-помилку sandbox. GUI, DPI, `.bat`-сценарії та дочірній процес на Windows не перевірені.
+2. **Binance live — BLOCKED у sandbox.** Прямий probe завершувався TLS EOF. Публічний API з ПК користувача, географічна доступність і live перепідключення не перевірені.
+3. **Час ринкової події ticker — невідомий.** Binance 24hr ticker і bookTicker у цьому інтеграційному шляху не надають часу події. Backend повертає `event_time_ms: null`, окремий `local_receive_time`, а UI не називає такий стан live/актуальним.
+4. **Публічне preview — лише інтерфейс.** У sandbox preview немає backend і Vite proxy; воно не проксить локальний токен та системний статус. Для функціональної desktop-версії використовується `npm run dev` або `START.bat`.
+5. **Windows installer не зібраний.** Backend Python runtime packaging і clean Windows VM acceptance tests ще не зроблені. Не розповсюджувати installer.
+6. **Фінансові та ML-компоненти не реалізовані.** Немає ledger, BNB fee engine, paper-order engine, risk engine, forecasting чи backtester. Перевагу не перевіряли.
+7. Повторювати `npm audit` перед релізом; останній прогін у sandbox показав 0 vulnerabilities.

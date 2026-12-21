@@ -1,24 +1,36 @@
-# Звіт перевірки першого вертикального зрізу
+# Звіт перевірки remediation-зрізу
 
-**Дата:** 2026-12-21. Це перевірки sandbox, не результат на фізичній Windows-машині.
+**Дата:** 2026-12-21. Результати нижче отримані в Linux sandbox. Вони не є прийманням Windows, не доводять доступ до Binance live і не підтверджують відповідність повній Master Specification.
 
-## Фактично виконано
+## Автоматичні перевірки — пройшли
 
-- Python tests: `8 passed` — market quote Decimal/spread and crossed-book rejection, candle parsing, health, session token, untrusted Origin rejection, stale-cache state, public client has no order methods.
-- Frontend tests: `2 passed` — безпечне форматування чисел і missing values.
-- `npm run typecheck`: пройшло.
-- `npm run build`: пройшло; frontend assets створено локально.
-- `npm audit`: `0 vulnerabilities` після оновлення Electron/Vitest і вилучення невикористаного installer dependency.
-- `git diff --check`: пройшло.
-- Local preview: `GET /` → HTTP 200; local proxy `/api/market/symbols` → HTTP 200; unauthenticated local `/api/market/symbols` → HTTP 401.
-- Binance probe: `GET https://api.binance.com/api/v3/ping` не пройшов через `ConnectError: TLS/SSL connection has been closed (EOF)`. API price endpoint повертає HTTP 503 українською, без fake quote.
+- `npm run typecheck` — успішно.
+- `npm test` — успішно: frontend Vitest **4/4**, Node security/orchestration **9/9**. Тепер runner явно розділяє ці два набори, щоб Vitest не збирав Node `node:test` suite.
+- `.venv/bin/python -m pytest -q backend/tests` — **24 passed**. Покриття включає malformed Decimal/JSON, Binance payload/market invariants, freshness/stale/recovery/aggregate states, API security, routes, requirement matrix summary та CRLF для Windows `.bat`.
+- `npm run build` — успішно; Vite production bundle зібраний.
+- `npm audit` — **0 vulnerabilities** у цьому прогоні; це не гарантія майбутнього.
+- `node --check` для Electron, dev/preview/test orchestration і Node security test файлів — успішно.
+- `python3 scripts/check_requirements.py` — успішно: 99 унікальних ID; IMPLEMENTED 17, TESTED 17, IN_PROGRESS 1, NOT_STARTED 42, DEFERRED 20, BLOCKED 2, VERIFIED 0.
+- `git diff --check` — успішно.
 
-## Не перевірено
+## Що ці тести підтверджують у коді
 
-- Прямий Binance доступ на ПК користувача чи із дозволеної мережі.
-- Electron runtime запуск: завантаження Electron binary перервалося через TLS certificate verification у sandbox; npm пакети встановлювалися з `--ignore-scripts` лише для web/test перевірок.
-- Windows GUI, DPI, `.bat` scripts, Windows Job Object, installer та signed build.
-- GPU/CUDA/VRAM/температура користувацького комп’ютера.
-- Soak/performance tests.
+- Ticker/book event time не вигадується з 24h close time: `event_time_ms: null`, local receive time відокремлений, UI не називає невідомий event time підтвердженим live.
+- Некоректні/нефінітні/поза межами Decimal значення відхиляються, а не конвертуються в нуль.
+- Batch quote snapshot позначає частковий/неякісний результат як DEGRADED/DISCONNECTED; невдалий цикл не заважає наступному recovery.
+- Electron security helpers мають тести на API allowlist, точний origin, bundled URL, обмежений restart backoff, preview без backend proxy та відсутність токена в Renderer bridge.
+- Статус матриці перевіряється автоматично; summary має 0 VERIFIED.
 
-**Висновок:** фундамент/API і UI збираються та проходять локальні unit/security перевірки. Інтеграційна Binance перевірка заблокована мережевою TLS-помилкою середовища, тому live quotes не позначені як verified.
+Це автоматичні локальні перевірки та огляд коду. Вони **не** доводять фактичне блокування через OS firewall/ACL, поведінку запущеного Electron, безпеку runtime у Windows чи live біржову свіжість.
+
+## Не перевірено / заблоковано
+
+- Binance live integration: sandbox probe заблокований TLS/SSL EOF. П'ять live котирувань, доступ із країни/мережі користувача та реальне reconnect не підтверджені.
+- Electron executable/runtime: binary раніше не завантажився через TLS certificate verification. Чинний код перевірений тестами/синтаксисом, але GUI не запускався.
+- Windows 11 GUI, DPI, `.bat` сценарії, процесний нагляд у реальному OS, userData ACL, installer та signed release.
+- GPU/CUDA/VRAM/температура, довготривалі навантаження/performance.
+- Будь-які ledger, фінансові обчислення, paper trading, risk controls, backtest, прогнозування чи статистична перевага — ці компоненти ще не реалізовані й не тестувалися.
+
+## Висновок
+
+Локальний кодовий зріз проходить build, типізацію та зазначені unit/security тести. Це **частковий технічний прогрес**, не повний аудит і не Master Specification PASS. До фактичного Electron/Windows та дозволеного Binance інтеграційного прогону статус VERIFIED не присвоювати.
