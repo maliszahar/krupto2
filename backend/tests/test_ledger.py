@@ -137,6 +137,48 @@ def test_rebuild_repairs_projection_and_reopen_recovers_from_immutable_journal(t
     recovered.close()
 
 
+def test_reopen_repairs_diverged_projection_before_reads_or_new_posts(tmp_path):
+    database = tmp_path / "reconcile-on-open.sqlite3"
+    ledger = Ledger(database)
+    ledger.post("open:cash:001", "OPENING", opening_entry())
+    ledger.post("reserve:cash:001", "INTERNAL_TRANSFER", [
+        Posting("ASSET:SPOT:RESERVED", AccountType.ASSET, "USDT", debit=Decimal("100")),
+        Posting("ASSET:SPOT:CASH", AccountType.ASSET, "USDT", credit=Decimal("100")),
+    ])
+    ledger._connection.execute(
+        "UPDATE balance_projection SET amount = '999999' WHERE account_code = 'ASSET:SPOT:CASH'"
+    )
+    assert not ledger.audit().balanced
+    ledger.close()
+
+    recovered = Ledger(database)
+    assert recovered.balance("ASSET:SPOT:CASH", "USDT") == Decimal("900")
+    assert recovered.audit().balanced
+    recovered.post("reserve:cash:002", "INTERNAL_TRANSFER", [
+        Posting("ASSET:SPOT:RESERVED", AccountType.ASSET, "USDT", debit=Decimal("50")),
+        Posting("ASSET:SPOT:CASH", AccountType.ASSET, "USDT", credit=Decimal("50")),
+    ])
+    assert recovered.balance("ASSET:SPOT:CASH", "USDT") == Decimal("850")
+    assert recovered.balance("ASSET:SPOT:RESERVED", "USDT") == Decimal("150")
+    assert recovered.audit().balanced
+    recovered.close()
+
+
+def test_reopen_repairs_non_decimal_projection_value_from_valid_journal(tmp_path):
+    database = tmp_path / "reconcile-malformed-projection.sqlite3"
+    ledger = Ledger(database)
+    ledger.post("opening:malformed:001", "OPENING", opening_entry())
+    ledger._connection.execute(
+        "UPDATE balance_projection SET amount = 'not-a-decimal' WHERE account_code = 'ASSET:SPOT:CASH'"
+    )
+    ledger.close()
+
+    recovered = Ledger(database)
+    assert recovered.balance("ASSET:SPOT:CASH", "USDT") == Decimal("1000.00")
+    assert recovered.audit().balanced
+    recovered.close()
+
+
 def test_account_type_mismatch_rolls_back_every_row(tmp_path):
     ledger = Ledger(tmp_path / "account-type.sqlite3")
     ledger.post("seed:spot:001", "OPENING", opening_entry())
@@ -172,6 +214,94 @@ def test_journal_entries_and_postings_are_append_only(tmp_path):
     assert len(ledger.entries()[0].postings) == 2
     assert ledger.audit().balanced
     assert ledger.rebuild_balances() == ledger.balances()
+    ledger.close()
+
+
+def test_audit_uses_one_sqlite_snapshot_during_concurrent_commit(tmp_path):
+    database = tmp_path / "audit-snapshot.sqlite3"
+    first = Ledger(database)
+    second = Ledger(database)
+    first.post("opening:audit:001", "OPENING", opening_entry())
+    original_balances = first.balances
+    interleaved = False
+
+    def commit_between_journal_and_projection_reads():
+        nonlocal interleaved
+        if not interleaved:
+            interleaved = True
+            second.post("transfer:audit:001", "INTERNAL_TRANSFER", [
+                Posting("ASSET:SPOT:RESERVED", AccountType.ASSET, "USDT", debit=Decimal("25")),
+                Posting("ASSET:SPOT:CASH", AccountType.ASSET, "USDT", credit=Decimal("25")),
+            ])
+        return original_balances()
+
+    first.balances = commit_between_journal_and_projection_reads  # type: ignore[method-assign]
+    snapshot = first.audit()
+    assert snapshot.balanced
+    assert snapshot.journal_entries == 1
+    assert snapshot.journal_postings == 2
+    assert first.audit().balanced
+    assert first.audit().journal_entries == 2
+    first.close()
+    second.close()
+
+
+def test_audit_turns_sqlite_schema_errors_into_unbalanced_result(tmp_path):
+    database = tmp_path / "audit-sqlite-error.sqlite3"
+    ledger = Ledger(database)
+    raw = sqlite3.connect(database)
+    raw.execute("DROP TABLE balance_projection")
+    raw.commit()
+    raw.close()
+
+    result = ledger.audit()
+    assert not result.balanced
+    assert "balance_projection" in result.discrepancies[0]
+    assert not ledger._connection.in_transaction
+    ledger.close()
+
+
+def test_balances_key_set_is_stable_across_rebuild(tmp_path):
+    ledger = Ledger(tmp_path / "balances-keys.sqlite3")
+    ledger.post("open:cash:001", "OPENING", [
+        Posting("ASSET:CASH", AccountType.ASSET, "USDT", debit=Decimal("10")),
+        Posting("EQUITY:OPEN", AccountType.EQUITY, "USDT", credit=Decimal("10")),
+    ])
+    ledger.post("close:cash:001", "TRANSFER", [
+        Posting("EXPENSE:OUT", AccountType.EXPENSE, "USDT", debit=Decimal("10")),
+        Posting("ASSET:CASH", AccountType.ASSET, "USDT", credit=Decimal("10")),
+    ])
+    before = ledger.balances()
+    assert ("ASSET:CASH", "USDT") not in before
+    assert ledger.balance("ASSET:CASH", "USDT") == Decimal("0")
+    assert ledger.audit().balanced
+
+    rebuilt = ledger.rebuild_balances()
+    after = ledger.balances()
+    assert set(after) == set(before)
+    assert after == before == rebuilt
+    assert ledger.audit().balanced
+    ledger.close()
+
+
+def test_accounting_ledger_does_not_enforce_wallet_business_policy(tmp_path):
+    ledger = Ledger(tmp_path / "policy-boundary.sqlite3")
+    ledger.post("open:asset:001", "OPENING", [
+        Posting("ASSET:CASH", AccountType.ASSET, "USDT", debit=Decimal("100")),
+        Posting("EQUITY:OPEN", AccountType.EQUITY, "USDT", credit=Decimal("100")),
+    ])
+    ledger.post("spend:asset:001", "ANY_FREE_FORM_CODE", [
+        Posting("LIABILITY:EXT", AccountType.LIABILITY, "USDT", debit=Decimal("150")),
+        Posting("ASSET:CASH", AccountType.ASSET, "USDT", credit=Decimal("150")),
+    ])
+    assert ledger.balance("ASSET:CASH", "USDT") == Decimal("-50")
+    assert ledger.entries()[-1].kind == "ANY_FREE_FORM_CODE"
+    assert ledger.audit().balanced
+    with pytest.raises(LedgerError, match="Некоректний код типу запису"):
+        ledger.post("invalid:kind:001", "lowercase", [
+            Posting("ASSET:CASH", AccountType.ASSET, "USDT", debit=Decimal("1")),
+            Posting("EQUITY:OPEN", AccountType.EQUITY, "USDT", credit=Decimal("1")),
+        ])
     ledger.close()
 
 

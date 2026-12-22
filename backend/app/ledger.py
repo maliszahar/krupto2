@@ -179,7 +179,11 @@ def _fingerprint(kind: str, memo: str, postings: tuple[Posting, ...]) -> str:
 
 
 class Ledger:
-    """SQLite-backed append-only paper ledger with an exactly rebuildable projection."""
+    """SQLite-backed append-only paper ledger with a rebuildable projection.
+
+    This is an accounting primitive, not a wallet or risk engine: it balances
+    each journal entry but does not enforce sufficient funds or allowlisted kinds.
+    """
 
     def __init__(self, database: str | Path) -> None:
         database_text = str(database)
@@ -199,6 +203,7 @@ class Ledger:
             self._connection.execute("PRAGMA journal_mode = WAL")
             self._connection.execute("PRAGMA synchronous = FULL")
         self._initialize_schema()
+        self._reconcile_projection()
 
     def _initialize_schema(self) -> None:
         self._connection.executescript(
@@ -293,6 +298,41 @@ class Ledger:
         finally:
             connection.execute("PRAGMA foreign_keys = ON")
 
+    def _reconcile_projection(self) -> None:
+        """Repair only the derived projection; fail open if journal integrity is bad."""
+        connection = self._connection
+        connection.execute("BEGIN IMMEDIATE")
+        try:
+            expected, _, _ = self._journal_projection()
+            rows = connection.execute(
+                "SELECT account_code, asset, amount FROM balance_projection"
+            ).fetchall()
+            current: dict[tuple[str, str], Decimal] = {}
+            projection_invalid = False
+            for row in rows:
+                try:
+                    amount = Decimal(row["amount"])
+                except (InvalidOperation, TypeError, ValueError):
+                    projection_invalid = True
+                    break
+                if not amount.is_finite():
+                    projection_invalid = True
+                    break
+                if amount != 0:
+                    current[(row["account_code"], row["asset"])] = amount
+            if projection_invalid or current != expected:
+                connection.execute("DELETE FROM balance_projection")
+                for (account, asset), amount in expected.items():
+                    connection.execute(
+                        "INSERT INTO balance_projection(account_code, asset, amount) VALUES (?, ?, ?)",
+                        (account, asset, _decimal_text(amount)),
+                    )
+            connection.execute("COMMIT")
+        except Exception:
+            if connection.in_transaction:
+                connection.execute("ROLLBACK")
+            raise
+
     @staticmethod
     def _normalize_metadata(idempotency_key: str, kind: str, memo: str) -> tuple[str, str, str]:
         if not isinstance(idempotency_key, str) or not idempotency_key.strip() or idempotency_key != idempotency_key.strip() or len(idempotency_key) > MAX_KEY_LENGTH:
@@ -357,11 +397,17 @@ class Ledger:
                     ).fetchone()
                     current = Decimal(current_row["amount"]) if current_row else Decimal("0")
                     updated = _exact_sum((current, _normal_balance(posting.account_type, posting.debit, posting.credit)))
-                    connection.execute(
-                        "INSERT INTO balance_projection(account_code, asset, amount) VALUES (?, ?, ?) "
-                        "ON CONFLICT(account_code, asset) DO UPDATE SET amount = excluded.amount",
-                        (posting.account_code, posting.asset, _decimal_text(updated)),
-                    )
+                    if updated == 0:
+                        connection.execute(
+                            "DELETE FROM balance_projection WHERE account_code = ? AND asset = ?",
+                            (posting.account_code, posting.asset),
+                        )
+                    else:
+                        connection.execute(
+                            "INSERT INTO balance_projection(account_code, asset, amount) VALUES (?, ?, ?) "
+                            "ON CONFLICT(account_code, asset) DO UPDATE SET amount = excluded.amount",
+                            (posting.account_code, posting.asset, _decimal_text(updated)),
+                        )
                 connection.execute("COMMIT")
                 return self._entry(entry_id)
             except Exception:
@@ -408,6 +454,7 @@ class Ledger:
             return Decimal(row["amount"]) if row else Decimal("0")
 
     def balances(self) -> dict[tuple[str, str], Decimal]:
+        """Return non-zero account/asset balances; use balance() for known zero pairs."""
         with self._lock:
             self._ensure_open()
             rows = self._connection.execute(
@@ -472,7 +519,11 @@ class Ledger:
     def audit(self) -> LedgerAudit:
         with self._lock:
             self._ensure_open()
+            connection = self._connection
+            owns_transaction = not connection.in_transaction
             try:
+                if owns_transaction:
+                    connection.execute("BEGIN")
                 journal, entry_count, posting_count = self._journal_projection()
                 projection = self.balances()
                 discrepancies = tuple(
@@ -480,8 +531,12 @@ class Ledger:
                     for account, asset in sorted(set(journal) | set(projection))
                     if journal.get((account, asset), Decimal("0")) != projection.get((account, asset), Decimal("0"))
                 )
+                if owns_transaction:
+                    connection.execute("COMMIT")
                 return LedgerAudit(not discrepancies, entry_count, posting_count, discrepancies)
-            except (LedgerError, InvalidOperation, ValueError, TypeError) as exc:
+            except (LedgerError, InvalidOperation, ValueError, TypeError, sqlite3.Error) as exc:
+                if owns_transaction and connection.in_transaction:
+                    connection.execute("ROLLBACK")
                 return LedgerAudit(False, -1, -1, (str(exc),))
 
     def _ensure_open(self) -> None:

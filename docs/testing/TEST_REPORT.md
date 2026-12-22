@@ -6,7 +6,7 @@
 
 - `npm run typecheck` — успішно.
 - `npm test` — успішно: frontend Vitest **5/5**, Node security/orchestration **11/11**.
-- `.venv/bin/python -m pytest -q backend/tests` — **41 passed**, включно з 14 ledger tests та security regression tests.
+- `.venv/bin/python -m pytest -q backend/tests` — **47 passed**, включно з 20 ledger tests та security regression tests.
 - `npm run build` — успішно; Vite production bundle зібраний.
 - `npm audit` — останній попередній прогін показав 0 vulnerabilities; після ledger змін залежності не додавались. Повторити перед релізом.
 - `node --check` для Electron, dev/preview/test orchestration і Node security test файлів — успішно у попередньому повному прогоні.
@@ -21,10 +21,12 @@
 - Перевірки точного Decimal без float, балансу дебет/кредит окремо для кожного активу, природного боку типізованих рахунків.
 - Відхилення malformed, zero, negative, non-finite, float, duplicate account/asset і незбалансованих проводок без запису часткового journal.
 - Idempotent повтор, конфлікт змісту при повторному ключі та конкурентна спроба з двома SQLite connections.
-- Append-only journal/account triggers, відхилення пізнього SQL INSERT у вже закомічений запис, legacy-схема migration з перевіркою збереження committed entries, audit projection, контрольоване відновлення та reopen/recovery.
-- Round-trip межових Decimal сум: 60 цілих цифр приймаються після повторного відкриття; `1e60` відхиляється до будь-якого запису, щоб не отруювати audit/rebuild.
+- Append-only journal/account triggers, відхилення пізнього SQL INSERT у вже закомічений запис, legacy-схема migration зі збереженням committed entries.
+- Startup reconciliation відновлює розійдену похідну projection лише з fingerprint-перевіреного журналу; audit використовує консистентний SQLite snapshot і переводить SQLite помилки у структурований негативний результат.
+- `balances()` має стабільний sparse-контракт (лише ненульові пари) до/після rebuild; бухгалтерський примітив документовано не як wallet/risk policy.
+- Round-trip межових Decimal сум: 60 цілих цифр приймаються після повторного відкриття; `1e60` відхиляється до будь-якого запису.
 
-Це доводить лише поведінку модуля в unit/SQLite тестах. Ledger не підключений до API/UI/userData, не є wallet і не створює ордерів. Backup/restore файлу, Windows ACL, реальне аварійне відновлення та незалежний повний аудит решти 17 карток ще не завершені. Реальні транзакції і реальні кошти відсутні.
+Це доводить лише поведінку модуля в unit/SQLite тестах. Ledger не підключений до API/UI/userData, не є wallet і не створює ордерів. Backup/restore файлу, Windows ACL, реальне аварійне відновлення та незалежний повний аудит решти 13 карток ще не завершені. Реальні транзакції і реальні кошти відсутні.
 
 ## Інші підтверджені кодові перевірки
 
