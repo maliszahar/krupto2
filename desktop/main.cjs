@@ -1,11 +1,14 @@
 const { app, BrowserWindow, ipcMain, dialog } = require('electron');
 const { spawn } = require('node:child_process');
-const { randomBytes } = require('node:crypto');
+const { randomBytes, createHmac, timingSafeEqual } = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
-const { isAllowedApiRoute, isAllowedNavigation, restartDelayMs, buildDevelopmentCsp } = require('./security.cjs');
+const net = require('node:net');
+const { isAllowedApiRoute, isAllowedNavigation, restartDelayMs, buildDevelopmentCsp, parseUvicornBoundPort } = require('./security.cjs');
 
 let backend;
+let backendPort;
+let sessionToken;
 let mainWindow;
 let isQuitting = false;
 let restartAttempts = 0;
@@ -31,58 +34,115 @@ function pythonPath() {
   return fs.existsSync(venvPython) ? venvPython : (process.platform === 'win32' ? 'python' : 'python3');
 }
 
-async function waitForBackend(token, timeoutMs = 20000) {
+function reserveLoopbackPort() {
+  return new Promise((resolve, reject) => {
+    const server = net.createServer();
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      const port = server.address().port;
+      server.close(error => error ? reject(error) : resolve(port));
+    });
+  });
+}
+
+function waitForBoundPort(child, timeoutMs = 10000) {
+  return new Promise((resolve, reject) => {
+    let output = '';
+    const timer = setTimeout(() => finish(new Error('Backend не підтвердив bind loopback-порту за 10 секунд.')), timeoutMs);
+    const onData = data => {
+      output = (output + data.toString()).slice(-8192);
+      const port = parseUvicornBoundPort(output);
+      if (port) finish(null, port);
+    };
+    const onExit = (code, signal) => finish(new Error(`Backend завершився до bind (code=${code}, signal=${signal}).`));
+    const finish = (error, port) => {
+      clearTimeout(timer);
+      child.stdout.off('data', onData);
+      child.stderr.off('data', onData);
+      child.off('exit', onExit);
+      error ? reject(error) : resolve(port);
+    };
+    child.stdout.on('data', onData);
+    child.stderr.on('data', onData);
+    child.once('exit', onExit);
+    if (child.exitCode !== null) onExit(child.exitCode, null);
+  });
+}
+
+async function waitForBackend(child, token, port, timeoutMs = 10000) {
   const started = Date.now();
   while (Date.now() - started < timeoutMs) {
+    if (child.exitCode !== null || backend !== child) throw new Error('Дочірній backend завершився до перевірки готовності.');
+    const nonce = randomBytes(32).toString('hex');
     try {
-      const response = await fetch('http://127.0.0.1:8765/api/system/status', {
-        headers: { 'x-session-token': token },
+      const requestProof = createHmac('sha256', token).update(`request:${nonce}`).digest('hex');
+      const response = await fetch(`http://127.0.0.1:${port}/api/system/readiness?nonce=${nonce}`, {
+        headers: { 'x-readiness-signature': requestProof },
         signal: AbortSignal.timeout(900),
       });
-      if (response.status === 401) throw new Error('Порт 8765 зайнятий іншим backend або session token не збігається.');
-      if (response.ok) return;
+      if (response.ok) {
+        const body = await response.json();
+        const expected = createHmac('sha256', token).update(`response:${nonce}:${body.pid}`).digest();
+        const supplied = typeof body.proof === 'string' && /^[0-9a-f]{64}$/.test(body.proof)
+          ? Buffer.from(body.proof, 'hex') : Buffer.alloc(0);
+        if (body.pid === child.pid && supplied.length === expected.length && timingSafeEqual(supplied, expected)
+          && child.exitCode === null && backend === child) return;
+        throw new Error('Readiness proof або PID не збігається з дочірнім backend.');
+      }
       logBackend(`Readiness returned HTTP ${response.status}.`);
     } catch (error) {
-      if (error.message.includes('Порт 8765')) throw error;
+      if (error.message.includes('proof') || error.message.includes('PID') || error.message.includes('завершився')) throw error;
     }
-    await new Promise(resolve => setTimeout(resolve, 250));
+    await new Promise(resolve => setTimeout(resolve, 200));
   }
-  throw new Error('Backend не відповів на авторизовану перевірку готовності за 20 секунд.');
+  throw new Error('Backend не пройшов криптографічну перевірку готовності за 10 секунд.');
 }
 
 function attachBackendSupervisor(child, token) {
+  let ready = false;
   child.once('exit', (code, signal) => {
     if (isQuitting || backend !== child) return;
     backend = undefined;
+    backendPort = undefined;
     logBackend(`Backend exited unexpectedly (code=${code}, signal=${signal}).`);
     if (stableTimer) clearTimeout(stableTimer);
-    scheduleBackendRestart(token);
+    if (ready) scheduleBackendRestart(token);
   });
   if (stableTimer) clearTimeout(stableTimer);
   stableTimer = setTimeout(() => {
-    if (backend === child) restartAttempts = 0;
+    if (backend === child && ready) restartAttempts = 0;
   }, 60000);
+  return () => { ready = true; };
 }
 
 async function launchBackend(token) {
-  const child = spawn(pythonPath(), ['-m', 'uvicorn', 'backend.app.main:app', '--host', '127.0.0.1', '--port', '8765', '--no-access-log'], {
+  const port = await reserveLoopbackPort();
+  const child = spawn(pythonPath(), ['-m', 'uvicorn', 'backend.app.main:app', '--host', '127.0.0.1', '--port', String(port), '--no-access-log'], {
     cwd: projectRoot,
     env: { ...process.env, PYTHONPATH: projectRoot, SESSION_TOKEN: token, PYTHONUTF8: '1' },
     stdio: ['ignore', 'pipe', 'pipe'],
     windowsHide: true,
   });
   backend = child;
+  backendPort = undefined;
   child.stdout.on('data', data => logBackend(data.toString().trimEnd()));
   child.stderr.on('data', data => logBackend(data.toString().trimEnd()));
   child.once('error', error => logBackend(`Backend process error: ${error.message}`));
+  const markBackendReady = attachBackendSupervisor(child, token);
   try {
-    await waitForBackend(token);
+    const boundPort = await waitForBoundPort(child);
+    if (boundPort !== port) throw new Error('Uvicorn повідомив неочікуваний loopback-порт.');
+    await waitForBackend(child, token, boundPort);
+    backendPort = boundPort;
+    markBackendReady();
   } catch (error) {
-    if (!child.killed) child.kill();
-    if (backend === child) backend = undefined;
+    if (backend === child) {
+      backend = undefined;
+      backendPort = undefined;
+    }
+    if (child.exitCode === null && !child.killed) child.kill();
     throw error;
   }
-  attachBackendSupervisor(child, token);
 }
 
 function scheduleBackendRestart(token) {
@@ -113,6 +173,7 @@ async function startBackend() {
   fs.mkdirSync(userDataPath, { recursive: true });
   fs.writeFileSync(tokenPath, randomBytes(32).toString('hex'), { mode: 0o600, flag: 'w' });
   const token = fs.readFileSync(tokenPath, 'utf8').trim();
+  sessionToken = token;
   let lastError;
   for (let attempt = 0; attempt < 5; attempt += 1) {
     try {
@@ -160,12 +221,16 @@ ipcMain.handle('market:get', async (event, route) => {
   if (!isAllowedApiRoute(route)) {
     throw new Error('Цей запит не дозволений.');
   }
-  const token = fs.readFileSync(tokenPath, 'utf8').trim();
-  const response = await fetch(`http://127.0.0.1:8765${route}`, {
+  const child = backend;
+  const port = backendPort;
+  const token = sessionToken;
+  if (!child || child.exitCode !== null || !port || !token) throw new Error('Власний локальний backend наразі недоступний.');
+  const response = await fetch(`http://127.0.0.1:${port}${route}`, {
     method: 'GET',
     headers: { 'x-session-token': token },
     signal: AbortSignal.timeout(8000),
   });
+  if (backend !== child || child.exitCode !== null || backendPort !== port) throw new Error('Власний backend завершився під час запиту.');
   const body = await response.json();
   if (!response.ok) throw new Error(body.detail || `Помилка локального сервера (${response.status}).`);
   return body;
@@ -188,4 +253,6 @@ app.on('before-quit', () => {
   if (stableTimer) clearTimeout(stableTimer);
   if (backend && !backend.killed) backend.kill();
   try { fs.rmSync(tokenPath, { force: true }); } catch {}
+  sessionToken = undefined;
+  backendPort = undefined;
 });

@@ -23,6 +23,15 @@ function isAllowedNavigation(url, devOrigin, productionIndexPath) {
   return url === pathToFileURL(path.resolve(productionIndexPath)).href;
 }
 
+function parseUvicornBoundPort(output) {
+  if (typeof output !== 'string') return null;
+  const clean = output.replace(/\u001b\[[0-9;]*m/g, '');
+  const match = clean.match(/Uvicorn running on http:\/\/127\.0\.0\.1:(\d{1,5})\b/);
+  if (!match) return null;
+  const port = Number(match[1]);
+  return Number.isInteger(port) && port >= 1 && port <= 65535 ? port : null;
+}
+
 function buildDevelopmentCsp(devOrigin) {
   const url = new URL(devOrigin);
   if (url.protocol !== 'http:' || url.hostname !== '127.0.0.1') {
@@ -37,4 +46,4 @@ function restartDelayMs(attemptIndex) {
   return Math.min(16000, 1000 * (2 ** attemptIndex));
 }
 
-module.exports = { isAllowedApiRoute, isAllowedNavigation, restartDelayMs, buildDevelopmentCsp };
+module.exports = { isAllowedApiRoute, isAllowedNavigation, restartDelayMs, buildDevelopmentCsp, parseUvicornBoundPort };

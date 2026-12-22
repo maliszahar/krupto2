@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import hashlib
+import hmac
 import os
 from contextlib import asynccontextmanager
 from typing import AsyncIterator
@@ -29,22 +31,34 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     await service.client.close()
 
 
-app = FastAPI(title="Crypto AI Scalper Pro API", version="0.1.0", lifespan=lifespan, docs_url=None, redoc_url=None)
+app = FastAPI(title="Crypto AI Scalper Pro API", version="0.1.0", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=list(ALLOWED_ORIGINS),
     allow_methods=["GET"],
-    allow_headers=["x-session-token", "content-type"],
+    allow_headers=["x-session-token", "x-readiness-signature", "content-type"],
 )
 
 
 @app.middleware("http")
 async def local_session_guard(request: Request, call_next):
-    if request.url.path.startswith("/api/") and request.url.path != "/api/health":
+    # Use the exact ASGI path consumed by Starlette's router; request.url.path is
+    # reconstructed from the untrusted Host header and can be made misleading.
+    scope_path = request.scope.get("path", "")
+    if scope_path.startswith("/api/") and scope_path != "/api/health":
         expected = os.getenv("SESSION_TOKEN", "")
-        supplied = request.headers.get("x-session-token", "")
-        if not expected or supplied != expected:
-            return JSONResponse({"detail": "Локальна сесія не авторизована."}, status_code=401)
+        if scope_path == "/api/system/readiness":
+            nonce = request.query_params.get("nonce", "")
+            supplied = request.headers.get("x-readiness-signature", "")
+            expected_signature = hmac.new(
+                expected.encode("utf-8"), f"request:{nonce}".encode("utf-8"), hashlib.sha256
+            ).hexdigest() if expected else ""
+            if not expected or not hmac.compare_digest(supplied, expected_signature):
+                return JSONResponse({"detail": "Локальна сесія не авторизована."}, status_code=401)
+        else:
+            supplied = request.headers.get("x-session-token", "")
+            if not expected or supplied != expected:
+                return JSONResponse({"detail": "Локальна сесія не авторизована."}, status_code=401)
         origin = request.headers.get("origin")
         if origin and origin not in ALLOWED_ORIGINS:
             return JSONResponse({"detail": "Запит з неперевіреного джерела заблоковано."}, status_code=403)
@@ -54,6 +68,18 @@ async def local_session_guard(request: Request, call_next):
 @app.get("/api/health")
 async def health():
     return {"status": "ok", "app": "Crypto AI Scalper Pro", "version": "0.1.0", "trading_mode": "PAPER_ONLY"}
+
+
+@app.get("/api/system/readiness")
+async def system_readiness(nonce: str = ""):
+    if len(nonce) != 64 or any(character not in "0123456789abcdef" for character in nonce):
+        return JSONResponse({"detail": "Некоректний readiness nonce."}, status_code=400)
+    token = os.getenv("SESSION_TOKEN", "").encode("utf-8")
+    if not token:
+        return JSONResponse({"detail": "Секрет локальної сесії не налаштований."}, status_code=503)
+    pid = os.getpid()
+    proof = hmac.new(token, f"response:{nonce}:{pid}".encode("ascii"), hashlib.sha256).hexdigest()
+    return {"pid": pid, "proof": proof}
 
 
 @app.get("/api/system/status")

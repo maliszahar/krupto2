@@ -151,12 +151,111 @@ def test_account_type_mismatch_rolls_back_every_row(tmp_path):
 
 
 def test_journal_entries_and_postings_are_append_only(tmp_path):
-    ledger = Ledger(tmp_path / "immutable.sqlite3")
+    database = tmp_path / "immutable.sqlite3"
+    ledger = Ledger(database)
     entry = ledger.post("seed:spot:001", "OPENING", opening_entry())
     with pytest.raises(sqlite3.IntegrityError, match="immutable"):
         ledger._connection.execute("UPDATE journal_entries SET memo = 'changed' WHERE entry_id = ?", (entry.entry_id,))
     with pytest.raises(sqlite3.IntegrityError, match="immutable"):
         ledger._connection.execute("DELETE FROM journal_postings WHERE entry_id = ?", (entry.entry_id,))
+
+    raw = sqlite3.connect(database)
+    raw.execute("PRAGMA foreign_keys = ON")
+    raw.execute("INSERT INTO ledger_accounts(account_code, account_type) VALUES ('ASSET:ADDED', 'ASSET')")
+    raw.execute("INSERT INTO ledger_accounts(account_code, account_type) VALUES ('EQUITY:ADDED', 'EQUITY')")
+    with pytest.raises(sqlite3.IntegrityError, match="cannot be appended"):
+        raw.execute(
+            "INSERT INTO journal_postings(entry_id, account_code, asset, debit, credit) VALUES (?, ?, ?, ?, ?)",
+            (entry.entry_id, "ASSET:ADDED", "USDT", "50", "0"),
+        )
+    raw.close()
+    assert len(ledger.entries()[0].postings) == 2
+    assert ledger.audit().balanced
+    assert ledger.rebuild_balances() == ledger.balances()
+    ledger.close()
+
+
+def test_legacy_postings_schema_migrates_without_losing_committed_entries(tmp_path):
+    database = tmp_path / "legacy-postings.sqlite3"
+    ledger = Ledger(database)
+    original = ledger.post("legacy:seed:001", "OPENING", opening_entry())
+    ledger.close()
+
+    raw = sqlite3.connect(database)
+    raw.execute("PRAGMA foreign_keys = OFF")
+    for trigger in (
+        "journal_postings_no_insert_after_header",
+        "journal_postings_no_update",
+        "journal_postings_no_delete",
+    ):
+        raw.execute(f"DROP TRIGGER IF EXISTS {trigger}")
+    raw.execute("ALTER TABLE journal_postings RENAME TO journal_postings_deferred")
+    raw.execute(
+        "CREATE TABLE journal_postings ("
+        "posting_id INTEGER PRIMARY KEY AUTOINCREMENT, entry_id INTEGER NOT NULL REFERENCES journal_entries(entry_id), "
+        "account_code TEXT NOT NULL REFERENCES ledger_accounts(account_code), asset TEXT NOT NULL, "
+        "debit TEXT NOT NULL, credit TEXT NOT NULL, UNIQUE(entry_id, account_code, asset))"
+    )
+    raw.execute(
+        "INSERT INTO journal_postings SELECT posting_id, entry_id, account_code, asset, debit, credit "
+        "FROM journal_postings_deferred"
+    )
+    raw.execute("DROP TABLE journal_postings_deferred")
+    raw.commit()
+    raw.close()
+
+    # Independently reproduce the legacy weakness first: ordinary SQL could
+    # append a new account/asset line to the committed header without disabling FK.
+    legacy = sqlite3.connect(database)
+    legacy.execute("PRAGMA foreign_keys = ON")
+    legacy.execute("INSERT INTO ledger_accounts(account_code, account_type) VALUES ('ASSET:INTRUDER', 'ASSET')")
+    legacy.execute(
+        "INSERT INTO journal_postings(entry_id, account_code, asset, debit, credit) VALUES (?, ?, ?, ?, ?)",
+        (original.entry_id, "ASSET:INTRUDER", "USDT", "50", "0"),
+    )
+    assert legacy.execute(
+        "SELECT COUNT(*) FROM journal_postings WHERE entry_id = ?", (original.entry_id,)
+    ).fetchone()[0] == 3
+    legacy.rollback()
+    legacy.close()
+
+    migrated = Ledger(database)
+    assert migrated.entries()[0].entry_id == original.entry_id
+    assert len(migrated.entries()[0].postings) == 2
+    assert migrated.audit().balanced
+    migrated.close()
+
+
+def test_decimal_integer_limit_round_trips_through_text_storage(tmp_path):
+    database = tmp_path / "integer-limit.sqlite3"
+    maximum = Decimal("9" * 60)
+    ledger = Ledger(database)
+    entry = ledger.post("maximum:integer:001", "OPENING", [
+        Posting("ASSET:MAXIMUM", AccountType.ASSET, "USDT", debit=maximum),
+        Posting("EQUITY:MAXIMUM", AccountType.EQUITY, "USDT", credit=maximum),
+    ])
+    assert len(str(ledger.balance("ASSET:MAXIMUM", "USDT"))) == 60
+    assert ledger.audit().balanced
+    assert ledger.rebuild_balances() == ledger.balances()
+    ledger.close()
+
+    reopened = Ledger(database)
+    assert reopened.balance("ASSET:MAXIMUM", "USDT") == maximum
+    assert len(reopened.entries()[0].postings) == 2
+    assert reopened.audit().balanced
+    reopened.close()
+
+
+def test_decimal_integer_overflow_is_rejected_before_writing_any_entry(tmp_path):
+    ledger = Ledger(tmp_path / "integer-overflow.sqlite3")
+    too_large = Decimal("1e60")
+    with pytest.raises(LedgerError, match="підтримуваний діапазон"):
+        ledger.post("overflow:integer:001", "OPENING", [
+            Posting("ASSET:TOO_LARGE", AccountType.ASSET, "USDT", debit=too_large),
+            Posting("EQUITY:TOO_LARGE", AccountType.EQUITY, "USDT", credit=too_large),
+        ])
+    assert ledger.entries() == []
+    assert ledger.audit().balanced
     ledger.close()
 
 

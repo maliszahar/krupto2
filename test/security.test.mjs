@@ -7,7 +7,7 @@ import { createRequire } from 'node:module';
 import { buildDevCommands, buildViteServerOptions, getLocalDevUrl } from '../scripts/dev-config.mjs';
 
 const require = createRequire(import.meta.url);
-const { isAllowedApiRoute, isAllowedNavigation, restartDelayMs, buildDevelopmentCsp } = require('../desktop/security.cjs');
+const { isAllowedApiRoute, isAllowedNavigation, restartDelayMs, buildDevelopmentCsp, parseUvicornBoundPort } = require('../desktop/security.cjs');
 
  test('only documented read-only market API routes pass the Electron allowlist', () => {
   assert.equal(isAllowedApiRoute('/api/market/prices'), true);
@@ -29,6 +29,25 @@ test('production navigation allows only the exact bundled index URL', () => {
   const allowed = new URL(`file://${index}`).href;
   assert.equal(isAllowedNavigation(allowed, null, index), true);
   assert.equal(isAllowedNavigation(new URL('other.html', allowed).href, null, index), false);
+});
+
+test('Uvicorn bound-port parsing accepts only valid loopback startup lines', () => {
+  assert.equal(parseUvicornBoundPort('INFO:     Uvicorn running on http://127.0.0.1:43127'), 43127);
+  assert.equal(parseUvicornBoundPort('\u001b[32mINFO: Uvicorn running on http://127.0.0.1:8765\u001b[0m'), 8765);
+  assert.equal(parseUvicornBoundPort('INFO: Uvicorn running on http://0.0.0.0:8765'), null);
+  assert.equal(parseUvicornBoundPort('INFO: Uvicorn running on http://127.0.0.1:99999'), null);
+  assert.equal(parseUvicornBoundPort('untrusted server returned HTTP 200'), null);
+});
+
+test('backend uses process-bound readiness proof, randomized port, and never routes IPC to a fixed port', () => {
+  const main = fs.readFileSync(new URL('../desktop/main.cjs', import.meta.url), 'utf8');
+  assert.match(main, /createHmac\('sha256', token\)/);
+  assert.match(main, /x-readiness-signature/);
+  assert.match(main, /body\.pid === child\.pid/);
+  assert.match(main, /reserveLoopbackPort/);
+  assert.match(main, /http:\/\/127\.0\.0\.1:\$\{port\}\$\{route\}/);
+  assert.doesNotMatch(main, /127\.0\.0\.1:8765/);
+  assert.match(main, /if \(!child \|\| child\.exitCode !== null \|\| !port \|\| !token\)/);
 });
 
 test('backend restart backoff is capped at 1, 2, 4, 8, and 16 seconds', () => {

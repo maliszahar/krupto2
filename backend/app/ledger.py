@@ -22,7 +22,7 @@ from typing import Iterable
 MAX_POSTINGS = 1000
 MAX_AMOUNT_DIGITS = 60
 MAX_AMOUNT_SCALE = 30
-MAX_AMOUNT_ADJUSTED = 60
+MAX_AMOUNT_ADJUSTED = MAX_AMOUNT_DIGITS - 1
 MAX_KEY_LENGTH = 128
 MAX_MEMO_LENGTH = 500
 ACCOUNT_RE = re.compile(r"^[A-Z][A-Z0-9:_-]{0,63}$")
@@ -217,12 +217,14 @@ class Ledger:
             );
             CREATE TABLE IF NOT EXISTS journal_postings (
                 posting_id INTEGER PRIMARY KEY AUTOINCREMENT,
-                entry_id INTEGER NOT NULL REFERENCES journal_entries(entry_id),
-                account_code TEXT NOT NULL REFERENCES ledger_accounts(account_code),
+                entry_id INTEGER NOT NULL,
+                account_code TEXT NOT NULL,
                 asset TEXT NOT NULL,
                 debit TEXT NOT NULL,
                 credit TEXT NOT NULL,
-                UNIQUE(entry_id, account_code, asset)
+                UNIQUE(entry_id, account_code, asset),
+                FOREIGN KEY(entry_id) REFERENCES journal_entries(entry_id) DEFERRABLE INITIALLY DEFERRED,
+                FOREIGN KEY(account_code) REFERENCES ledger_accounts(account_code)
             );
             CREATE TABLE IF NOT EXISTS balance_projection (
                 account_code TEXT NOT NULL REFERENCES ledger_accounts(account_code),
@@ -230,10 +232,24 @@ class Ledger:
                 amount TEXT NOT NULL,
                 PRIMARY KEY(account_code, asset)
             );
+            """
+        )
+        posting_schema = self._connection.execute(
+            "SELECT sql FROM sqlite_master WHERE type='table' AND name='journal_postings'"
+        ).fetchone()
+        schema_sql = str(posting_schema["sql"] if posting_schema else "").upper()
+        if "DEFERRABLE INITIALLY DEFERRED" not in schema_sql:
+            self._migrate_postings_to_deferred_foreign_key()
+        self._connection.executescript(
+            """
             CREATE TRIGGER IF NOT EXISTS journal_entries_no_update
             BEFORE UPDATE ON journal_entries BEGIN SELECT RAISE(ABORT, 'journal entries are immutable'); END;
             CREATE TRIGGER IF NOT EXISTS journal_entries_no_delete
             BEFORE DELETE ON journal_entries BEGIN SELECT RAISE(ABORT, 'journal entries are immutable'); END;
+            CREATE TRIGGER IF NOT EXISTS journal_postings_no_insert_after_header
+            BEFORE INSERT ON journal_postings
+            WHEN EXISTS (SELECT 1 FROM journal_entries WHERE entry_id = NEW.entry_id)
+            BEGIN SELECT RAISE(ABORT, 'postings cannot be appended to an already-inserted entry header'); END;
             CREATE TRIGGER IF NOT EXISTS journal_postings_no_update
             BEFORE UPDATE ON journal_postings BEGIN SELECT RAISE(ABORT, 'journal postings are immutable'); END;
             CREATE TRIGGER IF NOT EXISTS journal_postings_no_delete
@@ -244,6 +260,38 @@ class Ledger:
             BEFORE DELETE ON ledger_accounts BEGIN SELECT RAISE(ABORT, 'ledger accounts are immutable'); END;
             """
         )
+        violations = self._connection.execute("PRAGMA foreign_key_check").fetchall()
+        if violations:
+            raise LedgerError(f"SQLite migration left foreign-key violations: {len(violations)}.")
+
+    def _migrate_postings_to_deferred_foreign_key(self) -> None:
+        """Rebuild the postings table without changing committed journal contents."""
+        connection = self._connection
+        connection.execute("PRAGMA foreign_keys = OFF")
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            connection.execute(
+                "CREATE TABLE journal_postings_migration ("
+                "posting_id INTEGER PRIMARY KEY AUTOINCREMENT, "
+                "entry_id INTEGER NOT NULL, account_code TEXT NOT NULL, asset TEXT NOT NULL, "
+                "debit TEXT NOT NULL, credit TEXT NOT NULL, "
+                "UNIQUE(entry_id, account_code, asset), "
+                "FOREIGN KEY(entry_id) REFERENCES journal_entries(entry_id) DEFERRABLE INITIALLY DEFERRED, "
+                "FOREIGN KEY(account_code) REFERENCES ledger_accounts(account_code))"
+            )
+            connection.execute(
+                "INSERT INTO journal_postings_migration(posting_id, entry_id, account_code, asset, debit, credit) "
+                "SELECT posting_id, entry_id, account_code, asset, debit, credit FROM journal_postings"
+            )
+            connection.execute("DROP TABLE journal_postings")
+            connection.execute("ALTER TABLE journal_postings_migration RENAME TO journal_postings")
+            connection.execute("COMMIT")
+        except Exception:
+            if connection.in_transaction:
+                connection.execute("ROLLBACK")
+            raise
+        finally:
+            connection.execute("PRAGMA foreign_keys = ON")
 
     @staticmethod
     def _normalize_metadata(idempotency_key: str, kind: str, memo: str) -> tuple[str, str, str]:
@@ -284,17 +332,25 @@ class Ledger:
                     if saved_account is None or saved_account["account_type"] != account_type:
                         raise LedgerError(f"Рахунок {posting.account_code} уже має інший тип.")
 
-                created_at = datetime.now(timezone.utc).isoformat(timespec="microseconds")
-                cursor = connection.execute(
-                    "INSERT INTO journal_entries(idempotency_key, kind, memo, created_at, fingerprint) VALUES (?, ?, ?, ?, ?)",
-                    (key, normalized_kind, normalized_memo, created_at, fingerprint),
-                )
-                entry_id = int(cursor.lastrowid)
+                entry_id_row = connection.execute(
+                    "SELECT MAX(COALESCE((SELECT seq FROM sqlite_sequence WHERE name = 'journal_entries'), 0), "
+                    "COALESCE((SELECT MAX(entry_id) FROM journal_entries), 0)) + 1 AS next_id"
+                ).fetchone()
+                entry_id = int(entry_id_row["next_id"])
+                # Deferred FK lets us insert lines first. The BEFORE INSERT trigger
+                # then rejects any attempt to append to an existing committed header.
                 for posting in normalized_postings:
                     connection.execute(
                         "INSERT INTO journal_postings(entry_id, account_code, asset, debit, credit) VALUES (?, ?, ?, ?, ?)",
                         (entry_id, posting.account_code, posting.asset, _decimal_text(posting.debit), _decimal_text(posting.credit)),
                     )
+                created_at = datetime.now(timezone.utc).isoformat(timespec="microseconds")
+                connection.execute(
+                    "INSERT INTO journal_entries(entry_id, idempotency_key, kind, memo, created_at, fingerprint) "
+                    "VALUES (?, ?, ?, ?, ?, ?)",
+                    (entry_id, key, normalized_kind, normalized_memo, created_at, fingerprint),
+                )
+                for posting in normalized_postings:
                     current_row = connection.execute(
                         "SELECT amount FROM balance_projection WHERE account_code = ? AND asset = ?",
                         (posting.account_code, posting.asset),
