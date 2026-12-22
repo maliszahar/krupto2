@@ -67,9 +67,17 @@ def test_readiness_proof_is_nonce_bound_and_does_not_require_sending_session_sec
         assert response.status_code == 200
         payload = response.json()
         assert payload["pid"] == os.getpid()
+        assert isinstance(payload["parent_pids"], list)
+        assert len(payload["parent_pids"]) <= 32
+        assert all(isinstance(parent_pid, int) and parent_pid > 0 for parent_pid in payload["parent_pids"])
+        parent_pids_text = ",".join(str(parent_pid) for parent_pid in payload["parent_pids"])
         assert hmac.compare_digest(
             payload["proof"],
-            hmac.new(token.encode(), f"response:{nonce}:{payload['pid']}".encode(), hashlib.sha256).hexdigest(),
+            hmac.new(
+                token.encode(),
+                f"response:{nonce}:{payload['pid']}:{parent_pids_text}".encode(),
+                hashlib.sha256,
+            ).hexdigest(),
         )
         assert malformed.status_code == 400
 

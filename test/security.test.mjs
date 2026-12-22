@@ -8,7 +8,7 @@ import { createRequire } from 'node:module';
 import { buildDevCommands, buildViteServerOptions, getLocalDevUrl } from '../scripts/dev-config.mjs';
 
 const require = createRequire(import.meta.url);
-const { isAllowedApiRoute, isAllowedNavigation, restartDelayMs, buildDevelopmentCsp, parseUvicornBoundPort } = require('../desktop/security.cjs');
+const { isAllowedApiRoute, isAllowedNavigation, restartDelayMs, buildDevelopmentCsp, parseUvicornBoundPort, readinessMatchesSpawnedProcess } = require('../desktop/security.cjs');
 const { requestLocalBackend } = require('../desktop/local-backend.cjs');
 
  test('local backend requests connect directly to loopback and parse bounded JSON responses', async () => {
@@ -73,11 +73,19 @@ test('Uvicorn bound-port parsing accepts only valid loopback startup lines', () 
   assert.equal(parseUvicornBoundPort('untrusted server returned HTTP 200'), null);
 });
 
+test('readiness accepts only the launched process or its authenticated descendant chain', () => {
+  assert.equal(readinessMatchesSpawnedProcess(900, [], 900), true);
+  assert.equal(readinessMatchesSpawnedProcess(900, [800, 700], 800), true);
+  assert.equal(readinessMatchesSpawnedProcess(900, [800, 700], 600), false);
+  assert.equal(readinessMatchesSpawnedProcess(900, ['800'], 800), false);
+  assert.equal(readinessMatchesSpawnedProcess(900, Array(33).fill(800), 800), false);
+});
+
 test('backend uses process-bound readiness proof, randomized port, and never routes IPC to a fixed port', () => {
   const main = fs.readFileSync(new URL('../desktop/main.cjs', import.meta.url), 'utf8');
   assert.match(main, /createHmac\('sha256', token\)/);
   assert.match(main, /x-readiness-signature/);
-  assert.match(main, /body\.pid === child\.pid/);
+  assert.match(main, /readinessMatchesSpawnedProcess\(body\.pid, body\.parent_pids, child\.pid\)/);
   assert.match(main, /reserveLoopbackPort/);
   assert.match(main, /requestLocalBackend\(port, route/);
   const localBackend = fs.readFileSync(new URL('../desktop/local-backend.cjs', import.meta.url), 'utf8');

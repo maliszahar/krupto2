@@ -4,7 +4,7 @@ const { randomBytes, createHmac, timingSafeEqual } = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const net = require('node:net');
-const { isAllowedApiRoute, isAllowedNavigation, restartDelayMs, buildDevelopmentCsp, parseUvicornBoundPort } = require('./security.cjs');
+const { isAllowedApiRoute, isAllowedNavigation, restartDelayMs, buildDevelopmentCsp, parseUvicornBoundPort, readinessMatchesSpawnedProcess } = require('./security.cjs');
 const { requestLocalBackend } = require('./local-backend.cjs');
 
 let backend;
@@ -83,13 +83,14 @@ async function waitForBackend(child, token, port, timeoutMs = 10000) {
         { headers: { 'x-readiness-signature': requestProof } },
       );
       if (statusCode === 200) {
-        const expected = createHmac('sha256', token).update(`response:${nonce}:${body.pid}`).digest();
+        const parentPidsText = Array.isArray(body.parent_pids) ? body.parent_pids.join(',') : '';
+        const expected = createHmac('sha256', token).update(`response:${nonce}:${body.pid}:${parentPidsText}`).digest();
         const supplied = typeof body.proof === 'string' && /^[0-9a-f]{64}$/.test(body.proof)
           ? Buffer.from(body.proof, 'hex') : Buffer.alloc(0);
-        const pidMatches = body.pid === child.pid;
+        const processMatches = readinessMatchesSpawnedProcess(body.pid, body.parent_pids, child.pid);
         const proofMatches = supplied.length === expected.length && timingSafeEqual(supplied, expected);
-        if (pidMatches && proofMatches && child.exitCode === null && backend === child) return;
-        logBackend(`Readiness rejected: reportedPid=${String(body.pid)}, childPid=${String(child.pid)}, pidMatches=${pidMatches}, proofMatches=${proofMatches}, childAlive=${child.exitCode === null}, activeChild=${backend === child}.`);
+        if (processMatches && proofMatches && child.exitCode === null && backend === child) return;
+        logBackend(`Readiness rejected: reportedPid=${String(body.pid)}, childPid=${String(child.pid)}, processMatches=${processMatches}, proofMatches=${proofMatches}, childAlive=${child.exitCode === null}, activeChild=${backend === child}.`);
         throw new Error('Readiness proof або PID не збігається з дочірнім backend. Перевірте детальний журнал для діагностики.');
       }
       logBackend(`Readiness returned HTTP ${statusCode}.`);
