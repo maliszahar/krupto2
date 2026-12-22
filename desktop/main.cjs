@@ -19,6 +19,7 @@ const projectRoot = path.resolve(__dirname, '..');
 const userDataPath = app.isPackaged ? app.getPath('userData') : path.join(projectRoot, '.local');
 const tokenPath = path.join(userDataPath, 'session.token');
 const backendLogPath = path.join(userDataPath, 'backend-start.log');
+app.setName('Crypto AI Scalper Pro  2 Z');
 function logBackend(message) {
   try {
     fs.mkdirSync(path.dirname(backendLogPath), { recursive: true });
@@ -154,7 +155,7 @@ function scheduleBackendRestart(token) {
   if (restartAttempts >= 5) {
     const message = `Backend не відновився після п'яти спроб. Перегляньте журнал:\n${backendLogPath}`;
     logBackend(message);
-    dialog.showErrorBox('Crypto AI Scalper Pro — помилка сервера', message);
+    dialog.showErrorBox('Crypto AI Scalper Pro  2 Z — помилка сервера', message);
     app.quit();
     return;
   }
@@ -244,7 +245,7 @@ app.whenReady().then(async () => {
     await createWindow();
   } catch (error) {
     logBackend(`Application startup failed: ${error.message}`);
-    dialog.showErrorBox('Crypto AI Scalper Pro — не вдалося запустити', `${error.message}\n\nДокладний журнал: ${backendLogPath}`);
+    dialog.showErrorBox('Crypto AI Scalper Pro  2 Z — не вдалося запустити', `${error.message}\n\nДокладний журнал: ${backendLogPath}`);
     app.quit();
   }
 });

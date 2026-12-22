@@ -4,7 +4,7 @@ setlocal
 cd /d "%~dp0\.."
 if not exist node_modules (echo Спершу запустіть SETUP.bat. & pause & exit /b 1)
 if not exist .venv\Scripts\python.exe (echo Спершу запустіть SETUP.bat. & pause & exit /b 1)
-echo Запускаємо Crypto AI Scalper Pro. Не закривайте це вікно, поки працює програма.
+echo Запускаємо Crypto AI Scalper Pro  2 Z. Не закривайте це вікно, поки працює програма.
 call npm run dev
 set "APP_EXIT_CODE=%ERRORLEVEL%"
 if not "%APP_EXIT_CODE%"=="0" goto :start_failed

@@ -1,1 +1,1 @@
-"""Crypto AI Scalper Pro API."""
+"""Crypto AI Scalper Pro  2 Z API."""

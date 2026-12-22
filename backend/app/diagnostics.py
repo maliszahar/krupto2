@@ -5,7 +5,7 @@ import shutil
 import subprocess
 import sys
 
-print("Crypto AI Scalper Pro — локальна перевірка")
+print("Crypto AI Scalper Pro  2 Z — локальна перевірка")
 print(f"ОС середовища: {platform.platform()}")
 print(f"Python: {sys.version.split()[0]}")
 for name in ("fastapi", "uvicorn", "httpx", "psutil"):

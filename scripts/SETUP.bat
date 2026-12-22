@@ -3,7 +3,7 @@ chcp 65001 >nul
 setlocal
 cd /d "%~dp0\.."
 echo ========================================================
-echo   Crypto AI Scalper Pro - підготовка програми
+echo   Crypto AI Scalper Pro  2 Z - підготовка програми
 echo ========================================================
 where node >nul 2>nul || (echo ПОМИЛКА: спершу встановіть Node.js 22 LTS з nodejs.org & pause & exit /b 1)
 where npm >nul 2>nul || (echo ПОМИЛКА: npm не знайдено. Перевстановіть Node.js. & pause & exit /b 1)

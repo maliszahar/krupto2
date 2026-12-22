@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, 
 import { Activity, AlertCircle, BookOpen, Check, CircleHelp, Clock3, Cpu, Database, ExternalLink, Gauge, HardDrive, HelpCircle, LayoutDashboard, LineChart, Menu, RefreshCw, Search, ShieldCheck, Sparkles, Wifi, X } from 'lucide-react';
 import { MarketChart } from './components/MarketChart';
 import { api, candleSelectionMatches, fmt, isLatestRequest, type Candle, type Price, type SystemStatus } from './lib/api';
-import { freshnessLabel, freshnessTitle } from './lib/presentation';
+import { formatReceivedTime, freshnessLabel, freshnessTitle } from './lib/presentation';
 
 const coins = [
   {symbol:'BTCUSDT', name:'Bitcoin', ticker:'BTC', color:'#f7931a', icon:'₿'},
@@ -31,14 +31,13 @@ export default function App() {
   const [activeSymbol,setActiveSymbol]=useState('BTCUSDT');
   const [interval,setIntervalValue]=useState('1m');
   const [prices,setPrices]=useState<Record<string,Price>>({});
-  const [candleResult,setCandleResult]=useState<{symbol:string;interval:string;data:Candle[]}|null>(null);
+  const [candleResult,setCandleResult]=useState<{symbol:string;interval:string;data:Candle[];receivedAt:Date}|null>(null);
   const [system,setSystem]=useState<SystemStatus|null>(null);
   const [connection,setConnection]=useState<Connection>('loading');
   const [error,setError]=useState('');
   const [help,setHelp]=useState(false);
   const [activePage,setActivePage]=useState('Панель керування');
   const [sidebarOpen,setSidebarOpen]=useState(true);
-  const [lastUpdated,setLastUpdated]=useState<Date|null>(null);
   const [refreshing,setRefreshing]=useState(false);
   const [retryAfterSeconds,setRetryAfterSeconds]=useState(0);
   const priceInFlight=useRef(false);
@@ -55,7 +54,6 @@ export default function App() {
       setPrices(next);
       const state=snapshot.status.toLowerCase() as Exclude<Connection,'loading'>;
       setConnection(state);
-      setLastUpdated(snapshot.quotes_received>0?new Date():null);
       const retryAfter=snapshot.retry_after_seconds??0;
       setRetryAfterSeconds(retryAfter);
       setError(retryAfter>0
@@ -85,7 +83,7 @@ export default function App() {
     const sequence=++candleSequence.current;
     try {
       const response=await api.candles(symbol,selectedInterval);
-      if(isLatestRequest(sequence,candleSequence.current))setCandleResult({symbol,interval:selectedInterval,data:response.candles});
+      if(isLatestRequest(sequence,candleSequence.current))setCandleResult({symbol,interval:selectedInterval,data:response.candles,receivedAt:new Date()});
     } catch {
       if(isLatestRequest(sequence,candleSequence.current))setCandleResult(null);
     } finally {
@@ -100,17 +98,19 @@ export default function App() {
   const selected=prices[activeSymbol];
   const coin=coins.find(c=>c.symbol===activeSymbol)!;
   const sortedCoins=useMemo(()=>coins,[]);
-  const visibleCandles=candleResult&&candleSelectionMatches(candleResult.symbol,candleResult.interval,activeSymbol,interval)?candleResult.data:[];
+  const candleSelectionMatchesCurrent=candleResult&&candleSelectionMatches(candleResult.symbol,candleResult.interval,activeSymbol,interval);
+  const visibleCandles=candleSelectionMatchesCurrent?candleResult.data:[];
+  const candlesReceivedAt=candleSelectionMatchesCurrent?candleResult.receivedAt:null;
   const isStale=selected?.status==='STALE';
   const statusLabel=connection==='connected'?'BINANCE API ВІДПОВІДАЄ':connection==='degraded'?'ЧАСТКОВІ ДАНІ':connection==='loading'?'ПЕРЕВІРЯЄМО…':'НЕМАЄ ЗВ’ЯЗКУ';
   const statusSummary=connection==='connected'?'УСІ ВІДПОВІДІ ОТРИМАНО':connection==='degraded'?'НЕ ВСІ МОНЕТИ МАЮТЬ СВІЖУ ВІДПОВІДЬ':connection==='loading'?'ОЧІКУЄМО':'ДАНІ НЕДОСТУПНІ';
 
   return <div className="app-shell">
     <aside className={`sidebar ${sidebarOpen?'':'collapsed'}`}>
-      <div className="brand"><div className="brand-mark"><Activity size={19}/></div>{sidebarOpen&&<div className="brand-copy"><b>CRYPTO<span>AI</span></b><small>SCALPER PRO</small></div>}<button className="sidebar-toggle" onClick={()=>setSidebarOpen(!sidebarOpen)} aria-label="Згорнути меню"><Menu size={17}/></button></div>
+      <div className="brand"><div className="brand-mark"><Activity size={19}/></div>{sidebarOpen&&<div className="brand-copy"><b>CRYPTO<span>AI</span></b><small>SCALPER PRO 2 Z</small></div>}<button className="sidebar-toggle" onClick={()=>setSidebarOpen(!sidebarOpen)} aria-label="Згорнути меню"><Menu size={17}/></button></div>
       <div className="demo-indicator"><span className="pulse-dot"/>{sidebarOpen&&<><span>РЕЖИМ СПОСТЕРЕЖЕННЯ</span><CircleHelp size={14} onClick={()=>setHelp(true)}/></>}</div>
       <nav>{menuItems.map(section=><div className="nav-section" key={section.label}>{sidebarOpen&&<div className="nav-label">{section.label}</div>}{section.items.map(([label,Icon])=><button key={label} className={`nav-item ${activePage===label?'selected':''}`} onClick={()=>setActivePage(label)} title={sidebarOpen?'':label}><Icon size={17}/>{sidebarOpen&&<span>{label}</span>}{activePage===label&&sidebarOpen&&<i/>}</button>)}</div>)}</nav>
-      <div className="sidebar-bottom"><div className="safety-card"><ShieldCheck size={17}/>{sidebarOpen&&<div><b>Торгівля вимкнена</b><small>Тільки публічні дані</small></div>}</div><button className="nav-item help-link" onClick={()=>setHelp(true)}><BookOpen size={17}/>{sidebarOpen&&<span>Проста інструкція</span>}</button><div className="version">{sidebarOpen?'Версія 0.1.2 · ранній доступ':'0.1.2'}</div></div>
+      <div className="sidebar-bottom"><div className="safety-card"><ShieldCheck size={17}/>{sidebarOpen&&<div><b>Торгівля вимкнена</b><small>Тільки публічні дані</small></div>}</div><button className="nav-item help-link" onClick={()=>setHelp(true)}><BookOpen size={17}/>{sidebarOpen&&<span>Проста інструкція</span>}</button><div className="version">{sidebarOpen?'Версія 0.1.3 · ранній доступ':'0.1.3'}</div></div>
     </aside>
 
     <main className="main-area">
@@ -127,10 +127,9 @@ export default function App() {
         </section>
 
         <section className="content-grid"><div className="panel chart-panel"><div className="panel-head"><div className="asset-title"><span className="chart-coin" style={{background:coin.color}}>{coin.icon}</span><div><h2>{coin.name} <small>{coin.ticker}/USDT</small></h2><div className="chart-current">{selected?.price?money(selected.price,Number(selected.price)<1?5:2):'—'} {selected?.change_24h_pct&&<span className={Number(selected.change_24h_pct)>=0?'up':'down'}>{Number(selected.change_24h_pct)>=0?'+':''}{fmt(selected.change_24h_pct,2)}%</span>}</div></div></div><div className="chart-actions">{intervals.map(i=><button key={i} className={interval===i?'active':''} onClick={()=>setIntervalValue(i)}>{intervalLabels[i]}</button>)}</div></div>
-            {isStale&&<div className="stale-note"><AlertCircle size={14}/>Остання відповідь отримана {fmt(selected.local_receive_age_seconds,0)} с тому. Час події невідомий — не сприймайте її як актуальну.</div>}
-            {selected?.status==='TIME_UNVERIFIED'&&<div className="time-note"><AlertCircle size={14}/>Відповідь Binance отримана, але цей REST потік не надає час ринкової події. Актуальність події не підтверджена.</div>}
+            {isStale&&<div className="stale-note"><AlertCircle size={14}/>Останню відповідь отримано {fmt(selected.local_receive_age_seconds,0)} с тому; котирування може бути застарілим.</div>}
             <MarketChart candles={visibleCandles}/>
-            <div className="chart-legend"><span><i className="legend-blue"/>Свічки з відповіді Binance</span><span>Час події свічки — час відкриття</span>{lastUpdated&&<span>Отримано {lastUpdated.toLocaleTimeString('uk-UA',{hour:'2-digit',minute:'2-digit',second:'2-digit'})}</span>}</div>
+            <div className="chart-legend"><span><i className="legend-blue"/>Свічки з відповіді Binance</span><span>Час події свічки — час відкриття</span>{candlesReceivedAt&&<span>{formatReceivedTime(candlesReceivedAt)}</span>}</div>
           </div>
           <div className="panel quote-panel"><div className="panel-head compact"><div><h2>Коротко про ціну</h2><p>Bid та Ask із публічної відповіді Binance</p></div><span className="info-pill"><Wifi size={13}/> SPOT</span></div>
             <div className="quote-values"><div className="quote-value"><span>Покупці готові купити за</span><b className="bid">{selected?.bid?money(selected.bid,Number(selected.bid)<1?5:3):'—'}</b><small>Bid · найвища ціна покупця</small></div><div className="quote-value"><span>Продавці готові продати за</span><b className="ask">{selected?.ask?money(selected.ask,Number(selected.ask)<1?5:3):'—'}</b><small>Ask · найнижча ціна продавця</small></div></div>
@@ -141,7 +140,7 @@ export default function App() {
 
         <section className="bottom-grid"><div className="panel table-panel"><div className="panel-head compact"><div><h2>Огляд монет</h2><p>Натисніть на монету, щоб змінити графік</p></div><button className="text-button" onClick={()=>setActivePage('Сканер монет')}>Детальніше <ExternalLink size={13}/></button></div><div className="table-wrap"><table><thead><tr><th>МОНЕТА</th><th>ОСТАННЯ ЦІНА</th><th>ЗМІНА ЗА ДОБУ</th><th>ОБСЯГ 24Г</th><th>СТАН ДАНИХ</th></tr></thead><tbody>{coins.map(c=>{const p=prices[c.symbol];return <tr key={c.symbol} onClick={()=>setActiveSymbol(c.symbol)}><td><span className="table-coin" style={{color:c.color}}>{c.icon}</span><b>{c.ticker}</b><small>{c.name}</small></td><td>{p?.price?money(p.price,Number(p.price)<1?5:2):'—'}</td><td className={p?.change_24h_pct?(Number(p.change_24h_pct)>=0?'up':'down'):''}>{p?.change_24h_pct?(Number(p.change_24h_pct)>=0?'+':'')+fmt(p.change_24h_pct,2)+'%':'—'}</td><td>{p?.quote_volume_24h?fmt(p.quote_volume_24h,0)+' USDT':'—'}</td><td><span title={freshnessTitle(p)} className={`data-status ${p?.status==='TIME_UNVERIFIED'?'unknown':p?.status==='STALE'?'stale':'off'}`}><i/>{freshnessLabel(p)}</span></td></tr>})}</tbody></table></div></div>
           <div className="panel system-panel"><div className="panel-head compact"><div><h2>Стан системи</h2><p>Ваш комп’ютер і підключення</p></div><span className="status-check"><Check size={13}/></span></div><div className="system-metrics"><Metric icon={<Cpu size={15}/>} label="Процесор" value={system?.cpu_percent!=null?fmt(system.cpu_percent,0)+'%':'—'} detail="використання"/><Metric icon={<Gauge size={15}/>} label="Пам’ять" value={system?.ram_used_gb!=null?fmt(system.ram_used_gb,1)+' ГБ':'—'} detail={system?.ram_total_gb?`із ${fmt(system.ram_total_gb,0)} ГБ`: 'не визначено'}/><Metric icon={<HardDrive size={15}/>} label="Вільне місце" value={system?.disk_free_gb!=null?fmt(system.disk_free_gb,1)+' ГБ':'—'} detail="на диску з програмою"/><Metric icon={<Wifi size={15}/>} label="Binance API" value={statusLabel} detail={`відповіді · ${statusSummary.toLowerCase()}`}/></div><div className="gpu-note"><span className="gpu-icon">▰</span><span>Відеокарта / GPU</span><b>{system?.gpu||'Не перевірено'}</b></div></div></section>
-        <footer className="footer"><span>Crypto AI Scalper Pro <b>0.1.2</b></span><span>Дані для дослідження, не фінансова порада.</span><button onClick={()=>setHelp(true)}>Як користуватися?</button></footer>
+        <footer className="footer"><span>Crypto AI Scalper Pro  2 Z <b>0.1.3</b></span><span>Дані для дослідження, не фінансова порада.</span><button onClick={()=>setHelp(true)}>Як користуватися?</button></footer>
       </div>
     </main>
     {help&&<div className="modal-backdrop" onClick={()=>setHelp(false)}><section className="help-modal" onClick={e=>e.stopPropagation()}><button className="modal-close" onClick={()=>setHelp(false)}><X size={18}/></button><div className="modal-icon"><BookOpen size={22}/></div><div className="eyebrow">ПОЯСНЮЄМО ПРОСТО</div><h2>Перша прогулянка програмою</h2><p className="modal-intro">Це інструмент, який показує ринок. Він не бере ваші гроші й не може торгувати на біржі.</p><div className="help-steps"><HelpStep n="1" title="Виберіть монету" text="Натисніть на картку BTC, ETH, SOL, BNB або XRP — графік нижче переключиться."/><HelpStep n="2" title="Подивіться відповідь джерела" text="Програма оновлює відповідь приблизно кожні 5 секунд. Це не гарантує точного часу ринкової події."/><HelpStep n="3" title="Bid та Ask — це просто" text="Bid — скільки зараз готовий заплатити покупець. Ask — за скільки продавець готовий продати. Різниця між ними не є комісією."/><HelpStep n="4" title="Якщо даних немає" text="Перевірте інтернет і натисніть «Оновити дані». Програма не вигадує ціни, коли джерело недоступне."/></div><div className="modal-warning"><ShieldCheck size={17}/><span>Усі функції торгівлі поки вимкнені. Жодні реальні кошти не використовуються.</span></div><button className="modal-done" onClick={()=>setHelp(false)}>Зрозуміло</button></section></div>}

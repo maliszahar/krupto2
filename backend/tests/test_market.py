@@ -131,7 +131,7 @@ def test_market_service_stale_cache_is_not_called_live():
         assert first["status"] == "TIME_UNVERIFIED"
         assert first["event_time_ms"] is None
         assert second["status"] == "STALE"
-        assert "не сприймайте ціну як актуальну" in second["warning"]
+        assert "не сприймайте його як актуальне" in second["warning"]
     asyncio.run(run())
 
 
