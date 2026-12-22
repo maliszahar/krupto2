@@ -1,0 +1,55 @@
+const http = require('node:http');
+
+function requestLocalBackend(port, route, { headers = {}, timeoutMs = 900, maxResponseBytes = 65536 } = {}) {
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    return Promise.reject(new RangeError('Порт локального backend поза допустимим діапазоном.'));
+  }
+  if (typeof route !== 'string' || !route.startsWith('/') || route.startsWith('//')) {
+    return Promise.reject(new TypeError('Некоректний локальний маршрут backend.'));
+  }
+  if (!Number.isInteger(timeoutMs) || timeoutMs <= 0 || !Number.isInteger(maxResponseBytes) || maxResponseBytes <= 0) {
+    return Promise.reject(new RangeError('Некоректний ліміт локального HTTP-запиту.'));
+  }
+
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const finish = (error, value) => {
+      if (settled) return;
+      settled = true;
+      error ? reject(error) : resolve(value);
+    };
+    const request = http.request({
+      hostname: '127.0.0.1',
+      port,
+      path: route,
+      method: 'GET',
+      headers,
+      agent: false,
+    }, response => {
+      const chunks = [];
+      let bytes = 0;
+      response.on('data', chunk => {
+        bytes += chunk.length;
+        if (bytes > maxResponseBytes) {
+          response.destroy(new Error('Локальний backend повернув завелику відповідь.'));
+          return;
+        }
+        chunks.push(chunk);
+      });
+      response.once('error', error => finish(error));
+      response.once('end', () => {
+        try {
+          const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+          finish(null, { statusCode: response.statusCode || 0, body });
+        } catch (error) {
+          finish(new Error(`Локальний backend повернув некоректний JSON: ${error.message}`));
+        }
+      });
+    });
+    request.setTimeout(timeoutMs, () => request.destroy(new Error('Час очікування локального backend вичерпано.')));
+    request.once('error', error => finish(error));
+    request.end();
+  });
+}
+
+module.exports = { requestLocalBackend };

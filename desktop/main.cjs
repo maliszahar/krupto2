@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const net = require('node:net');
 const { isAllowedApiRoute, isAllowedNavigation, restartDelayMs, buildDevelopmentCsp, parseUvicornBoundPort } = require('./security.cjs');
+const { requestLocalBackend } = require('./local-backend.cjs');
 
 let backend;
 let backendPort;
@@ -76,20 +77,22 @@ async function waitForBackend(child, token, port, timeoutMs = 10000) {
     const nonce = randomBytes(32).toString('hex');
     try {
       const requestProof = createHmac('sha256', token).update(`request:${nonce}`).digest('hex');
-      const response = await fetch(`http://127.0.0.1:${port}/api/system/readiness?nonce=${nonce}`, {
-        headers: { 'x-readiness-signature': requestProof },
-        signal: AbortSignal.timeout(900),
-      });
-      if (response.ok) {
-        const body = await response.json();
+      const { statusCode, body } = await requestLocalBackend(
+        port,
+        `/api/system/readiness?nonce=${nonce}`,
+        { headers: { 'x-readiness-signature': requestProof } },
+      );
+      if (statusCode === 200) {
         const expected = createHmac('sha256', token).update(`response:${nonce}:${body.pid}`).digest();
         const supplied = typeof body.proof === 'string' && /^[0-9a-f]{64}$/.test(body.proof)
           ? Buffer.from(body.proof, 'hex') : Buffer.alloc(0);
-        if (body.pid === child.pid && supplied.length === expected.length && timingSafeEqual(supplied, expected)
-          && child.exitCode === null && backend === child) return;
-        throw new Error('Readiness proof або PID не збігається з дочірнім backend.');
+        const pidMatches = body.pid === child.pid;
+        const proofMatches = supplied.length === expected.length && timingSafeEqual(supplied, expected);
+        if (pidMatches && proofMatches && child.exitCode === null && backend === child) return;
+        logBackend(`Readiness rejected: reportedPid=${String(body.pid)}, childPid=${String(child.pid)}, pidMatches=${pidMatches}, proofMatches=${proofMatches}, childAlive=${child.exitCode === null}, activeChild=${backend === child}.`);
+        throw new Error('Readiness proof або PID не збігається з дочірнім backend. Перевірте детальний журнал для діагностики.');
       }
-      logBackend(`Readiness returned HTTP ${response.status}.`);
+      logBackend(`Readiness returned HTTP ${statusCode}.`);
     } catch (error) {
       if (error.message.includes('proof') || error.message.includes('PID') || error.message.includes('завершився')) throw error;
     }
@@ -225,14 +228,12 @@ ipcMain.handle('market:get', async (event, route) => {
   const port = backendPort;
   const token = sessionToken;
   if (!child || child.exitCode !== null || !port || !token) throw new Error('Власний локальний backend наразі недоступний.');
-  const response = await fetch(`http://127.0.0.1:${port}${route}`, {
-    method: 'GET',
+  const { statusCode, body } = await requestLocalBackend(port, route, {
     headers: { 'x-session-token': token },
-    signal: AbortSignal.timeout(8000),
+    timeoutMs: 8000,
   });
   if (backend !== child || child.exitCode !== null || backendPort !== port) throw new Error('Власний backend завершився під час запиту.');
-  const body = await response.json();
-  if (!response.ok) throw new Error(body.detail || `Помилка локального сервера (${response.status}).`);
+  if (statusCode < 200 || statusCode >= 300) throw new Error(body.detail || `Помилка локального сервера (${statusCode}).`);
   return body;
 });
 

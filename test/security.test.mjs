@@ -3,13 +3,47 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import http from 'node:http';
 import { createRequire } from 'node:module';
 import { buildDevCommands, buildViteServerOptions, getLocalDevUrl } from '../scripts/dev-config.mjs';
 
 const require = createRequire(import.meta.url);
 const { isAllowedApiRoute, isAllowedNavigation, restartDelayMs, buildDevelopmentCsp, parseUvicornBoundPort } = require('../desktop/security.cjs');
+const { requestLocalBackend } = require('../desktop/local-backend.cjs');
 
- test('only documented read-only market API routes pass the Electron allowlist', () => {
+ test('local backend requests connect directly to loopback and parse bounded JSON responses', async () => {
+  const server = http.createServer((request, response) => {
+    if (request.url === '/api/system/readiness?nonce=abc') {
+      assert.equal(request.headers['x-readiness-signature'], 'test-signature');
+    } else {
+      assert.equal(request.url, '/api/system/readiness');
+    }
+    response.writeHead(200, { 'content-type': 'application/json' });
+    response.end(JSON.stringify({ pid: 1234, proof: 'test-proof' }));
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  const oldHttpProxy = process.env.HTTP_PROXY;
+  const oldNoProxy = process.env.NO_PROXY;
+  process.env.HTTP_PROXY = 'http://127.0.0.1:1';
+  process.env.NO_PROXY = '';
+  try {
+    const result = await requestLocalBackend(port, '/api/system/readiness?nonce=abc', {
+      headers: { 'x-readiness-signature': 'test-signature' },
+    });
+    assert.deepEqual(result, { statusCode: 200, body: { pid: 1234, proof: 'test-proof' } });
+    await assert.rejects(requestLocalBackend(port, '//attacker.invalid/path'), TypeError);
+    await assert.rejects(requestLocalBackend(port, '/api/system/readiness', { maxResponseBytes: 2 }));
+  } finally {
+    if (oldHttpProxy === undefined) delete process.env.HTTP_PROXY;
+    else process.env.HTTP_PROXY = oldHttpProxy;
+    if (oldNoProxy === undefined) delete process.env.NO_PROXY;
+    else process.env.NO_PROXY = oldNoProxy;
+    await new Promise(resolve => server.close(resolve));
+  }
+});
+
+test('only documented read-only market API routes pass the Electron allowlist', () => {
   assert.equal(isAllowedApiRoute('/api/market/prices'), true);
   assert.equal(isAllowedApiRoute('/api/market/prices/BTCUSDT'), true);
   assert.equal(isAllowedApiRoute('/api/market/candles/ETHUSDT?interval=1m&limit=90'), true);
@@ -45,7 +79,11 @@ test('backend uses process-bound readiness proof, randomized port, and never rou
   assert.match(main, /x-readiness-signature/);
   assert.match(main, /body\.pid === child\.pid/);
   assert.match(main, /reserveLoopbackPort/);
-  assert.match(main, /http:\/\/127\.0\.0\.1:\$\{port\}\$\{route\}/);
+  assert.match(main, /requestLocalBackend\(port, route/);
+  const localBackend = fs.readFileSync(new URL('../desktop/local-backend.cjs', import.meta.url), 'utf8');
+  assert.match(localBackend, /hostname: '127\.0\.0\.1'/);
+  assert.match(localBackend, /agent: false/);
+  assert.doesNotMatch(main, /fetch\(`http:\/\/127\.0\.0\.1/);
   assert.doesNotMatch(main, /127\.0\.0\.1:8765/);
   assert.match(main, /if \(!child \|\| child\.exitCode !== null \|\| !port \|\| !token\)/);
 });
