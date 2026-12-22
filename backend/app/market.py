@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import math
 import re
 import time
 from datetime import datetime, timezone
@@ -14,10 +15,37 @@ BASE_URL = "https://api.binance.com"
 SYMBOLS = ("BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT")
 POLL_INTERVAL_SECONDS = 5
 STALE_AFTER_SECONDS = 15
+MAX_TIMESTAMP_MS = 8_640_000_000_000_000
+INTERVAL_MILLISECONDS = {
+    "1m": 60_000,
+    "3m": 180_000,
+    "5m": 300_000,
+    "15m": 900_000,
+    "30m": 1_800_000,
+    "1h": 3_600_000,
+    "2h": 7_200_000,
+    "4h": 14_400_000,
+    "1d": 86_400_000,
+}
+DEFAULT_RETRY_AFTER_SECONDS = 60
+MAX_RETRY_AFTER_SECONDS = 259_200
 
 
 class BinanceAPIError(RuntimeError):
     """A Binance response was malformed or failed its data-quality checks."""
+
+
+class BinanceRateLimitError(BinanceAPIError):
+    """Binance requested a shared cooldown; retry only after its deadline."""
+
+    def __init__(self, retry_after_seconds: int, status_code: int) -> None:
+        self.retry_after_seconds = retry_after_seconds
+        self.status_code = status_code
+        super().__init__(f"Binance тимчасово обмежив запити. Повторіть спробу через {retry_after_seconds} с.")
+
+
+class InstrumentNotTradingError(BinanceAPIError):
+    """The requested Binance instrument is not currently in TRADING status."""
 
 
 class UnsupportedSymbolError(ValueError):
@@ -48,11 +76,18 @@ def decimal_text(value: Decimal) -> str:
 
 
 def _timestamp_ms(value: Any, field: str) -> int:
-    if isinstance(value, bool) or not (isinstance(value, int) or isinstance(value, str) and re.fullmatch(r"[0-9]+", value)):
+    if isinstance(value, bool):
         raise BinanceAPIError(f"Binance повернув некоректне поле часу {field}.")
-    result = int(value)
-    if result <= 0:
-        raise BinanceAPIError(f"Binance повернув недодатне поле часу {field}.")
+    if isinstance(value, str):
+        if len(value) > 16 or not re.fullmatch(r"[0-9]+", value):
+            raise BinanceAPIError(f"Binance повернув некоректне поле часу {field}.")
+        result = int(value)
+    elif isinstance(value, int):
+        result = value
+    else:
+        raise BinanceAPIError(f"Binance повернув некоректне поле часу {field}.")
+    if result <= 0 or result > MAX_TIMESTAMP_MS:
+        raise BinanceAPIError(f"Binance повернув поле часу {field} поза допустимим діапазоном.")
     return result
 
 
@@ -76,6 +111,47 @@ class BinancePublicClient:
             headers={"User-Agent": "CryptoAIScalperPro/0.1 (public market data)"},
         )
         self._owns_client = client is None
+        self._rate_limit_until = 0.0
+        self._rate_limit_status_code = 429
+
+    @property
+    def _retry_after_remaining_seconds(self) -> int:
+        return max(0, math.ceil(self._rate_limit_until - time.monotonic()))
+
+    @staticmethod
+    def _retry_after_seconds(response: httpx.Response) -> int:
+        raw = response.headers.get("Retry-After", "")
+        try:
+            seconds = float(raw)
+        except (TypeError, ValueError):
+            seconds = float(DEFAULT_RETRY_AFTER_SECONDS)
+        if not math.isfinite(seconds):
+            seconds = float(DEFAULT_RETRY_AFTER_SECONDS)
+        return min(MAX_RETRY_AFTER_SECONDS, max(1, math.ceil(seconds)))
+
+    async def _get(self, path: str, *, params: dict[str, Any] | None = None) -> httpx.Response:
+        remaining = self._retry_after_remaining_seconds
+        if remaining:
+            raise BinanceRateLimitError(remaining, self._rate_limit_status_code)
+        response = await self._client.get(path, params=params)
+        status_code = getattr(response, "status_code", 200)
+        if status_code in (418, 429):
+            retry_after = self._retry_after_seconds(response)
+            self._rate_limit_status_code = status_code
+            self._rate_limit_until = max(self._rate_limit_until, time.monotonic() + retry_after)
+            raise BinanceRateLimitError(self._retry_after_remaining_seconds or retry_after, status_code)
+        if status_code == 400 and path.endswith("/api/v3/ticker/bookTicker"):
+            try:
+                payload = response.json()
+            except (ValueError, TypeError):
+                payload = None
+            if isinstance(payload, dict) and payload.get("code") == -1220:
+                symbol = (params or {}).get("symbol", "")
+                raise InstrumentNotTradingError(
+                    f"Торгівля парою {symbol} на Binance зараз не має статусу TRADING."
+                )
+        response.raise_for_status()
+        return response
 
     async def close(self) -> None:
         if self._owns_client:
@@ -85,11 +161,9 @@ class BinancePublicClient:
         if symbol not in SYMBOLS:
             raise UnsupportedSymbolError("На цьому етапі доступні лише BTC, ETH, SOL, BNB та XRP.")
         ticker_response, book_response = await asyncio.gather(
-            self._client.get("/api/v3/ticker/24hr", params={"symbol": symbol}),
-            self._client.get("/api/v3/ticker/bookTicker", params={"symbol": symbol}),
+            self._get("/api/v3/ticker/24hr", params={"symbol": symbol}),
+            self._get("/api/v3/ticker/bookTicker", params={"symbol": symbol, "symbolStatus": "TRADING"}),
         )
-        ticker_response.raise_for_status()
-        book_response.raise_for_status()
         ticker = _object_payload(ticker_response, "24hr ticker")
         book = _object_payload(book_response, "book ticker")
         if ticker.get("symbol") != symbol or book.get("symbol") != symbol:
@@ -105,6 +179,8 @@ class BinancePublicClient:
         ask = decimal_value(book.get("askPrice"), "askPrice", positive=True)
         if high < low:
             raise BinanceAPIError("Binance повернув некоректний діапазон high/low.")
+        if last < low or last > high:
+            raise BinanceAPIError("Binance повернув lastPrice поза межами 24h low/high.")
         if ask < bid:
             raise BinanceAPIError("Bid перевищив Ask — отриманий знімок ринку відхилено.")
 
@@ -133,30 +209,45 @@ class BinancePublicClient:
     async def get_candles(self, symbol: str, interval: str = "1m", limit: int = 100) -> list[dict[str, Any]]:
         if symbol not in SYMBOLS:
             raise UnsupportedSymbolError("Невідома монета.")
-        if interval not in {"1m", "3m", "5m", "15m", "30m", "1h", "2h", "4h", "1d"}:
+        interval_ms = INTERVAL_MILLISECONDS.get(interval)
+        if interval_ms is None:
             raise UnsupportedSymbolError("Цей таймфрейм ще не підтримується.")
-        candles_response, time_response = await asyncio.gather(
-            self._client.get("/api/v3/klines", params={"symbol": symbol, "interval": interval, "limit": min(max(limit, 10), 500)}),
-            self._client.get("/api/v3/time"),
+
+        # Read exchange time first. It is a conservative lower bound for the
+        # later klines snapshot, so a still-forming last candle cannot be marked closed.
+        time_response = await self._get("/api/v3/time")
+        server_time_ms = _timestamp_ms(_object_payload(time_response, "server time").get("serverTime"), "serverTime")
+        candles_response = await self._get(
+            "/api/v3/klines",
+            params={"symbol": symbol, "interval": interval, "limit": min(max(limit, 10), 500)},
         )
-        candles_response.raise_for_status()
-        time_response.raise_for_status()
         try:
             rows = candles_response.json()
         except (ValueError, TypeError) as exc:
             raise BinanceAPIError("Binance повернув пошкоджений набір свічок.") from exc
-        server_time_ms = _timestamp_ms(_object_payload(time_response, "server time").get("serverTime"), "serverTime")
         if not isinstance(rows, list):
             raise BinanceAPIError("Binance повернув некоректний набір свічок.")
 
         result: list[dict[str, Any]] = []
+        previous_open_time_ms: int | None = None
         for index, row in enumerate(rows):
             if not isinstance(row, list) or len(row) < 7:
                 raise BinanceAPIError(f"Binance повернув неповний запис свічки #{index}.")
             open_time_ms = _timestamp_ms(row[0], f"candles[{index}].open_time")
             close_time_ms = _timestamp_ms(row[6], f"candles[{index}].close_time")
-            if close_time_ms < open_time_ms:
-                raise BinanceAPIError(f"Binance повернув некоректний діапазон часу свічки #{index}.")
+            if open_time_ms > server_time_ms:
+                raise BinanceAPIError(f"Binance повернув свічку #{index} з часом відкриття у майбутньому.")
+            if open_time_ms % interval_ms != 0:
+                raise BinanceAPIError(f"Binance повернув свічку #{index} поза часовою сіткою інтервалу.")
+            if close_time_ms <= open_time_ms or close_time_ms - open_time_ms + 1 != interval_ms:
+                raise BinanceAPIError(f"Binance повернув некоректну тривалість свічки #{index}.")
+            if previous_open_time_ms is not None:
+                difference = open_time_ms - previous_open_time_ms
+                if difference <= 0:
+                    raise BinanceAPIError("Binance повернув дублікати або немонотонний порядок свічок.")
+                if difference != interval_ms:
+                    raise BinanceAPIError("Binance повернув пропуск у послідовності свічок.")
+            previous_open_time_ms = open_time_ms
             open_price = decimal_value(row[1], f"candles[{index}].open", positive=True)
             high = decimal_value(row[2], f"candles[{index}].high", positive=True)
             low = decimal_value(row[3], f"candles[{index}].low", positive=True)
@@ -194,6 +285,7 @@ class MarketService:
         self._errors: dict[str, str] = {}
         self._last_cycle_success = False
         self._last_cycle_received = 0
+        self._last_cycle_received_symbols: set[str] = set()
 
     async def ticker(self, symbol: str) -> dict[str, Any]:
         try:
@@ -214,8 +306,13 @@ class MarketService:
                     **cached[1],
                     "status": "STALE",
                     "local_receive_age_seconds": round(age, 1),
-                    "warning": "Показано останні отримані дані. Час події невідомий, а відповідь не оновилася — не сприймайте ціну як актуальну.",
+                    "warning": (
+                        "Показано останні отримані дані. Час події невідомий, а відповідь не оновилася — не сприймайте ціну як актуальну."
+                        + (f" {exc}" if isinstance(exc, InstrumentNotTradingError) else "")
+                    ),
                 }
+            if isinstance(exc, (BinanceRateLimitError, InstrumentNotTradingError)):
+                raise
             raise BinanceAPIError("Не вдалося отримати перевірене числове значення з Binance.") from exc
 
     async def snapshot(self) -> dict[str, Any]:
@@ -223,46 +320,59 @@ class MarketService:
         quotes: list[dict[str, Any]] = []
         for symbol, result in zip(SYMBOLS, results, strict=True):
             if isinstance(result, BaseException):
-                quotes.append({"symbol": symbol, "status": "UNAVAILABLE", "error": "Дані для цієї монети зараз недоступні."})
+                detail = str(result) if isinstance(result, BinanceAPIError) else "Дані для цієї монети зараз недоступні."
+                quotes.append({"symbol": symbol, "status": "UNAVAILABLE", "error": detail})
             else:
                 quotes.append(result)
-        received_count = sum(quote["status"] == "TIME_UNVERIFIED" for quote in quotes)
+        received_symbols = {quote["symbol"] for quote in quotes if quote["status"] == "TIME_UNVERIFIED"}
+        received_count = len(received_symbols)
         cached_count = sum(quote["status"] == "STALE" for quote in quotes)
         all_quality_gates_passed = received_count == len(SYMBOLS)
         self._last_cycle_success = all_quality_gates_passed
         self._last_cycle_received = received_count
+        self._last_cycle_received_symbols = received_symbols
+        retry_after = getattr(self.client, "_retry_after_remaining_seconds", 0)
         return {
             "quotes": quotes,
-            "status": self._aggregate_status(received_count, cached_count),
+            "status": self._aggregate_status(received_count),
             "symbols_total": len(SYMBOLS),
             "quotes_received": received_count,
             "quotes_stale": cached_count,
             "last_cycle_success": all_quality_gates_passed,
+            "retry_after_seconds": retry_after or None,
             "event_time_verified": False,
         }
 
-    def _aggregate_status(self, received: int, stale: int) -> str:
+    def _aggregate_status(self, received: int) -> str:
         if received == len(SYMBOLS):
             return "CONNECTED"
-        if received > 0 or stale > 0:
+        if received > 0:
             return "DEGRADED"
         return "DISCONNECTED"
 
     def status(self) -> dict[str, Any]:
         now = time.monotonic()
-        recent = sum(now - received_at <= self.stale_after_seconds for received_at, _ in self._cache.values())
-        stale = len(self._cache) - recent
-        state = self._aggregate_status(recent, stale)
+        cycle_received_symbols = {
+            symbol for symbol in self._last_cycle_received_symbols
+            if symbol in self._cache and now - self._cache[symbol][0] <= self.stale_after_seconds
+        }
+        cycle_received = len(cycle_received_symbols)
+        stale_cache = len(set(self._cache) - cycle_received_symbols)
+        cache_recent = sum(now - received_at <= self.stale_after_seconds for received_at, _ in self._cache.values())
+        state = self._aggregate_status(cycle_received)
+        retry_after = getattr(self.client, "_retry_after_remaining_seconds", 0)
         return {
             "connection": state,
             "quotes_total": len(SYMBOLS),
-            "quotes_received": recent,
-            "quotes_stale": stale,
+            "quotes_received": cycle_received,
+            "quotes_stale": stale_cache,
+            "cache_recent_by_threshold": cache_recent,
             "last_cycle_success": self._last_cycle_success,
             "last_cycle_received": self._last_cycle_received,
             "event_time_verified": False,
             "poll_interval_seconds": self.poll_interval_seconds,
             "stale_after_seconds": self.stale_after_seconds,
+            "retry_after_seconds": retry_after or None,
             "source": "Binance Spot public REST API",
             "real_trading": False,
         }

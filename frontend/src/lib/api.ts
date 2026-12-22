@@ -20,6 +20,7 @@ export type PriceSnapshot = {
   quotes_received: number;
   quotes_stale: number;
   last_cycle_success: boolean;
+  retry_after_seconds?: number | null;
   event_time_verified: boolean;
 };
 export type Candle = { time: number; event_time_ms: number; open: string; high: string; low: string; close: string; volume: string; closed: boolean };

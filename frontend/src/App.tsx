@@ -40,6 +40,7 @@ export default function App() {
   const [sidebarOpen,setSidebarOpen]=useState(true);
   const [lastUpdated,setLastUpdated]=useState<Date|null>(null);
   const [refreshing,setRefreshing]=useState(false);
+  const [retryAfterSeconds,setRetryAfterSeconds]=useState(0);
   const priceInFlight=useRef(false);
   const candleSequence=useRef(0);
   const candleInFlight=useRef(new Set<string>());
@@ -55,9 +56,13 @@ export default function App() {
       const state=snapshot.status.toLowerCase() as Exclude<Connection,'loading'>;
       setConnection(state);
       setLastUpdated(snapshot.quotes_received>0?new Date():null);
-      setError(state==='connected'?'':state==='degraded'
-        ?'Отримано не всі котирування. Частина монет може не мати даних або показувати застарілу відповідь.'
-        :'Від Binance не отримано котирувань. Перевірте інтернет-з’єднання.');
+      const retryAfter=snapshot.retry_after_seconds??0;
+      setRetryAfterSeconds(retryAfter);
+      setError(retryAfter>0
+        ?`Binance тимчасово обмежив запити. Зачекайте приблизно ${retryAfter} с; програма не надсилатиме нові запити до завершення паузи.`
+        :state==='connected'?'':state==='degraded'
+          ?'Отримано не всі котирування. Частина монет може не мати даних або показувати застарілу відповідь.'
+          :'Від Binance не отримано котирувань. Перевірте інтернет-з’єднання.');
     } catch (cause) {
       setPrices(previous=>Object.fromEntries(Object.entries(previous).map(([symbol,quote])=>{
         if(!quote.local_receive_time)return [symbol,{symbol,status:'UNAVAILABLE',error:'Не вдалося оновити дані.'} as Price];
@@ -65,6 +70,7 @@ export default function App() {
         return [symbol,{...quote,status:'STALE',local_receive_age_seconds:Number.isFinite(age)?Math.round(age*10)/10:undefined}];
       })));
       setConnection('disconnected');
+      setRetryAfterSeconds(0);
       setError(cause instanceof Error?cause.message:'Не вдалося зв’язатися з локальним сервером даних.');
     } finally {
       priceInFlight.current=false;
@@ -110,7 +116,7 @@ export default function App() {
     <main className="main-area">
       <header className="topbar"><div className="crumb"><span>ПАНЕЛЬ</span><b>/</b>{activePage.toUpperCase()}</div><div className="top-right"><div className={`connection ${connection}`}><span className="pulse-dot"/>{statusLabel}</div><div className="clock"><Clock3 size={15}/><KyivClock/></div><button className="icon-btn" onClick={()=>setHelp(true)} aria-label="Допомога"><HelpCircle size={18}/></button><div className="avatar">К</div></div></header>
       <div className="workspace">
-        <section className="page-heading"><div><div className="eyebrow"><span className="eyebrow-line"/>ВАША КРИПТОПАНЕЛЬ</div><h1>Доброго дня <span className="wave">✦</span></h1><p>Ось що відбувається на ринку. Поки що ми лише спостерігаємо.</p></div><button className="refresh-button" onClick={()=>void loadPrices()} disabled={refreshing}><RefreshCw size={15} className={refreshing?'spin':''}/>Оновити дані</button></section>
+        <section className="page-heading"><div><div className="eyebrow"><span className="eyebrow-line"/>ВАША КРИПТОПАНЕЛЬ</div><h1>Доброго дня <span className="wave">✦</span></h1><p>Ось що відбувається на ринку. Поки що ми лише спостерігаємо.</p></div><button className="refresh-button" onClick={()=>void loadPrices()} disabled={refreshing||retryAfterSeconds>0} title={retryAfterSeconds>0?`Зачекайте ще приблизно ${retryAfterSeconds} с`:undefined}><RefreshCw size={15} className={refreshing?'spin':''}/>{retryAfterSeconds>0?`Зачекайте ${retryAfterSeconds} с`:'Оновити дані'}</button></section>
         <div className="safety-banner"><div className="safety-shield"><ShieldCheck size={19}/></div><div><b>ВІРТУАЛЬНА ПЛАТФОРМА — РЕАЛЬНІ КОШТИ НЕ ВИКОРИСТОВУЮТЬСЯ</b><span>Зараз програма лише читає відкриті ринкові дані. Вона не може розміщувати біржові ордери.</span></div><span className="banner-tag">БЕЗПЕЧНИЙ РЕЖИМ</span></div>
 
         {activePage!=='Панель керування'&&<div className="coming-notice"><div className="notice-icon"><Sparkles size={18}/></div><div><b>Цей розділ ще готується</b><p>Поки доступні огляд ринку та графік. Інші інструменти з'являтимуться після перевірки безпеки та точності.</p></div><button onClick={()=>setActivePage('Панель керування')}>Повернутися до огляду</button></div>}

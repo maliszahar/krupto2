@@ -25,8 +25,10 @@ class FakeHttp:
         self.book = book
         self.candles = candles
         self.server_time = server_time
+        self.calls = []
 
     async def get(self, path, params=None):
+        self.calls.append((path, params or {}))
         symbol = (params or {}).get("symbol", "BTCUSDT")
         if path.endswith("/api/v3/time"):
             return FakeResponse({"serverTime": self.server_time})
@@ -168,6 +170,251 @@ def test_mixed_quotes_are_degraded_and_do_not_mark_cycle_successful():
         assert snapshot["quotes"][0]["status"] == "TIME_UNVERIFIED"
         assert all(q["status"] == "UNAVAILABLE" for q in snapshot["quotes"][1:])
     asyncio.run(run())
+
+def test_candles_read_server_time_before_klines_and_keep_forming_bar_open():
+    async def run():
+        t0 = 1735689600000
+        fake = FakeHttp(
+            server_time=t0 + 59_800,
+            candles=[[t0, "100", "105", "99", "102", "12", t0 + 59_999]],
+        )
+        candles = await BinancePublicClient(fake).get_candles("BTCUSDT", "1m", 10)
+        assert [call[0].rsplit("/", 1)[-1] for call in fake.calls] == ["time", "klines"]
+        assert candles[0]["close"] == "102"
+        assert candles[0]["closed"] is False
+
+    asyncio.run(run())
+
+
+def test_candle_timestamp_and_series_quality_gates_reject_bad_rows():
+    async def run():
+        t0 = 1735689600000
+
+        def row(open_time, *, close_time=None):
+            return [open_time, "100", "105", "99", "102", "12", close_time if close_time is not None else open_time + 59_999]
+
+        bad_sets = [
+            [row(t0), row(t0)],  # duplicate open time
+            [row(t0 + 60_000), row(t0)],  # reversed order
+            [row(t0), row(t0 + 120_000)],  # missing interval
+            [row(t0, close_time=t0)],  # zero duration
+            [row(t0 + 3_600_000)],  # future candle
+            [row(10_000_000_000_000_000)],  # outside JavaScript Date range
+            [["9" * 5000, "100", "105", "99", "102", "12", "9" * 5000]],
+        ]
+        for rows in bad_sets:
+            with pytest.raises(BinanceAPIError):
+                await BinancePublicClient(FakeHttp(candles=rows)).get_candles("BTCUSDT", "1m", 10)
+
+    asyncio.run(run())
+
+
+def test_ticker_last_price_must_be_inside_24h_range():
+    async def run():
+        for last in ("500", "50"):
+            ticker = {
+                "symbol": "BTCUSDT", "lastPrice": last, "priceChangePercent": "0",
+                "volume": "10", "quoteVolume": "1000", "highPrice": "110", "lowPrice": "90",
+            }
+            with pytest.raises(BinanceAPIError, match="lastPrice поза межами"):
+                await BinancePublicClient(FakeHttp(ticker=ticker)).get_ticker("BTCUSDT")
+
+    asyncio.run(run())
+
+
+def test_halted_instrument_is_rejected_via_binance_symbol_status_filter():
+    import httpx
+
+    seen = []
+
+    def handler(request):
+        params = dict(request.url.params)
+        seen.append((request.url.path, params))
+        if (request.url.path.endswith("bookTicker") and params.get("symbol") == "BTCUSDT"
+                and params.get("symbolStatus") == "TRADING"):
+            return httpx.Response(400, json={"code": -1220, "msg": "Symbol does not match status"})
+        symbol = params.get("symbol", "BTCUSDT")
+        if request.url.path.endswith("bookTicker"):
+            return httpx.Response(200, json={"symbol": symbol, "bidPrice": "99.5", "askPrice": "100.5"})
+        return httpx.Response(200, json={
+            "symbol": symbol, "lastPrice": "100", "priceChangePercent": "0", "volume": "10",
+            "quoteVolume": "1000", "highPrice": "110", "lowPrice": "90",
+        })
+
+    async def run():
+        async with httpx.AsyncClient(base_url="https://api.binance.com", transport=httpx.MockTransport(handler)) as transport:
+            snapshot = await MarketService(BinancePublicClient(transport)).snapshot()
+        assert snapshot["status"] == "DEGRADED"
+        assert snapshot["quotes_received"] == 4
+        assert snapshot["last_cycle_success"] is False
+        btc = next(quote for quote in snapshot["quotes"] if quote["symbol"] == "BTCUSDT")
+        assert btc["status"] == "UNAVAILABLE"
+        assert "статусу TRADING" in btc["error"]
+        assert any(path.endswith("bookTicker") and params.get("symbolStatus") == "TRADING" for path, params in seen)
+
+    asyncio.run(run())
+
+
+def test_rate_limit_retry_after_blocks_followup_requests_and_recovers(monkeypatch):
+    import httpx
+    import backend.app.market as market_module
+
+    class FakeClock:
+        now = 1_000.0
+        def monotonic(self):
+            return self.now
+
+    clock = FakeClock()
+    monkeypatch.setattr(market_module, "time", clock)
+    calls = []
+
+    def handler(request):
+        calls.append(request.url.path)
+        if clock.now < 1_120:
+            return httpx.Response(429, headers={"Retry-After": "120"}, json={"code": -1003, "msg": "rate limit"})
+        params = dict(request.url.params)
+        symbol = params.get("symbol", "BTCUSDT")
+        if request.url.path.endswith("bookTicker"):
+            return httpx.Response(200, json={"symbol": symbol, "bidPrice": "99.5", "askPrice": "100.5"})
+        return httpx.Response(200, json={
+            "symbol": symbol, "lastPrice": "100", "priceChangePercent": "0", "volume": "10",
+            "quoteVolume": "1000", "highPrice": "110", "lowPrice": "90",
+        })
+
+    async def run():
+        async with httpx.AsyncClient(base_url="https://api.binance.com", transport=httpx.MockTransport(handler)) as transport:
+            service = MarketService(BinancePublicClient(transport))
+            limited = await service.snapshot()
+            assert limited["status"] == "DISCONNECTED"
+            assert limited["retry_after_seconds"] == 120
+            first_call_count = len(calls)
+            assert first_call_count > 0
+            await service.snapshot()
+            assert len(calls) == first_call_count
+            clock.now += 120.1
+            recovered = await service.snapshot()
+            assert recovered["status"] == "CONNECTED"
+            assert recovered["last_cycle_success"] is True
+            assert len(calls) > first_call_count
+
+    asyncio.run(run())
+
+
+def test_http_418_uses_retry_after_cooldown_too():
+    import httpx
+    from backend.app.market import BinanceRateLimitError
+
+    calls = []
+
+    def handler(request):
+        calls.append(request.url.path)
+        return httpx.Response(418, headers={"Retry-After": "3"}, json={"code": -1003})
+
+    async def run():
+        async with httpx.AsyncClient(base_url="https://api.binance.com", transport=httpx.MockTransport(handler)) as transport:
+            client = BinancePublicClient(transport)
+            with pytest.raises(BinanceRateLimitError) as initial:
+                await client.get_ticker("BTCUSDT")
+            assert initial.value.status_code == 418
+            initial_count = len(calls)
+            with pytest.raises(BinanceRateLimitError) as cooldown:
+                await client.get_ticker("BTCUSDT")
+            assert cooldown.value.status_code == 418
+            assert len(calls) == initial_count
+
+    asyncio.run(run())
+
+
+def test_candle_rate_limit_is_returned_with_retry_after_header(monkeypatch):
+    import httpx
+    from backend.app import main as main_module
+
+    async def run():
+        transport = httpx.AsyncClient(
+            base_url="https://api.binance.com",
+            transport=httpx.MockTransport(lambda request: httpx.Response(429, headers={"Retry-After": "120"}, json={"code": -1003})),
+        )
+        original_service = main_module.service
+        main_module.service = MarketService(BinancePublicClient(transport))
+        monkeypatch.setenv("SESSION_TOKEN", "test-secret")
+        try:
+            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+                response = await client.get(
+                    "/api/market/candles/BTCUSDT?interval=1m&limit=10",
+                    headers={"x-session-token": "test-secret"},
+                )
+            assert response.status_code == 503
+            assert response.headers["retry-after"] == "120"
+            assert "обмежив запити" in response.json()["detail"]
+        finally:
+            main_module.service = original_service
+            await transport.aclose()
+
+    asyncio.run(run())
+
+
+def test_stale_cache_does_not_claim_connected_and_status_matches_snapshot(monkeypatch):
+    import httpx
+    import backend.app.market as market_module
+
+    class FakeClock:
+        now = 500.0
+        def monotonic(self):
+            return self.now
+
+    clock = FakeClock()
+    monkeypatch.setattr(market_module, "time", clock)
+
+    class FlakyClient:
+        def __init__(self):
+            self.calls = 0
+        async def get_ticker(self, symbol):
+            self.calls += 1
+            if self.calls > 5:
+                raise httpx.ConnectError("offline")
+            return {"symbol": symbol, "price": "100", "local_receive_time": "test", "event_time_ms": None, "source": "test"}
+
+    async def run():
+        service = MarketService(FlakyClient(), stale_after_seconds=15)
+        assert (await service.snapshot())["status"] == "CONNECTED"
+        clock.now += 5
+        offline = await service.snapshot()
+        status = service.status()
+        assert offline["status"] == status["connection"] == "DISCONNECTED"
+        assert offline["quotes_received"] == status["quotes_received"] == 0
+        assert offline["quotes_stale"] == status["quotes_stale"] == 5
+        assert status["cache_recent_by_threshold"] == 5
+        clock.now += 86_400
+        offline_day = await service.snapshot()
+        status_day = service.status()
+        assert offline_day["status"] == status_day["connection"] == "DISCONNECTED"
+        assert status_day["quotes_received"] == 0
+        assert status_day["quotes_stale"] == 5
+        assert status_day["cache_recent_by_threshold"] == 0
+
+    asyncio.run(run())
+
+
+def test_oversized_candle_timestamp_is_controlled_503_not_http_500(monkeypatch):
+    from backend.app import main as main_module
+
+    class CandleOnlyService:
+        client = BinancePublicClient(FakeHttp(candles=[["9" * 5000, "100", "105", "99", "102", "12", "9" * 5000]]))
+
+    monkeypatch.setattr(main_module, "service", CandleOnlyService())
+    monkeypatch.setenv("SESSION_TOKEN", "test-secret")
+
+    async def run():
+        async with AsyncClient(transport=ASGITransport(app=app, raise_app_exceptions=False), base_url="http://test") as client:
+            response = await client.get(
+                "/api/market/candles/BTCUSDT?interval=1m&limit=10",
+                headers={"x-session-token": "test-secret"},
+            )
+        assert response.status_code == 503
+        assert "перевірені свічки" in response.json()["detail"]
+
+    asyncio.run(run())
+
 
 def test_prices_route_returns_aggregated_state_and_malformed_payload_is_controlled_503(monkeypatch):
     from backend.app import main as main_module

@@ -14,6 +14,8 @@ from starlette.responses import JSONResponse
 
 from .market import (
     BinanceAPIError,
+    BinanceRateLimitError,
+    InstrumentNotTradingError,
     MarketService,
     POLL_INTERVAL_SECONDS,
     STALE_AFTER_SECONDS,
@@ -131,6 +133,14 @@ async def price(symbol: str):
         return await service.ticker(symbol)
     except UnsupportedSymbolError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except BinanceRateLimitError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail=str(exc),
+            headers={"Retry-After": str(exc.retry_after_seconds)},
+        ) from exc
+    except InstrumentNotTradingError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
     except (httpx.HTTPError, BinanceAPIError, KeyError) as exc:
         raise HTTPException(status_code=503, detail="Не вдалося отримати перевірені дані Binance. Спробуйте ще раз.") from exc
 
@@ -147,5 +157,11 @@ async def candles(symbol: str, interval: str = Query("1m"), limit: int = Query(1
         }
     except UnsupportedSymbolError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    except (httpx.HTTPError, BinanceAPIError, KeyError) as exc:
+    except BinanceRateLimitError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail=str(exc),
+            headers={"Retry-After": str(exc.retry_after_seconds)},
+        ) from exc
+    except (httpx.HTTPError, BinanceAPIError, KeyError, ValueError) as exc:
         raise HTTPException(status_code=503, detail="Не вдалося отримати перевірені свічки Binance.") from exc
