@@ -15,11 +15,11 @@ if not exist .venv\Scripts\python.exe (
 echo Встановлюємо потрібні пакети Python...
 .venv\Scripts\python.exe -m pip install --upgrade pip
 if errorlevel 1 (echo Не вдалося оновити pip. Перевірте інтернет. & pause & exit /b 1)
-.venv\Scripts\python.exe -m pip install -r backend\requirements.txt
+.venv\Scripts\python.exe -m pip install --require-hashes -r backend\requirements-lock.txt
 if errorlevel 1 (echo Не вдалося встановити пакети Python. & pause & exit /b 1)
 echo Встановлюємо компоненти програми...
-npm install
+call npm install
 if errorlevel 1 (echo Не вдалося встановити компоненти Node.js. & pause & exit /b 1)
 echo.
 echo Готово! Для запуску двічі натисніть START.bat.
-pause
+if not "%KRP_NO_PAUSE%"=="1" pause

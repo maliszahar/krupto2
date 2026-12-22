@@ -6,6 +6,10 @@ export function buildViteServerOptions(env = process.env) {
   return {
     host: isPreview ? '0.0.0.0' : '127.0.0.1',
     allowedHosts: isPreview ? true : ['localhost', '127.0.0.1'],
+    fs: {
+      strict: true,
+      deny: ['.env', '.env.*', '*.{crt,pem}', '**/.git/**', '**/.local/**', '**/session.token', '**/*.db', '**/*.sqlite*'],
+    },
   };
 }
 

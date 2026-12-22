@@ -1,54 +1,75 @@
 # Звіт перевірки поточного зрізу
 
-**Дата:** 2026-12-21. Результати отримані в Linux sandbox. Вони не є прийманням Windows і не підтверджують відповідність повній Master Specification.
+**Дата основного автоматичного прогону:** 2026-12-21 (Linux sandbox). Окремий фізичний Windows source-build acceptance follow-up — 2026-12-22, обмежений scope описано нижче. Жоден прогін не підтверджує відповідність повній Master Specification.
 
 ## Автоматичні перевірки — пройшли
 
 - `npm run typecheck` — успішно.
-- `npm test` — успішно: frontend Vitest **5/5**, Node security/orchestration **11/11**.
-- `.venv/bin/python -m pytest -q backend/tests` — **47 passed**, включно з 20 ledger tests та security regression tests.
+- `npm test` — успішно: frontend Vitest **16/16**, Node security/orchestration **22/22**.
+- `.venv/bin/python -m pytest -q backend/tests` — **112 passed**, включно з новими тестами окремих cash/reserved accounts, base-asset fees і fallback при нестачі BNB.
 - `npm run build` — успішно; Vite production bundle зібраний.
-- `npm audit` — останній попередній прогін показав 0 vulnerabilities; після ledger змін залежності не додавались. Повторити перед релізом.
-- `node --check` для Electron, dev/preview/test orchestration і Node security test файлів — успішно у попередньому повному прогоні.
-- `python3 scripts/check_requirements.py` — успішно: 99 унікальних ID; IMPLEMENTED 17, TESTED 20, IN_PROGRESS 1, NOT_STARTED 39, DEFERRED 20, BLOCKED 2, VERIFIED 0.
+- `npm audit --audit-level=high` — **0 vulnerabilities** у прогоні поточної версії 0.1.14.
+- `.venv/bin/python -m pip_audit -r backend/requirements-lock.txt -r backend/requirements-dev-lock.txt` — **No known vulnerabilities found** для runtime і dev lock-файлів; обидва встановлюються з `--require-hashes`.
+- `node --check` для всіх `desktop/*.cjs`, `scripts/*.mjs`, `test/*.mjs` і `python -m py_compile` для `backend/app/*.py`, `scripts/*.py` — успішно.
+- `python3 scripts/check_requirements.py` — успішно після Windows acceptance follow-up: 99 унікальних ID; IMPLEMENTED 16, TESTED 19, IN_PROGRESS 6, NOT_STARTED 35, DEFERRED 20, BLOCKED 2, VERIFIED 1 (`SYS-002` лише для source-build startup scope).
 - `git diff --check` — успішно.
 
 ## Етап 03 — Ledger
 
-`backend/app/ledger.py` — ізольований SQLite/Decimal double-entry foundation. `backend/tests/test_ledger.py` — 11 passing tests:
+`backend/app/ledger.py` — ізольований SQLite/Decimal double-entry foundation. `backend/tests/test_ledger.py` — 27 passing tests:
 
 - Незалежні зафіксовані golden balances для opening entry та внутрішнього резервування з малою дробовою точністю.
 - Перевірки точного Decimal без float, балансу дебет/кредит окремо для кожного активу, природного боку типізованих рахунків.
 - Відхилення malformed, zero, negative, non-finite, float, duplicate account/asset і незбалансованих проводок без запису часткового journal.
 - Idempotent повтор, конфлікт змісту при повторному ключі та конкурентна спроба з двома SQLite connections.
-- Append-only journal/account triggers, відхилення пізнього SQL INSERT у вже закомічений запис, legacy-схема migration зі збереженням committed entries.
+- Append-only journal/account triggers, відхилення пізнього SQL INSERT у вже закомічений запис, legacy-схема migration зі збереженням committed entries; регресія також відхиляє `INSERT OR REPLACE` для існуючих journal headers, idempotency keys і account types.
+- FIN-01 відтворено й виправлено: `copy_negate()` замість контекстно-округлюваного унарного мінуса; Fraction-oracle тести проходять при Decimal precision 8 і 28. До фікса хибна проєкція могла бути узгоджена з тим самим journal.
+- FIN-03: чисельно однакові Decimal scales й змінений порядок проводок в idempotency повторі тепер повертають той самий запис.
+- FIN-04: orphan postings тепер викликають `balanced=False` та блокують нові проводки до розбору пошкодження.
 - Startup reconciliation відновлює розійдену похідну projection лише з fingerprint-перевіреного журналу; audit використовує консистентний SQLite snapshot і переводить SQLite помилки у структурований негативний результат.
 - `balances()` має стабільний sparse-контракт (лише ненульові пари) до/після rebuild; бухгалтерський примітив документовано не як wallet/risk policy.
 - Round-trip межових Decimal сум: 60 цілих цифр приймаються після повторного відкриття; `1e60` відхиляється до будь-якого запису.
 
-Це доводить лише поведінку модуля в unit/SQLite тестах. Ledger не підключений до API/UI/userData, не є wallet і не створює ордерів. Backup/restore файлу, Windows ACL, реальне аварійне відновлення та незалежний повний аудит решти 13 карток ще не завершені. Реальні транзакції і реальні кошти відсутні.
+Це доводить лише поведінку модуля в unit/SQLite тестах. Ledger не підключений до API/UI/userData, не є wallet і не створює ордерів. Повний tamper-evidence для прямої зміни SQLite-файлу, backup/restore wallet workflow, Windows ACL, реальне аварійне відновлення та повторний незалежний аудит відкритих карток не завершені. Реальні транзакції і реальні кошти відсутні.
 
 ## Інші підтверджені кодові перевірки
 
-- Market feed не вигадує event time, malformed числа не перетворюються на нуль; partial snapshots мають окремий degraded стан.
-- Electron route/origin helpers, preview без backend proxy, відсутність session token у Renderer та dev server fallback перевіряються тестами.
-- Vite fallback port протестовано в sandbox: коли 5173 зайнятий, сервер обрав 5174 та передав той самий loopback origin Electron/CSP. Це не Windows Electron GUI прогін.
-- Dev CSP дозволяє Vite React Fast Refresh inline preamble лише на loopback; production CSP не містить `unsafe-inline` чи `unsafe-eval`.
+- Market feed не вигадує event time, malformed числа не перетворюються на нуль; MKT-6 freshness regression окремо перевіряє `CACHED` до 15 секунд, `STALE` після порога та узгоджені `/prices` і `/market/status`: 0 успішних відповідей означає `DISCONNECTED`, частковий успіх — `DEGRADED`. MKT-4 status filter і MKT-5 Retry-After також мають MockTransport тести; живий Binance лишається неперевіреним.
+- Electron route/origin helpers, single-instance helper, authenticated PID/readiness checks і heartbeat threshold мають тести. Новий Node integration test виконує реальний `desktop/main.cjs` у VM з мокнутим лише Electron API, запускає реальний Python/Uvicorn child на випадковому loopback-порту, проходить захищений IPC route і перевіряє відсутність токена у файлі, журналі та IPC-відповіді; child створений тестом і штатно зупиняється. Другий тест створює лише власний HTTP listener на рандомному порту, який примусово створює bind collision: Main показує startup failure, до listener не йде жодного запиту й токен не витікає. Порт 8765 не використовується. Це не GUI acceptance і не перевірка невідомого/зовнішнього процесу.
+- Vite production build використовує `base: './'`; зібраний `dist/index.html` посилається на `./assets/...`, що усуває абсолютні `/assets` шляхи для `file://`. Build перевірено, але Electron production GUI не запускався.
+- Vite fallback port протестовано в sandbox: коли 5173 зайнятий, сервер обрав наступний доступний loopback port. Це не Windows Electron GUI прогін.
+- Vite integration test підтверджує, що `.local/session.token` і `.local/backend-start.log` повертають 403; session token залишається в пам'яті Main. Dev CSP дозволяє Vite React Fast Refresh inline preamble лише на loopback; production CSP не містить `unsafe-inline` чи `unsafe-eval`.
+- Свічка, що відкрилася між `/time` і `/klines`, приймається як формуюча на основі monotonic request window; timestamp за її межами й далі відхиляється. Перевірено mock clock, live Binance поведінка лишається UNVERIFIED.
+- IPC local response limit піднято до 512 KiB для дозволеного 500-candle API; масив validation errors форматується читабельно. Пакувальник ZIP та `.gitignore` відхиляють SQLite/WAL/SHM/journal і `.env` artifacts із regression tests.
 - Табличні `.bat` закінчення CRLF контролюються `.gitattributes` і regression test.
 
 Це автоматичні перевірки коду. Вони **не** доводять фактичне блокування через OS ACL/firewall, поведінку Electron на Windows чи live біржову свіжість.
 
+## Фізичний Windows source-build acceptance — PASS (обмежений scope)
+
+2026-12-22, source build 0.1.14: користувач надав два повні Windows acceptance результати зі статусом `overall: PASS` і exit code 0. У першому JSON: реальне GUI, один app-owned Uvicorn PID `16904`, контрольоване завершення цього revalidated child, replacement PID `12016` і authenticated readiness. У повторному прогоні: GUI PID `1020`, backend PID `2028` → `10024` і readiness PASS. Обидва прогони також підтвердили single-instance rejection, відсутність другого вікна/backend і graceful cleanup backend-ів та двох launch roots. Setup пройшов, `npm audit` — 0 vulnerabilities. Це фізичний proof лише для контрольованого crash/restart одного app-owned backend у source build на конкретному Windows середовищі; невідомі PID та legacy port `8765` не таргетувалися.
+
+Не охоплено: packaged installer/signed release, OS ACL і userData persistence/backup-restore, повторні невдалі restart attempts/вичерпання ліміту, soak/performance, live Binance. Загальний audit verdict лишається FAIL; цей PASS не означає прийняття всіх Windows чи production вимог.
+
 ## Не перевірено / заблоковано
 
 - Binance live: sandbox probe раніше заблокований TLS/SSL EOF. Доступ із ПК користувача та live reconnect не підтверджені.
-- Фізична Windows 11: Electron GUI, DPI, `.bat`, процесний нагляд, userData ACL, installer і signed release.
+- Windows production gates поза виконаним source-build acceptance: DPI/visual acceptance, userData ACL/persistence/backup-restore, packaged installer/signed release, repeated-restart exhaustion та soak/performance.
 - GPU/CUDA/VRAM/температура, soak/performance.
-- Fee engine/BNB, wallet/orders, risk controls, paper execution, backtest, forecasting, ML і будь-яка статистична перевага — не реалізовані.
+- Fee Engine має лише conditional Decimal foundation без official vectors/real rates; Virtual Wallet має лише opening-balance foundation. Повний paper trading/orders, risk controls, backtest, forecasting, ML і будь-яка статистична перевага не реалізовані.
+
+## Перевірка зовнішнього аудиту Ledger від 2026-12-22
+
+З прикріпленого `AUDIT_REPORT-2.md` локально відтворені FIN-01…FIN-04 до виправлень; усі чотири мають регресії у 27-тестовому Ledger наборі у версії 0.1.8 (поточна 0.1.14). Також усунені з кодовими регресіями DATA-01 (межа свічки), MKT-6 (узгоджені свіжість кешу й aggregate status), REL-01 (relative production assets; build-only), SEC-01 (Vite блокує локальні секретні файли), REL-02 (authenticated heartbeat helper; лише unit-tested, не Windows/runtime-tested), API-01 (розмір IPC відповіді й формат помилок) та HYG-01 (SQLite WAL sidecars у ZIP/git).
+
+Це локальні техніч follow-ups, не повторний незалежний аудит усіх тверджень. Source-build Windows GUI/process acceptance пройшов лише в описаному вище вузькому сценарії; production Electron render, installer і решта Windows acceptance не перевірені. Інші finding-и звіту лишаються відкритими.
+
+Межа: звичайний SQLite `INSERT OR REPLACE` тепер блокується тригерами, але в Ledger немає криптографічного tamper-evident chain проти особи, яка може змінювати сам файл/схему. Інші finding-и прикріпленого звіту окремо не перевірені. Stage 04/05 не прийняті.
 
 ## Висновок
 
 ## Аудиторські регресії — проміжний статус
 
-Незалежна перевірка прикріпленого звіту триває; детальний перелік і межі доказів — `docs/security/AUDIT_REVIEW.md`. У цьому проході виправлено `SEC-1` Host-header guard, `LED-1` append-only вставки у закомічений журнал та межовий дефект `LED-6`; також вимкнено публічний OpenAPI (`SEC-2`). Для `ELC-1` додано random loopback port і process-bound HMAC/PID readiness, але dynamic squatter→Electron IPC PoC лишається `BLOCKED` через уже активний процес на legacy-порту 8765. Решта 17 карток ще не перевірені. Starlette advisory з аудиторського звіту, Windows Electron та Binance live лишаються `UNVERIFIED`.
+Історичний review попереднього аудиторського звіту та межі його доказів — `docs/security/AUDIT_REVIEW.md`. Новий `AUDIT_REPORT-2.md` має початковий вердикт FAIL; наведені вище локальні фікси не змінюють цей незалежний вердикт. Starlette advisories, повний перелік решти findings, Windows Electron runtime та Binance live лишаються `UNVERIFIED`.
 
 Stage 03 має **TESTED isolated ledger core**, але не інтегрований застосунок і не VERIFIED target environment. Це частковий технічний результат, не повний аудит і не Master Specification PASS.

@@ -1,6 +1,6 @@
 const http = require('node:http');
 
-function requestLocalBackend(port, route, { headers = {}, timeoutMs = 900, maxResponseBytes = 65536 } = {}) {
+function requestLocalBackend(port, route, { headers = {}, timeoutMs = 900, maxResponseBytes = 524288 } = {}) {
   if (!Number.isInteger(port) || port < 1 || port > 65535) {
     return Promise.reject(new RangeError('Порт локального backend поза допустимим діапазоном.'));
   }

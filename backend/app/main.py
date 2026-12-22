@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import os
@@ -27,13 +28,58 @@ service = MarketService()
 ALLOWED_ORIGINS = {"http://localhost:5173", "http://127.0.0.1:5173", "file://"}
 
 
+def _process_create_time(pid: int) -> float | None:
+    try:
+        process = psutil.Process(pid)
+        if not process.is_running():
+            return None
+        return process.create_time()
+    except psutil.Error:
+        return None
+
+
+def _same_process_instance(pid: int, expected_create_time: float) -> bool:
+    current_create_time = _process_create_time(pid)
+    return current_create_time is not None and abs(current_create_time - expected_create_time) < 0.05
+
+
+async def watch_main_process(pid: int, expected_create_time: float, poll_interval: float = 1.0) -> None:
+    while True:
+        await asyncio.sleep(poll_interval)
+        if not _same_process_instance(pid, expected_create_time):
+            # Main has disappeared or the PID has been reused. Do not leave a
+            # token-bearing local server orphaned after a hard Electron crash.
+            os._exit(0)
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
-    yield
-    await service.client.close()
+    watchdog: asyncio.Task[None] | None = None
+    raw_main_pid = os.getenv("ELECTRON_MAIN_PID")
+    if raw_main_pid is not None:
+        try:
+            main_pid = int(raw_main_pid)
+        except ValueError as exc:
+            raise RuntimeError("ELECTRON_MAIN_PID must be a positive process id") from exc
+        if main_pid <= 0:
+            raise RuntimeError("ELECTRON_MAIN_PID must be a positive process id")
+        main_create_time = _process_create_time(main_pid)
+        if main_create_time is None:
+            raise RuntimeError("Electron Main process is not alive at backend startup")
+        watchdog = asyncio.create_task(watch_main_process(main_pid, main_create_time))
+    try:
+        yield
+    finally:
+        if watchdog is not None:
+            watchdog.cancel()
+            try:
+                await watchdog
+            except asyncio.CancelledError:
+                pass
+        await service.client.close()
 
 
-app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.1.3", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.1.14", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=list(ALLOWED_ORIGINS),
@@ -69,7 +115,7 @@ async def local_session_guard(request: Request, call_next):
 
 @app.get("/api/health")
 async def health():
-    return {"status": "ok", "app": "Crypto AI Scalper Pro  2 Z", "version": "0.1.3", "trading_mode": "PAPER_ONLY"}
+    return {"status": "ok", "app": "Crypto AI Scalper Pro  2 Z", "version": "0.1.14", "trading_mode": "PAPER_ONLY"}
 
 
 @app.get("/api/system/readiness")
@@ -97,7 +143,8 @@ async def system_readiness(nonce: str = ""):
 async def system_status():
     try:
         memory = psutil.virtual_memory()
-        cpu = psutil.cpu_percent(interval=None)
+        # A blocking sample avoids psutil's synthetic 0.0 on its first call.
+        cpu = await asyncio.to_thread(psutil.cpu_percent, interval=0.1)
         disk = psutil.disk_usage(os.getcwd())
         return {
             "cpu_percent": cpu,

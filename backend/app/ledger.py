@@ -11,6 +11,7 @@ import json
 import re
 import sqlite3
 import threading
+import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation, localcontext
@@ -108,9 +109,11 @@ def _exact_sum(values: Iterable[Decimal]) -> Decimal:
 
 
 def _normal_balance(account_type: AccountType, debit: Decimal, credit: Decimal) -> Decimal:
+    # Unary minus applies the ambient Decimal context and can round values before
+    # _exact_sum gets control. copy_negate() is exact and context-independent.
     if account_type in (AccountType.ASSET, AccountType.EXPENSE):
-        return _exact_sum((debit, -credit))
-    return _exact_sum((credit, -debit))
+        return _exact_sum((debit, credit.copy_negate()))
+    return _exact_sum((credit, debit.copy_negate()))
 
 
 def _validate_code(value: str, pattern: re.Pattern[str], label: str) -> str:
@@ -178,6 +181,34 @@ def _fingerprint(kind: str, memo: str, postings: tuple[Posting, ...]) -> str:
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
+def _same_financial_payload(
+    stored: LedgerEntry,
+    kind: str,
+    memo: str,
+    postings: tuple[Posting, ...],
+) -> bool:
+    """Compare payloads numerically so Decimal scale doesn't change idempotency."""
+    if stored.kind != kind or stored.memo != memo:
+        return False
+    stored_values = {
+        (posting.account_code, posting.asset): (
+            posting.account_type.value,
+            posting.debit,
+            posting.credit,
+        )
+        for posting in stored.postings
+    }
+    new_values = {
+        (posting.account_code, posting.asset): (
+            posting.account_type.value,
+            posting.debit,
+            posting.credit,
+        )
+        for posting in postings
+    }
+    return stored_values == new_values
+
+
 class Ledger:
     """SQLite-backed append-only paper ledger with a rebuildable projection.
 
@@ -189,10 +220,12 @@ class Ledger:
         database_text = str(database)
         if not database_text:
             raise ValueError("Необхідно явно задати шлях до локальної бази ledger.")
+        self._database_path: Path | None = None
         if database_text != ":memory:":
             database_path = Path(database_text).expanduser().resolve()
             database_path.parent.mkdir(parents=True, exist_ok=True)
             database_text = str(database_path)
+            self._database_path = database_path
         self._lock = threading.RLock()
         self._closed = False
         self._connection = sqlite3.connect(database_text, timeout=10, isolation_level=None, check_same_thread=False)
@@ -247,6 +280,13 @@ class Ledger:
             self._migrate_postings_to_deferred_foreign_key()
         self._connection.executescript(
             """
+            CREATE TRIGGER IF NOT EXISTS journal_entries_no_insert_replace
+            BEFORE INSERT ON journal_entries
+            WHEN EXISTS (
+                SELECT 1 FROM journal_entries
+                WHERE entry_id = NEW.entry_id OR idempotency_key = NEW.idempotency_key
+            )
+            BEGIN SELECT RAISE(ABORT, 'journal entries are immutable'); END;
             CREATE TRIGGER IF NOT EXISTS journal_entries_no_update
             BEFORE UPDATE ON journal_entries BEGIN SELECT RAISE(ABORT, 'journal entries are immutable'); END;
             CREATE TRIGGER IF NOT EXISTS journal_entries_no_delete
@@ -259,6 +299,10 @@ class Ledger:
             BEFORE UPDATE ON journal_postings BEGIN SELECT RAISE(ABORT, 'journal postings are immutable'); END;
             CREATE TRIGGER IF NOT EXISTS journal_postings_no_delete
             BEFORE DELETE ON journal_postings BEGIN SELECT RAISE(ABORT, 'journal postings are immutable'); END;
+            CREATE TRIGGER IF NOT EXISTS ledger_accounts_no_insert_replace
+            BEFORE INSERT ON ledger_accounts
+            WHEN EXISTS (SELECT 1 FROM ledger_accounts WHERE account_code = NEW.account_code)
+            BEGIN SELECT RAISE(ABORT, 'ledger accounts are immutable'); END;
             CREATE TRIGGER IF NOT EXISTS ledger_accounts_no_update
             BEFORE UPDATE ON ledger_accounts BEGIN SELECT RAISE(ABORT, 'ledger accounts are immutable'); END;
             CREATE TRIGGER IF NOT EXISTS ledger_accounts_no_delete
@@ -351,25 +395,35 @@ class Ledger:
             connection = self._connection
             connection.execute("BEGIN IMMEDIATE")
             try:
+                self._assert_no_orphan_postings()
                 existing = connection.execute(
                     "SELECT entry_id, fingerprint FROM journal_entries WHERE idempotency_key = ?", (key,)
                 ).fetchone()
                 if existing:
-                    if existing["fingerprint"] != fingerprint:
+                    existing_entry = self._entry(int(existing["entry_id"]))
+                    stored_fingerprint = _fingerprint(
+                        existing_entry.kind, existing_entry.memo, existing_entry.postings
+                    )
+                    if stored_fingerprint != existing["fingerprint"]:
+                        raise LedgerError(
+                            f"Fingerprint не відповідає незмінному запису #{existing_entry.entry_id}."
+                        )
+                    if not _same_financial_payload(existing_entry, normalized_kind, normalized_memo, normalized_postings):
                         raise IdempotencyConflict("Idempotency key уже використаний для іншого фінансового запису.")
                     connection.execute("COMMIT")
-                    return self._entry(int(existing["entry_id"]))
+                    return existing_entry
 
                 for posting in normalized_postings:
                     account_type = posting.account_type.value
-                    connection.execute(
-                        "INSERT OR IGNORE INTO ledger_accounts(account_code, account_type) VALUES (?, ?)",
-                        (posting.account_code, account_type),
-                    )
                     saved_account = connection.execute(
                         "SELECT account_type FROM ledger_accounts WHERE account_code = ?", (posting.account_code,)
                     ).fetchone()
-                    if saved_account is None or saved_account["account_type"] != account_type:
+                    if saved_account is None:
+                        connection.execute(
+                            "INSERT INTO ledger_accounts(account_code, account_type) VALUES (?, ?)",
+                            (posting.account_code, account_type),
+                        )
+                    elif saved_account["account_type"] != account_type:
                         raise LedgerError(f"Рахунок {posting.account_code} уже має інший тип.")
 
                 entry_id_row = connection.execute(
@@ -462,7 +516,20 @@ class Ledger:
             ).fetchall()
             return {(row["account_code"], row["asset"]): Decimal(row["amount"]) for row in rows}
 
+    def _assert_no_orphan_postings(self) -> None:
+        orphan = self._connection.execute(
+            "SELECT p.posting_id, p.entry_id FROM journal_postings p "
+            "LEFT JOIN journal_entries e ON e.entry_id = p.entry_id "
+            "WHERE e.entry_id IS NULL ORDER BY p.posting_id LIMIT 1"
+        ).fetchone()
+        if orphan is not None:
+            raise LedgerError(
+                f"Осиротіла проводка #{orphan['posting_id']} без journal header "
+                f"(entry_id={orphan['entry_id']}); нові записи заблоковано."
+            )
+
     def _journal_projection(self) -> tuple[dict[tuple[str, str], Decimal], int, int]:
+        self._assert_no_orphan_postings()
         expected: dict[tuple[str, str], Decimal] = {}
         headers = self._connection.execute(
             "SELECT entry_id, kind, memo, fingerprint FROM journal_entries ORDER BY entry_id"
@@ -538,6 +605,47 @@ class Ledger:
                 if owns_transaction and connection.in_transaction:
                     connection.execute("ROLLBACK")
                 return LedgerAudit(False, -1, -1, (str(exc),))
+
+    @property
+    def database_path(self) -> Path | None:
+        return self._database_path
+
+    def backup(self, destination: str | Path) -> Path:
+        """Create a consistent SQLite snapshot without pruning existing backups."""
+        target_path = Path(destination).expanduser().resolve()
+        with self._lock:
+            self._ensure_open()
+            if self._database_path is None:
+                raise LedgerError("In-memory Ledger не можна резервно копіювати як persistent wallet.")
+            if target_path == self._database_path:
+                raise LedgerError("Backup не може перезаписувати основну базу Ledger.")
+            if target_path.exists():
+                raise LedgerError("Файл backup уже існує; перезапис заборонений.")
+            target_path.parent.mkdir(parents=True, exist_ok=True)
+            temporary_path = target_path.with_name(f".{target_path.name}.{uuid.uuid4().hex}.partial")
+            temporary_path.touch(exist_ok=False)
+            backup_connection: sqlite3.Connection | None = None
+            try:
+                backup_connection = sqlite3.connect(str(temporary_path), timeout=10)
+                self._connection.backup(backup_connection)
+                integrity = backup_connection.execute("PRAGMA integrity_check").fetchone()
+                if integrity is None or integrity[0] != "ok":
+                    raise LedgerError("SQLite backup не пройшов integrity_check.")
+                backup_connection.close()
+                backup_connection = None
+                # Hard-link publication is atomic and fails rather than replacing
+                # an existing dated snapshot on both POSIX and Windows filesystems.
+                target_path.hardlink_to(temporary_path)
+                temporary_path.unlink()
+                return target_path
+            except Exception:
+                if backup_connection is not None:
+                    backup_connection.close()
+                try:
+                    temporary_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+                raise
 
     def _ensure_open(self) -> None:
         if self._closed:

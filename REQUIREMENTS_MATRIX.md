@@ -5,7 +5,7 @@
 | ID | Пріоритет / етап | Критерій приймання | Статус | Доказ / обмеження |
 |---|---|---|---|---|
 | SYS-001 | P0 / 00 | Описати доступ і обмеження середовища | IMPLEMENTED | HARDWARE_PROFILE.md; sandbox Linux |
-| SYS-002 | P0 / 01 | Стартова архітектура Electron/React/Python | IMPLEMENTED | файли app; запуск ще треба перевірити end-to-end |
+| SYS-002 | P0 / 01 | Стартова архітектура Electron/React/Python | VERIFIED | `docs/testing/evidence/WINDOWS_ACCEPTANCE_2026-12-22.md`: два Windows source-build 0.1.14 прогони пройшли startup/single-instance/cleanup. Не підтверджує installer/ACL чи інші Windows gates. |
 | UI-001 | P0 / 01 | Українська dark UI з простими поясненнями | IMPLEMENTED | frontend/src/App.tsx, styles.css |
 | UI-002 | P0 / 01 | Початкова допомога та безпечний банер | IMPLEMENTED | модалка й постійний disclaimer |
 | SEC-001 | P0 / 01 | Electron context isolation, sandbox, nodeIntegration off | IMPLEMENTED | desktop/main.cjs |
@@ -17,11 +17,11 @@
 | DATA-001 | P0 / 02 | Показати received-with-unknown-event-time/stale/unavailable | TESTED | API/UI відокремлюють локальний receive time від невідомого event time; live integration UNVERIFIED |
 | DATA-002 | P0 / 02 | UTC timestamps і Kyiv display | IMPLEMENTED | API ISO UTC; UI Kyiv clock |
 | SYS-003 | P0 / 01 | Показувати системні ресурси без вигаданого GPU | IMPLEMENTED | psutil; GPU показує «не перевірено» |
-| TEST-001 | P0 / 01–03 | API, security, market і ledger tests | TESTED | 35 Python tests, 5 frontend tests, 9 Node security tests — sandbox; див. TEST_REPORT.md |
+| TEST-001 | P0 / 01–03 | API, security, market і ledger tests | TESTED | Linux sandbox after 0.1.14 sync work: backend/tests 112 passed; npm test 16 Vitest + 22 Node passed; typecheck/build passed; див. TEST_REPORT.md |
 | WIN-001 | P0 / 01 | Подвійне натискання SETUP/START/DIAGNOSTICS на Windows | IMPLEMENTED | scripts/*.bat; фізично на Windows не перевірено |
-| LEDGER-001 | P0 / 03 | Double-entry Decimal ledger з exact balances і rebuild | TESTED | `backend/app/ledger.py`; fixed golden vectors у `backend/tests/test_ledger.py` |
-| FEE-001 | P0 / 04 | Spot/Futures maker/taker і BNB | NOT_STARTED | golden tests очікують реалізації |
-| WALLET-001 | P0 / 05 | Spot virtual wallet та журнал ордерів | NOT_STARTED | — |
+| LEDGER-001 | P0 / 03 | Double-entry Decimal ledger з exact balances і rebuild | TESTED | Fraction-oracle regressions cover signed balances under precision 8/28; 27 ledger tests pass; Windows target UNVERIFIED |
+| FEE-001 | P0 / 04 | Spot/Futures maker/taker і BNB | IN_PROGRESS | `backend/app/fee_engine.py`: лише Spot conditional inputs; Futures та cases 01–09 відсутні |
+| WALLET-001 | P0 / 05 | Spot virtual wallet та журнал ордерів | IN_PROGRESS | `backend/app/wallet.py` має лише explicit one-time opening balance поверх Ledger; API/UI, persistent path/backup та order journal не зроблені |
 | RISK-001 | P0 / 06 | Незалежні gates і emergency stop | NOT_STARTED | — |
 | DATA-003 | P0 / 07 | Historical point-in-time dataset validation | NOT_STARTED | — |
 | BACKTEST-001 | P0 / 08 | Event-driven paper/backtest спільне ядро | NOT_STARTED | — |
@@ -50,10 +50,10 @@
 | INSTRUMENT-001 | P0 / 07 | Point-in-time реєстр лістингів/делістингів/фільтрів | NOT_STARTED | — |
 | LATENCY-001 | P0 / 02,14 | Вимірювати локальну затримку без хибної оцінки RTT | NOT_STARTED | — |
 | LEDGER-002 | P0 / 03 | Атомарні подвійні проводки, типізовані рахунки й баланс per asset | TESTED | SQLite BEGIN IMMEDIATE; asset-by-asset double-entry tests |
-| LEDGER-003 | P0 / 03 | Idempotency, immutable journal, audit/rebuild/reopen recovery | TESTED | concurrent duplicate, conflict, immutable triggers, projection repair tests |
+| LEDGER-003 | P0 / 03 | Idempotency, SQL-trigger-protected journal, audit/rebuild/reopen recovery | TESTED | Tests idempotent Decimal scales, `INSERT OR REPLACE` rejection, orphan detection/blocking, audit/rebuild. Not cryptographic tamper evidence if the SQLite file/schema is directly modified. |
 | WALLET-002 | P0 / 04–05 | Spot/Futures/BNB/експерименти ізольовані між собою | NOT_STARTED | — |
-| FEE-002 | P0 / 04 | Maker/Taker, fill-level fee, BNB conversion, rounding | NOT_STARTED | — |
-| FEE-003 | P0 / 04 | Funding/BNB discount та подвійне списання не змішуються | NOT_STARTED | — |
+| FEE-002 | P0 / 04 | Maker/Taker, fill-level fee, BNB conversion, rounding | IN_PROGRESS | Conditional per-fill Decimal calculations; venue rounding/precision and official vectors pending |
+| FEE-003 | P0 / 04 | Funding/BNB discount та подвійне списання не змішуються | IN_PROGRESS | BNB discount modeled on per-fill fee; funding and official no-double-charge vectors pending |
 | EXEC-001 | P0 / 05,08 | Формальні стани ордера, неможливі переходи заблоковані | NOT_STARTED | — |
 | EXEC-002 | P0 / 05,08 | Partial fills, queue/market impact та безпечне скасування | NOT_STARTED | — |
 | RISK-002 | P0 / 06 | Нові входи зупиняються за лімітами; виходи доступні | NOT_STARTED | — |
@@ -93,7 +93,7 @@
 | FINACCT-001 | P3 / 23 | Ручний реальний облік не змішується з paper PnL | DEFERRED | — |
 | DOC-002 | P0 / усі | Наступна сесія продовжує за state/next task, не з нуля | IMPLEMENTED | Наявні handoff файли |
 | TRACE-001 | P0 / усі | Вимога пов’язана з кодом, тестом і доказом | IN_PROGRESS | Матриця початкова, потрібно деталізувати з кожним етапом |
-| DEP-001 | P0 / 01 | Залежності локальні, lockfile і аудит без vulnerabilities | TESTED | npm audit: 0 у момент перевірки; lockfile є |
+| DEP-001 | P0 / 01 | Залежності локальні, lockfile і аудит без vulnerabilities | IN_PROGRESS | `npm audit` 0 vulnerabilities; Python dependency audit/complete lockfile не підтверджені, SEC-03 follow-up required |
 | TEST-002 | P0 / 01 | Немає реального trading client/submit order API | TESTED | public client methods + read-only route tests |
 | UI-003 | P0 / 02 | Графік є свічковим, incomplete candle відрізняється | IMPLEMENTED | `MarketChart.tsx`; Windows visual acceptance UNVERIFIED |
 | UI-004 | P0 / 01 | UI не завантажує зовнішні шрифти чи сторонні сторінки | IMPLEMENTED | локальний системний font stack |
@@ -103,12 +103,12 @@
 | DATA-006 | P0 / 02 | Ticker/book event time не підмінюється closeTime; receive time окремий | TESTED | `event_time_ms=null`, `local_receive_time`; regression tests |
 | DATA-007 | P0 / 02 | Malformed numbers/OHLC не стають нулем; payload відхиляється | TESTED | Decimal finite/range/schema tests |
 | SEC-005 | P0 / 01 | Local Vite loopback-only; public preview не має backend proxy | TESTED | `scripts/dev-config.mjs`, `test/security.test.mjs` |
-| DATA-008 | P0 / 02 | Aggregate partial state = DEGRADED; full cycle лише 5 якісних quotes | TESTED | MarketService snapshot tests |
+| DATA-008 | P0 / 02 | Aggregate partial state = DEGRADED; CONNECTED лише коли 5 quotes успішні в поточному циклі | TESTED | MarketService перевіряє `TIME_UNVERIFIED` як поточний успіх; cache окремо `CACHED`/`STALE`, нуль успіхів = `DISCONNECTED`; regression MKT-6 |
 | UI-005 | P0 / 02 | Per-coin age/status; без статичних декоративних mini charts | IMPLEMENTED | Quote status label per card; mock sparkline removed |
 | UI-006 | P0 / 02 | Старі candle responses не підміняють вибрані symbol/interval | TESTED | selection/version guards + frontend tests |
 | SYS-004 | P0 / 02 | poll interval відокремлений від stale threshold | TESTED | `/api/system/status` schema test |
 | SYS-005 | P0 / 02 | Невдалий quote cycle не зупиняє наступне опитування | TESTED | failure-then-recovery snapshot test |
-| SYS-006 | P0 / 01 | Electron supervises backend with capped exponential restart | IMPLEMENTED | 1–16 s/5 attempts helper tests; actual process restart UNVERIFIED |
+| SYS-006 | P0 / 01 | Electron supervises backend with capped exponential restart | VERIFIED | Helper tests cover 1–16 s/5 attempts; two Windows source-build 0.1.14 runs injected a crash into the revalidated app-owned Uvicorn child and confirmed replacement PID plus authenticated readiness; see `docs/testing/evidence/WINDOWS_ACCEPTANCE_2026-12-22.md`. Does not cover installer, repeated failure exhaustion, or soak. |
 | SEC-006 | P0 / 01 | Відхиляти неперевірені origin, new windows deny-by-default | TESTED | exact-origin tests; Electron runtime UNVERIFIED |
 | TIME-002 | P0 / 02 | Kline closure uses Binance server clock, not local wall clock | TESTED | fake exchange-time regression test |
 | DOC-003 | P0 / усі | Вимоги унікальні, статуси допустимі, підсумок матриці generated | TESTED | `python3 scripts/check_requirements.py` |
@@ -116,5 +116,5 @@
 Підсумок нижче генерується та перевіряється `scripts/check_requirements.py`; не редагуйте його вручну.
 
 <!-- generated-requirements-summary:start -->
-**Згенеровано перевіркою:** 99 унікальних ID. IMPLEMENTED 17; TESTED 20; IN_PROGRESS 1; NOT_STARTED 39; DEFERRED 20; BLOCKED 2; VERIFIED 0.
+**Згенеровано перевіркою:** 99 унікальних ID. IMPLEMENTED 15; TESTED 19; IN_PROGRESS 6; NOT_STARTED 35; DEFERRED 20; BLOCKED 2; VERIFIED 2.
 <!-- generated-requirements-summary:end -->

@@ -1,5 +1,65 @@
 # Зміни
 
+## 0.1.14 — ELC-1 bind-collision regression
+
+- Додано контрольований collision test: справжній Uvicorn child стикається лише з test-owned fake listener на випадковому loopback-порту.
+- Main завершує старт із помилкою і не надсилає listener жодного запиту чи session token.
+- Legacy port 8765 і сторонні процеси не опитуються; Windows acceptance лишається окремою перевіркою.
+
+## 0.1.13 — runtime integration перевірка ELC-1
+
+- Додано інтеграційну перевірку справжнього `desktop/main.cjs` з реальним Python/Uvicorn child на тимчасовому випадковому loopback-порту.
+- Перевіряється автентифікований read-only IPC, відсутність session token у файлах, журналі й відповіді Renderer, а також штатне завершення створеного тестом child.
+- Electron native GUI, Windows acceptance, поведінка при скватері на невідомому порту та live Binance не перевірялися.
+
+## 0.1.12 — безпечні Python залежності
+
+- Оновлено FastAPI, Starlette і pytest до версій без відомих advisories за поточним pip-audit.
+- Додано окремі hash-pinned runtime/dev Python lock-файли; звичайний Windows SETUP ставить лише runtime, RUN_TESTS за потреби додає dev-залежності з перевіркою хешів.
+- Локальні автотести не замінюють Windows acceptance чи live Binance перевірку; аудит лишається незавершеним.
+
+## 0.1.11 — регресійні перевірки readiness proof
+
+- Винесено HMAC readiness protocol у тестований helper: request signature, response proof і звірка nonce, підписаного PID/ancestry та child PID.
+- Додано сталі test vectors і негативні сценарії для підробленого proof, іншого nonce/token та неавторизованого PID chain.
+- Це unit-level proof перевірки; актуальний Electron/Windows squatter runtime scenario ще не запускався.
+
+
+## 0.1.10 — узгодженість станів ринкового кешу (2026-12-21)
+
+- Усунуто MKT-6: неуспішне оновлення не видає кеш за свіжу відповідь; до порога показується `CACHED`, після 15 секунд — `STALE`.
+- `/api/market/prices` і `/api/market/status` тепер узгоджують статус з’єднання та підрахунки. Якщо в поточному циклі немає свіжих котирувань, стан — `DISCONNECTED`, навіть коли на екрані лишається кеш.
+- UI показує окрему зрозумілу мітку кешу; heartbeat/browser runtime перевірки не зачіпалися.
+
+
+## 0.1.9 — перевірка heartbeat і статуси аудиту (2026-12-21)
+
+- Додано регресійний unit test heartbeat monitor: threshold, reset лічильника після успішної відповіді та зупинка після перевищення threshold. Supervisor перевірений Node syntax та тестами; фактичне Electron/Windows recovery не перевірене.
+- Актуалізовано звіт перевірок, вимоги та стан аудиту, відокремлюючи local code evidence від Windows/runtime та повного незалежного аудиту.
+- Python suite 95, frontend Vitest 14, Node 19, production build і npm audit 0 vulnerabilities проходять у Linux sandbox.
+
+## 0.1.8 — фінансова точність Ledger
+
+- Усунуто Decimal-context rounding у природному балансі (точна зміна знака через `copy_negate`) і додано регресії з Fraction oracle та заниженим precision.
+- SQLite тригери тепер відхиляють `INSERT OR REPLACE` для існуючих journal headers/account types; додано regressions. Це не криптографічний захист від прямої зміни файлу/схеми.
+- Незалежний аудит передав повідомлення про FIN-01…FIN-04; усі чотири сценарії відтворено локально й додано регресії. Також виправлено межу свічки, Electron production asset paths, локальну видачу чутливих файлів через Vite, heartbeat supervisor, IPC response/error handling, архівацію SQLite sidecars та кілька UI-staleness/axis/resource індикаторів.
+- Перевірено Linux unit/build/security suite; Windows Electron runtime, повний незалежний аудит і cryptographic tamper-evidence лишаються UNVERIFIED.
+
+## 0.1.7 — Windows setup batch flow
+
+- Виправлено `scripts/SETUP.bat`: `npm install` викликається через `call`, щоб batch-файл продовжував виконання, показував фінальне повідомлення й перевіряв код npm.
+- Потрібна перевірка на Windows; локальний source build користувача наразі 0.1.3 і не містить цього виправлення.
+
+## 0.1.6 — persistent paper-ledger snapshot foundation
+
+- Додано consistent SQLite backup через backup API з integrity check і захистом від overwrite; перший paper-wallet opening balance отримує pre-write та post-write snapshots.
+- Додано вузькі тести snapshot retention/non-overwrite та Windows 11 source-build acceptance helper. Windows прогін не виконувався; повний Virtual Wallet lifecycle ще не реалізований.
+
+## 0.1.5 — локальна сесія та ізольований paper-wallet foundation
+
+- Додано процесний watchdog і сесійну перевірку локального API; UI/API залишаються read-only для ринкових даних.
+- Додано умовний Decimal Fee Engine та одноразовий opening balance foundation без paper trading чи реального біржового доступу.
+
 ## 0.1.3 — час отримання котирувань і версійований ZIP
 
 - Картки показують місцевий час отримання відповіді; графік фіксує час завантаження саме свічок.

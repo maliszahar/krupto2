@@ -1,5 +1,6 @@
 const { pathToFileURL } = require('node:url');
 const path = require('node:path');
+const { createHmac, timingSafeEqual } = require('node:crypto');
 
 const ALLOWED_API_ROUTES = [
   /^\/api\/health$/,
@@ -8,11 +9,24 @@ const ALLOWED_API_ROUTES = [
   /^\/api\/market\/status$/,
   /^\/api\/market\/prices$/,
   /^\/api\/market\/prices\/(BTCUSDT|ETHUSDT|SOLUSDT|BNBUSDT|XRPUSDT)$/,
-  /^\/api\/market\/candles\/(BTCUSDT|ETHUSDT|SOLUSDT|BNBUSDT|XRPUSDT)\?interval=(1m|3m|5m|15m|30m|1h|2h|4h|1d)&limit=(\d{1,3})$/,
+  /^\/api\/market\/candles\/(BTCUSDT|ETHUSDT|SOLUSDT|BNBUSDT|XRPUSDT)\?interval=(1m|3m|5m|15m|30m|1h|2h|4h|1d)&limit=([1-9]\d|[1-4]\d{2}|500)$/,
 ];
 
 function isAllowedApiRoute(route) {
   return typeof route === 'string' && ALLOWED_API_ROUTES.some(pattern => pattern.test(route));
+}
+
+function formatLocalApiError(statusCode, body) {
+  if (typeof body?.detail === 'string' && body.detail.trim()) return body.detail;
+  if (Array.isArray(body?.detail)) {
+    const messages = body.detail
+      .map(item => typeof item?.msg === 'string' ? item.msg.trim() : '')
+      .filter(Boolean)
+      .slice(0, 3);
+    if (messages.length) return `Параметри запиту не пройшли перевірку: ${messages.join('; ')}`;
+  }
+  if (statusCode === 422) return 'Параметри запиту не пройшли перевірку. Перевірте пару та період свічок.';
+  return `Локальний сервер повернув помилку (${statusCode}).`;
 }
 
 function isAllowedNavigation(url, devOrigin, productionIndexPath) {
@@ -48,9 +62,44 @@ function readinessMatchesSpawnedProcess(serverPid, parentPids, spawnedPid) {
   return serverPid === spawnedPid || parentPids.includes(spawnedPid);
 }
 
+function readinessRequestSignature(token, nonce) {
+  if (typeof token !== 'string' || token.length < 32 || !/^[0-9a-f]{64}$/.test(nonce)) {
+    throw new TypeError('Readiness token and nonce must be valid.');
+  }
+  return createHmac('sha256', token).update(`request:${nonce}`).digest('hex');
+}
+
+function readinessResponseProof(token, nonce, serverPid, parentPids) {
+  if (typeof token !== 'string' || token.length < 32 || !/^[0-9a-f]{64}$/.test(nonce)
+    || !Number.isSafeInteger(serverPid) || serverPid <= 0
+    || !Array.isArray(parentPids) || parentPids.length > 32
+    || !parentPids.every(pid => Number.isSafeInteger(pid) && pid > 0)) {
+    throw new TypeError('Readiness response fields are invalid.');
+  }
+  const parentPidsText = parentPids.join(',');
+  return createHmac('sha256', token)
+    .update(`response:${nonce}:${serverPid}:${parentPidsText}`)
+    .digest('hex');
+}
+
+function verifyBackendReadiness(body, nonce, token, spawnedPid) {
+  if (!body || typeof body !== 'object' || !/^[0-9a-f]{64}$/.test(nonce)) return false;
+  const parentPids = body.parent_pids;
+  if (!readinessMatchesSpawnedProcess(body.pid, parentPids, spawnedPid)) return false;
+  const supplied = typeof body.proof === 'string' && /^[0-9a-f]{64}$/.test(body.proof)
+    ? Buffer.from(body.proof, 'hex') : Buffer.alloc(0);
+  let expected;
+  try {
+    expected = Buffer.from(readinessResponseProof(token, nonce, body.pid, parentPids), 'hex');
+  } catch {
+    return false;
+  }
+  return supplied.length === expected.length && timingSafeEqual(supplied, expected);
+}
+
 function restartDelayMs(attemptIndex) {
   if (!Number.isInteger(attemptIndex) || attemptIndex < 0) throw new RangeError('attemptIndex must be a non-negative integer');
   return Math.min(16000, 1000 * (2 ** attemptIndex));
 }
 
-module.exports = { isAllowedApiRoute, isAllowedNavigation, restartDelayMs, buildDevelopmentCsp, parseUvicornBoundPort, readinessMatchesSpawnedProcess };
+module.exports = { isAllowedApiRoute, isAllowedNavigation, restartDelayMs, buildDevelopmentCsp, parseUvicornBoundPort, readinessMatchesSpawnedProcess, readinessRequestSignature, readinessResponseProof, verifyBackendReadiness, formatLocalApiError };

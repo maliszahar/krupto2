@@ -4,15 +4,26 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
+import { EventEmitter } from 'node:events';
+import { PassThrough } from 'node:stream';
 import { createRequire } from 'node:module';
+import { createServer } from 'vite';
 import { buildDevCommands, buildViteServerOptions, getLocalDevUrl } from '../scripts/dev-config.mjs';
 
 const require = createRequire(import.meta.url);
-const { isAllowedApiRoute, isAllowedNavigation, restartDelayMs, buildDevelopmentCsp, parseUvicornBoundPort, readinessMatchesSpawnedProcess } = require('../desktop/security.cjs');
+const { isAllowedApiRoute, isAllowedNavigation, restartDelayMs, buildDevelopmentCsp, parseUvicornBoundPort, readinessMatchesSpawnedProcess, readinessRequestSignature, readinessResponseProof, verifyBackendReadiness, formatLocalApiError } = require('../desktop/security.cjs');
 const { requestLocalBackend } = require('../desktop/local-backend.cjs');
+const { registerSingleInstance } = require('../desktop/single-instance.cjs');
+const { waitForBoundPort } = require('../desktop/process-ready.cjs');
+const { createFailureThresholdMonitor } = require('../desktop/backend-watchdog.cjs');
 
  test('local backend requests connect directly to loopback and parse bounded JSON responses', async () => {
   const server = http.createServer((request, response) => {
+    if (request.url === '/large') {
+      response.writeHead(200, { 'content-type': 'application/json' });
+      response.end(JSON.stringify({ payload: 'x'.repeat(120_000) }));
+      return;
+    }
     if (request.url === '/api/system/readiness?nonce=abc') {
       assert.equal(request.headers['x-readiness-signature'], 'test-signature');
     } else {
@@ -32,6 +43,8 @@ const { requestLocalBackend } = require('../desktop/local-backend.cjs');
       headers: { 'x-readiness-signature': 'test-signature' },
     });
     assert.deepEqual(result, { statusCode: 200, body: { pid: 1234, proof: 'test-proof' } });
+    const large = await requestLocalBackend(port, '/large');
+    assert.equal(large.body.payload.length, 120_000);
     await assert.rejects(requestLocalBackend(port, '//attacker.invalid/path'), TypeError);
     await assert.rejects(requestLocalBackend(port, '/api/system/readiness', { maxResponseBytes: 2 }));
   } finally {
@@ -43,13 +56,85 @@ const { requestLocalBackend } = require('../desktop/local-backend.cjs');
   }
 });
 
+test('single-instance lock prevents a second Main process and focuses the owner on relaunch', () => {
+  const secondaryEvents = [];
+  let quitCalls = 0;
+  const lockedApp = {
+    requestSingleInstanceLock: () => false,
+    quit: () => { quitCalls += 1; },
+    on: (event, handler) => secondaryEvents.push([event, handler]),
+  };
+  assert.equal(registerSingleInstance(lockedApp, () => {}), false);
+  assert.equal(quitCalls, 1);
+  assert.equal(secondaryEvents.length, 0);
+
+  let focused = 0;
+  const ownerEvents = [];
+  const ownerApp = {
+    requestSingleInstanceLock: () => true,
+    quit: () => { quitCalls += 1; },
+    on: (event, handler) => ownerEvents.push([event, handler]),
+  };
+  assert.equal(registerSingleInstance(ownerApp, () => { focused += 1; }), true);
+  assert.equal(ownerEvents[0][0], 'second-instance');
+  ownerEvents[0][1]();
+  assert.equal(focused, 1);
+
+  const main = fs.readFileSync(new URL('../desktop/main.cjs', import.meta.url), 'utf8');
+  assert.match(main, /registerSingleInstance\(app/);
+  assert.match(main, /Secondary Main process rejected by single-instance lock; exiting/);
+  assert.match(main, /if \(ownsSingleInstanceLock\)\s*\{\s*app\.whenReady\(\)/);
+  assert.doesNotMatch(main, /tokenPath|session\.token|writeFileSync\(.*token/i);
+});
+
+test('startup readiness rejects spawn errors and early child exits without waiting for the port timeout', async () => {
+  const child = new EventEmitter();
+  child.stdout = new PassThrough();
+  child.stderr = new PassThrough();
+  child.exitCode = null;
+  const spawnFailure = waitForBoundPort(child, 2000);
+  const missingPython = Object.assign(new Error('spawn python ENOENT'), { code: 'ENOENT' });
+  child.emit('error', missingPython);
+  await assert.rejects(spawnFailure, error => error.code === 'ENOENT');
+  assert.equal(child.listenerCount('error'), 0);
+
+  const exited = new EventEmitter();
+  exited.stdout = new PassThrough();
+  exited.stderr = new PassThrough();
+  exited.exitCode = null;
+  const earlyExit = waitForBoundPort(exited, 2000);
+  exited.emit('exit', 7, null);
+  await assert.rejects(earlyExit, error => error.code === 'BACKEND_EXIT_BEFORE_BIND' && error.message.includes('code=7'));
+  assert.equal(exited.listenerCount('exit'), 0);
+
+  const ready = new EventEmitter();
+  ready.stdout = new PassThrough();
+  ready.stderr = new PassThrough();
+  ready.exitCode = null;
+  const bound = waitForBoundPort(ready, 2000);
+  ready.stdout.write('INFO: Uvicorn running on http://127.0.0.1:43127');
+  assert.equal(await bound, 43127);
+});
+
 test('only documented read-only market API routes pass the Electron allowlist', () => {
   assert.equal(isAllowedApiRoute('/api/market/prices'), true);
   assert.equal(isAllowedApiRoute('/api/market/prices/BTCUSDT'), true);
   assert.equal(isAllowedApiRoute('/api/market/candles/ETHUSDT?interval=1m&limit=90'), true);
+  assert.equal(isAllowedApiRoute('/api/market/candles/ETHUSDT?interval=1m&limit=10'), true);
+  assert.equal(isAllowedApiRoute('/api/market/candles/ETHUSDT?interval=1m&limit=500'), true);
+  for (const limit of ['000', '5', '9', '501', '999', '010']) {
+    assert.equal(isAllowedApiRoute(`/api/market/candles/ETHUSDT?interval=1m&limit=${limit}`), false, `limit=${limit}`);
+  }
   assert.equal(isAllowedApiRoute('/api/orders'), false);
   assert.equal(isAllowedApiRoute('/api/market/prices/SCAMUSDT'), false);
   assert.equal(isAllowedApiRoute('http://127.0.0.1:8765/api/system/status'), false);
+});
+
+test('local API errors show actionable validation messages instead of generic server details', () => {
+  assert.equal(formatLocalApiError(422, { detail: 'Request validation failed.' }), 'Request validation failed.');
+  assert.equal(formatLocalApiError(422, {}), 'Параметри запиту не пройшли перевірку. Перевірте пару та період свічок.');
+  assert.equal(formatLocalApiError(422, { detail: [{ msg: 'limit must be less than or equal to 500' }] }), 'Параметри запиту не пройшли перевірку: limit must be less than or equal to 500');
+  assert.equal(formatLocalApiError(503, { detail: '  ' }), 'Локальний сервер повернув помилку (503).');
 });
 
 test('development navigation compares the exact origin, not a string prefix', () => {
@@ -63,6 +148,11 @@ test('production navigation allows only the exact bundled index URL', () => {
   const allowed = new URL(`file://${index}`).href;
   assert.equal(isAllowedNavigation(allowed, null, index), true);
   assert.equal(isAllowedNavigation(new URL('other.html', allowed).href, null, index), false);
+});
+
+test('Vite production build uses relative asset URLs for Electron file loading', () => {
+  const config = fs.readFileSync(new URL('../vite.config.ts', import.meta.url), 'utf8');
+  assert.match(config, /base:\s*['"]\.\/['"]/);
 });
 
 test('Uvicorn bound-port parsing accepts only valid loopback startup lines', () => {
@@ -81,12 +171,37 @@ test('readiness accepts only the launched process or its authenticated descendan
   assert.equal(readinessMatchesSpawnedProcess(900, Array(33).fill(800), 800), false);
 });
 
+test('readiness HMAC binds nonce, process ancestry, and rejects forged or changed responses', () => {
+  const token = 'a'.repeat(64);
+  const nonce = 'b'.repeat(64);
+  const requestProof = readinessRequestSignature(token, nonce);
+  assert.equal(requestProof, 'da09dedb6ab4b4cae530365138d6fdd2f560eb5af8e5e19c2366c38d797cf36d');
+  assert.notEqual(requestProof, token);
+  assert.throws(() => readinessRequestSignature(token, 'short'), TypeError);
+
+  const body = {
+    pid: 900,
+    parent_pids: [800, 700],
+    proof: readinessResponseProof(token, nonce, 900, [800, 700]),
+  };
+  assert.equal(body.proof, 'f3c5429e8de995823bb9cfb1187c4763cdd27d6e85e21c8564bf3c78b8159d27');
+  assert.equal(verifyBackendReadiness(body, nonce, token, 800), true);
+  assert.equal(verifyBackendReadiness(body, 'c'.repeat(64), token, 800), false);
+  assert.equal(verifyBackendReadiness(body, nonce, 'd'.repeat(64), 800), false);
+  assert.equal(verifyBackendReadiness(body, nonce, token, 600), false);
+  assert.equal(verifyBackendReadiness({ ...body, parent_pids: ['800'] }, nonce, token, 800), false);
+  assert.equal(verifyBackendReadiness({ ...body, proof: '0'.repeat(64) }, nonce, token, 800), false);
+});
+
 test('backend uses process-bound readiness proof, randomized port, and never routes IPC to a fixed port', () => {
   const main = fs.readFileSync(new URL('../desktop/main.cjs', import.meta.url), 'utf8');
-  assert.match(main, /createHmac\('sha256', token\)/);
+  assert.match(main, /readinessRequestSignature\(token, nonce\)/);
   assert.match(main, /x-readiness-signature/);
-  assert.match(main, /readinessMatchesSpawnedProcess\(body\.pid, body\.parent_pids, child\.pid\)/);
+  assert.match(main, /verifyBackendReadiness\(body, nonce, token, child\.pid\)/);
+  assert.match(main, /BACKEND_HEARTBEAT_FAILURE_THRESHOLD = 3/);
+  assert.match(main, /createFailureThresholdMonitor/);
   assert.match(main, /reserveLoopbackPort/);
+  assert.match(main, /ELECTRON_MAIN_PID: String\(process\.pid\)/);
   assert.match(main, /requestLocalBackend\(port, route/);
   const localBackend = fs.readFileSync(new URL('../desktop/local-backend.cjs', import.meta.url), 'utf8');
   assert.match(localBackend, /hostname: '127\.0\.0\.1'/);
@@ -101,11 +216,42 @@ test('backend restart backoff is capped at 1, 2, 4, 8, and 16 seconds', () => {
   assert.throws(() => restartDelayMs(-1), RangeError);
 });
 
+test('backend heartbeat kills monitoring after threshold and recovers its failure count on success', async () => {
+  const ticks = [];
+  let cleared = 0;
+  let unhealthy = 0;
+  let result = 'fail';
+  let checks = 0;
+  createFailureThresholdMonitor({
+    intervalMs: 10,
+    failureThreshold: 2,
+    setIntervalFn: callback => { ticks.push(callback); return 1; },
+    clearIntervalFn: () => { cleared += 1; },
+    check: async () => {
+      checks += 1;
+      if (result === 'fail') throw new Error('timeout');
+    },
+    onUnhealthy: error => { assert.equal(error.message, 'timeout'); unhealthy += 1; },
+  });
+  await ticks[0]();
+  result = 'ok';
+  await ticks[0]();
+  result = 'fail';
+  await ticks[0]();
+  assert.equal(unhealthy, 0);
+  await ticks[0]();
+  assert.equal(unhealthy, 1);
+  assert.equal(cleared, 1);
+  await ticks[0]();
+  assert.equal(checks, 4);
+});
+
 test('local Vite mode is loopback-only and has no token-injecting proxy', () => {
   const local = buildViteServerOptions({});
   assert.equal(local.host, '127.0.0.1');
   assert.deepEqual(local.allowedHosts, ['localhost','127.0.0.1']);
   assert.equal('proxy' in local, false);
+  assert.ok(local.fs.deny.includes('**/.local/**'));
 });
 
 test('public preview binds for the sandbox but still has no backend proxy', () => {
@@ -113,6 +259,37 @@ test('public preview binds for the sandbox but still has no backend proxy', () =
   assert.equal(preview.host, '0.0.0.0');
   assert.equal(preview.allowedHosts, true);
   assert.equal('proxy' in preview, false);
+});
+
+test('Vite refuses to serve session/log files from the local data directory', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'krupto-vite-deny-'));
+  const localData = path.join(root, '.local');
+  fs.mkdirSync(localData);
+  fs.writeFileSync(path.join(localData, 'session.token'), 'do-not-serve');
+  fs.writeFileSync(path.join(localData, 'backend-start.log'), 'private diagnostic log');
+  const reservation = http.createServer();
+  await new Promise(resolve => reservation.listen(0, '127.0.0.1', resolve));
+  const testPort = reservation.address().port;
+  await new Promise((resolve, reject) => reservation.close(error => error ? reject(error) : resolve()));
+  const server = await createServer({
+    configFile: false,
+    root,
+    logLevel: 'silent',
+    server: { ...buildViteServerOptions({ VITE_PREVIEW_MODE: '1' }), host: '127.0.0.1', port: testPort, strictPort: true },
+  });
+  try {
+    await server.listen();
+    const address = server.httpServer.address();
+    assert.ok(address && typeof address === 'object');
+    for (const pathname of ['/.local/session.token', '/.local/backend-start.log']) {
+      const response = await fetch(`http://127.0.0.1:${address.port}${pathname}`);
+      assert.equal(response.status, 403, `${pathname} must not be served`);
+      await response.arrayBuffer();
+    }
+  } finally {
+    await server.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test('dev orchestrator falls back to the next free loopback port and keeps Windows paths intact', () => {

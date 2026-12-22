@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { Activity, AlertCircle, BookOpen, Check, CircleHelp, Clock3, Cpu, Database, ExternalLink, Gauge, HardDrive, HelpCircle, LayoutDashboard, LineChart, Menu, RefreshCw, Search, ShieldCheck, Sparkles, Wifi, X } from 'lucide-react';
 import { MarketChart } from './components/MarketChart';
-import { api, candleSelectionMatches, fmt, isLatestRequest, type Candle, type Price, type SystemStatus } from './lib/api';
+import { api, candleSelectionMatches, fmt, type Candle, type Price, type SystemStatus } from './lib/api';
 import { formatReceivedTime, freshnessLabel, freshnessTitle } from './lib/presentation';
 
 const coins = [
@@ -20,7 +20,16 @@ const intervals = ['1m','5m','15m','1h','4h','1d'];
 const intervalLabels:Record<string,string> = {'1m':'1хв','5m':'5хв','15m':'15хв','1h':'1год','4h':'4год','1d':'1д'};
 type Connection = 'loading'|'connected'|'degraded'|'disconnected';
 
-function money(value:string|undefined, digits=2) { return value ? `$${fmt(value,digits)}` : '—'; }
+function money(value:string|undefined, digits=2) { return value ? `${fmt(value,digits)} USDT` : '—'; }
+function changeClass(value:string|undefined) {
+  const change=Number(value);
+  return change>0?'up':change<0?'down':'flat';
+}
+function formatChange(value:string|undefined) {
+  if(!value)return '—';
+  const change=Number(value);
+  return `${change>0?'+':''}${fmt(value,2)}%`;
+}
 function KyivClock() {
   const [now,setNow]=useState(new Date());
   useEffect(()=>{const id=setInterval(()=>setNow(new Date()),1000); return ()=>clearInterval(id)},[]);
@@ -32,6 +41,7 @@ export default function App() {
   const [interval,setIntervalValue]=useState('1m');
   const [prices,setPrices]=useState<Record<string,Price>>({});
   const [candleResult,setCandleResult]=useState<{symbol:string;interval:string;data:Candle[];receivedAt:Date}|null>(null);
+  const [candleErrorKey,setCandleErrorKey]=useState<string|null>(null);
   const [system,setSystem]=useState<SystemStatus|null>(null);
   const [connection,setConnection]=useState<Connection>('loading');
   const [error,setError]=useState('');
@@ -41,8 +51,13 @@ export default function App() {
   const [refreshing,setRefreshing]=useState(false);
   const [retryAfterSeconds,setRetryAfterSeconds]=useState(0);
   const priceInFlight=useRef(false);
-  const candleSequence=useRef(0);
+  const staleAfterSecondsRef=useRef(15);
   const candleInFlight=useRef(new Set<string>());
+  const currentCandleSelection=useRef({symbol:activeSymbol,interval});
+  currentCandleSelection.current={symbol:activeSymbol,interval};
+  useEffect(()=>{
+    if(system&&Number.isFinite(system.stale_after_seconds)&&system.stale_after_seconds>0) staleAfterSecondsRef.current=system.stale_after_seconds;
+  },[system]);
 
   const loadPrices=useCallback(async()=>{
     if(priceInFlight.current)return;
@@ -65,7 +80,9 @@ export default function App() {
       setPrices(previous=>Object.fromEntries(Object.entries(previous).map(([symbol,quote])=>{
         if(!quote.local_receive_time)return [symbol,{symbol,status:'UNAVAILABLE',error:'Не вдалося оновити дані.'} as Price];
         const age=Math.max(0,(Date.now()-Date.parse(quote.local_receive_time))/1000);
-        return [symbol,{...quote,status:'STALE',local_receive_age_seconds:Number.isFinite(age)?Math.round(age*10)/10:undefined}];
+        const status=Number.isFinite(age)&&age<=staleAfterSecondsRef.current?'CACHED':'STALE';
+        return [symbol,{...quote,status,local_receive_age_seconds:Number.isFinite(age)?Math.round(age*10)/10:undefined,
+          warning:'Не вдалося оновити котирування. Показано останню відповідь із локального кешу.'}];
       })));
       setConnection('disconnected');
       setRetryAfterSeconds(0);
@@ -80,12 +97,14 @@ export default function App() {
     const symbol=activeSymbol, selectedInterval=interval, key=`${symbol}:${selectedInterval}`;
     if(candleInFlight.current.has(key))return;
     candleInFlight.current.add(key);
-    const sequence=++candleSequence.current;
     try {
       const response=await api.candles(symbol,selectedInterval);
-      if(isLatestRequest(sequence,candleSequence.current))setCandleResult({symbol,interval:selectedInterval,data:response.candles,receivedAt:new Date()});
+      if(candleSelectionMatches(symbol,selectedInterval,currentCandleSelection.current.symbol,currentCandleSelection.current.interval)) {
+        setCandleResult({symbol,interval:selectedInterval,data:response.candles,receivedAt:new Date()});
+        setCandleErrorKey(null);
+      }
     } catch {
-      if(isLatestRequest(sequence,candleSequence.current))setCandleResult(null);
+      if(candleSelectionMatches(symbol,selectedInterval,currentCandleSelection.current.symbol,currentCandleSelection.current.interval))setCandleErrorKey(key);
     } finally {
       candleInFlight.current.delete(key);
     }
@@ -93,7 +112,7 @@ export default function App() {
 
   useEffect(()=>{void loadPrices();const timer=setInterval(()=>void loadPrices(),5000);return()=>clearInterval(timer)},[loadPrices]);
   useEffect(()=>{void loadCandles();const timer=setInterval(()=>void loadCandles(),15000);return()=>clearInterval(timer)},[loadCandles]);
-  useEffect(()=>{void api.system().then(setSystem).catch(()=>setSystem(null));const timer=setInterval(()=>void api.system().then(setSystem).catch(()=>{}),10000);return()=>clearInterval(timer)},[]);
+  useEffect(()=>{void api.system().then(setSystem).catch(()=>setSystem(null));const timer=setInterval(()=>void api.system().then(setSystem).catch(()=>setSystem(null)),10000);return()=>clearInterval(timer)},[]);
 
   const selected=prices[activeSymbol];
   const coin=coins.find(c=>c.symbol===activeSymbol)!;
@@ -101,7 +120,11 @@ export default function App() {
   const candleSelectionMatchesCurrent=candleResult&&candleSelectionMatches(candleResult.symbol,candleResult.interval,activeSymbol,interval);
   const visibleCandles=candleSelectionMatchesCurrent?candleResult.data:[];
   const candlesReceivedAt=candleSelectionMatchesCurrent?candleResult.receivedAt:null;
-  const isStale=selected?.status==='STALE';
+  const candleErrorForSelection=candleErrorKey===`${activeSymbol}:${interval}`;
+  const isStale=selected?.status==='CACHED'||selected?.status==='STALE';
+  const cacheWarning=selected?.status==='CACHED'
+    ?`Запит не оновив дані. Показано кешовану відповідь віком ${fmt(selected.local_receive_age_seconds,0)} с.`
+    :`Відповідь віком ${fmt(selected?.local_receive_age_seconds,0)} с застаріла й може не відображати поточний ринок.`;
   const statusLabel=connection==='connected'?'BINANCE API ВІДПОВІДАЄ':connection==='degraded'?'ЧАСТКОВІ ДАНІ':connection==='loading'?'ПЕРЕВІРЯЄМО…':'НЕМАЄ ЗВ’ЯЗКУ';
   const statusSummary=connection==='connected'?'УСІ ВІДПОВІДІ ОТРИМАНО':connection==='degraded'?'НЕ ВСІ МОНЕТИ МАЮТЬ СВІЖУ ВІДПОВІДЬ':connection==='loading'?'ОЧІКУЄМО':'ДАНІ НЕДОСТУПНІ';
 
@@ -110,7 +133,7 @@ export default function App() {
       <div className="brand"><div className="brand-mark"><Activity size={19}/></div>{sidebarOpen&&<div className="brand-copy"><b>CRYPTO<span>AI</span></b><small>SCALPER PRO 2 Z</small></div>}<button className="sidebar-toggle" onClick={()=>setSidebarOpen(!sidebarOpen)} aria-label="Згорнути меню"><Menu size={17}/></button></div>
       <div className="demo-indicator"><span className="pulse-dot"/>{sidebarOpen&&<><span>РЕЖИМ СПОСТЕРЕЖЕННЯ</span><CircleHelp size={14} onClick={()=>setHelp(true)}/></>}</div>
       <nav>{menuItems.map(section=><div className="nav-section" key={section.label}>{sidebarOpen&&<div className="nav-label">{section.label}</div>}{section.items.map(([label,Icon])=><button key={label} className={`nav-item ${activePage===label?'selected':''}`} onClick={()=>setActivePage(label)} title={sidebarOpen?'':label}><Icon size={17}/>{sidebarOpen&&<span>{label}</span>}{activePage===label&&sidebarOpen&&<i/>}</button>)}</div>)}</nav>
-      <div className="sidebar-bottom"><div className="safety-card"><ShieldCheck size={17}/>{sidebarOpen&&<div><b>Торгівля вимкнена</b><small>Тільки публічні дані</small></div>}</div><button className="nav-item help-link" onClick={()=>setHelp(true)}><BookOpen size={17}/>{sidebarOpen&&<span>Проста інструкція</span>}</button><div className="version">{sidebarOpen?'Версія 0.1.3 · ранній доступ':'0.1.3'}</div></div>
+      <div className="sidebar-bottom"><div className="safety-card"><ShieldCheck size={17}/>{sidebarOpen&&<div><b>Торгівля вимкнена</b><small>Тільки публічні дані</small></div>}</div><button className="nav-item help-link" onClick={()=>setHelp(true)}><BookOpen size={17}/>{sidebarOpen&&<span>Проста інструкція</span>}</button><div className="version">{sidebarOpen?'Версія 0.1.14 · ранній доступ':'0.1.14'}</div></div>
     </aside>
 
     <main className="main-area">
@@ -123,24 +146,26 @@ export default function App() {
 
         <section className="market-overview"><div className="section-head"><div><h2>Ринок зараз</h2><p>П’ять основних монет · запит приблизно кожні 5 секунд</p></div><div className={`live-label ${connection}`}><span className="pulse-dot"/>{statusSummary}</div></div>
           {connection!=='connected'&&error&&<div className="error-note"><AlertCircle size={17}/><div><b>{connection==='degraded'?'Частина даних неповна':'Дані наразі не підтверджені'}</b><span>{error}</span></div><button onClick={()=>void loadPrices()}>Спробувати знову</button></div>}
-          <div className="coin-grid">{sortedCoins.map(c=>{const p=prices[c.symbol];const positive=Number(p?.change_24h_pct)>=0;const active=c.symbol===activeSymbol;return <button key={c.symbol} onClick={()=>setActiveSymbol(c.symbol)} className={`coin-card ${active?'active':''}`} style={{'--coin-color':c.color} as CSSProperties}><div className="coin-top"><div className="coin-identity"><span className="coin-icon">{c.icon}</span><div><b>{c.ticker}<i>/USDT</i></b><small>{c.name}</small></div></div><span className={`change ${positive?'up':'down'}`}>{p?.change_24h_pct?(positive?'+':'')+fmt(p.change_24h_pct,2)+'%':'—'}</span></div><div className="coin-price">{p?.price?money(p.price,Number(p.price)<1?5:2):'—'}</div><div className="coin-footer"><span>Обсяг 24г <b>{p?.quote_volume_24h?fmt(p.quote_volume_24h,0)+' USDT':'—'}</b></span><span title={freshnessTitle(p)} className={`data-status ${p?.status==='TIME_UNVERIFIED'?'unknown':p?.status==='STALE'?'stale':'off'}`}><i/>{freshnessLabel(p)}</span></div></button>})}</div>
+          <div className="coin-grid">{sortedCoins.map(c=>{const p=prices[c.symbol];const active=c.symbol===activeSymbol;return <button key={c.symbol} onClick={()=>setActiveSymbol(c.symbol)} className={`coin-card ${active?'active':''}`} style={{'--coin-color':c.color} as CSSProperties}><div className="coin-top"><div className="coin-identity"><span className="coin-icon">{c.icon}</span><div><b>{c.ticker}<i>/USDT</i></b><small>{c.name}</small></div></div><span className={`change ${changeClass(p?.change_24h_pct)}`}>{formatChange(p?.change_24h_pct)}</span></div><div className="coin-price">{p?.price?money(p.price,Number(p.price)<1?5:2):'—'}</div><div className="coin-footer"><span>Обсяг 24г <b>{p?.quote_volume_24h?fmt(p.quote_volume_24h,0)+' USDT':'—'}</b></span><span title={freshnessTitle(p)} className={`data-status ${p?.status==='TIME_UNVERIFIED'?'unknown':p?.status==='CACHED'||p?.status==='STALE'?'stale':'off'}`}><i/>{freshnessLabel(p)}</span></div></button>})}</div>
         </section>
 
-        <section className="content-grid"><div className="panel chart-panel"><div className="panel-head"><div className="asset-title"><span className="chart-coin" style={{background:coin.color}}>{coin.icon}</span><div><h2>{coin.name} <small>{coin.ticker}/USDT</small></h2><div className="chart-current">{selected?.price?money(selected.price,Number(selected.price)<1?5:2):'—'} {selected?.change_24h_pct&&<span className={Number(selected.change_24h_pct)>=0?'up':'down'}>{Number(selected.change_24h_pct)>=0?'+':''}{fmt(selected.change_24h_pct,2)}%</span>}</div></div></div><div className="chart-actions">{intervals.map(i=><button key={i} className={interval===i?'active':''} onClick={()=>setIntervalValue(i)}>{intervalLabels[i]}</button>)}</div></div>
-            {isStale&&<div className="stale-note"><AlertCircle size={14}/>Останню відповідь отримано {fmt(selected.local_receive_age_seconds,0)} с тому; котирування може бути застарілим.</div>}
-            <MarketChart candles={visibleCandles}/>
+        <section className="content-grid"><div className="panel chart-panel"><div className="panel-head"><div className="asset-title"><span className="chart-coin" style={{background:coin.color}}>{coin.icon}</span><div><h2>{coin.name} <small>{coin.ticker}/USDT</small></h2><div className="chart-current">{selected?.price?money(selected.price,Number(selected.price)<1?5:2):'—'} {selected?.change_24h_pct&&<span className={changeClass(selected.change_24h_pct)}>{formatChange(selected.change_24h_pct)}</span>}</div></div></div><div className="chart-actions">{intervals.map(i=><button key={i} className={interval===i?'active':''} onClick={()=>setIntervalValue(i)}>{intervalLabels[i]}</button>)}</div></div>
+            {isStale&&<div className="stale-note"><AlertCircle size={14}/>{cacheWarning}</div>}
+            {candleErrorForSelection&&<div className="stale-note"><AlertCircle size={14}/>{visibleCandles.length?'Не вдалося оновити свічки. Показано останні отримані дані.':'Не вдалося завантажити свічки. Перевірте з’єднання та спробуйте ще раз.'}</div>}
+            <MarketChart candles={visibleCandles} interval={interval}/>
             <div className="chart-legend"><span><i className="legend-blue"/>Свічки з відповіді Binance</span><span>Час події свічки — час відкриття</span>{candlesReceivedAt&&<span>{formatReceivedTime(candlesReceivedAt)}</span>}</div>
           </div>
           <div className="panel quote-panel"><div className="panel-head compact"><div><h2>Коротко про ціну</h2><p>Bid та Ask із публічної відповіді Binance</p></div><span className="info-pill"><Wifi size={13}/> SPOT</span></div>
-            <div className="quote-values"><div className="quote-value"><span>Покупці готові купити за</span><b className="bid">{selected?.bid?money(selected.bid,Number(selected.bid)<1?5:3):'—'}</b><small>Bid · найвища ціна покупця</small></div><div className="quote-value"><span>Продавці готові продати за</span><b className="ask">{selected?.ask?money(selected.ask,Number(selected.ask)<1?5:3):'—'}</b><small>Ask · найнижча ціна продавця</small></div></div>
+            {isStale&&<div className="stale-note"><AlertCircle size={14}/>{cacheWarning}</div>}
+            <div className="quote-values"><div className="quote-value"><span>Покупці готові купити за</span><b className="bid">{selected?.bid?money(selected.bid,6):'—'}</b><small>Bid · найвища ціна покупця</small></div><div className="quote-value"><span>Продавці готові продати за</span><b className="ask">{selected?.ask?money(selected.ask,6):'—'}</b><small>Ask · найнижча ціна продавця</small></div></div>
             <div className="spread-box"><div><span>Різниця між цінами</span><CircleHelp size={13} onClick={()=>setHelp(true)}/></div><b>{selected?.spread?money(selected.spread,Number(selected.spread)<1?6:4):'—'}</b><small>{selected?.spread_bps?fmt(selected.spread_bps,2)+' базисних пунктів':'Bid − Ask'}</small></div>
             <div className="high-low"><div><span>Найвища ціна за добу</span><b>{selected?.high_24h?money(selected.high_24h,Number(selected.high_24h)<1?5:2):'—'}</b></div><div><span>Найнижча ціна за добу</span><b>{selected?.low_24h?money(selected.low_24h,Number(selected.low_24h)<1?5:2):'—'}</b></div></div>
             <div className="plain-tip"><span className="tip-spark">✦</span><p><b>Підказка:</b> різниця Bid та Ask — це не комісія. Це проміжок між ціною покупця і продавця.</p></div>
           </div></section>
 
-        <section className="bottom-grid"><div className="panel table-panel"><div className="panel-head compact"><div><h2>Огляд монет</h2><p>Натисніть на монету, щоб змінити графік</p></div><button className="text-button" onClick={()=>setActivePage('Сканер монет')}>Детальніше <ExternalLink size={13}/></button></div><div className="table-wrap"><table><thead><tr><th>МОНЕТА</th><th>ОСТАННЯ ЦІНА</th><th>ЗМІНА ЗА ДОБУ</th><th>ОБСЯГ 24Г</th><th>СТАН ДАНИХ</th></tr></thead><tbody>{coins.map(c=>{const p=prices[c.symbol];return <tr key={c.symbol} onClick={()=>setActiveSymbol(c.symbol)}><td><span className="table-coin" style={{color:c.color}}>{c.icon}</span><b>{c.ticker}</b><small>{c.name}</small></td><td>{p?.price?money(p.price,Number(p.price)<1?5:2):'—'}</td><td className={p?.change_24h_pct?(Number(p.change_24h_pct)>=0?'up':'down'):''}>{p?.change_24h_pct?(Number(p.change_24h_pct)>=0?'+':'')+fmt(p.change_24h_pct,2)+'%':'—'}</td><td>{p?.quote_volume_24h?fmt(p.quote_volume_24h,0)+' USDT':'—'}</td><td><span title={freshnessTitle(p)} className={`data-status ${p?.status==='TIME_UNVERIFIED'?'unknown':p?.status==='STALE'?'stale':'off'}`}><i/>{freshnessLabel(p)}</span></td></tr>})}</tbody></table></div></div>
-          <div className="panel system-panel"><div className="panel-head compact"><div><h2>Стан системи</h2><p>Ваш комп’ютер і підключення</p></div><span className="status-check"><Check size={13}/></span></div><div className="system-metrics"><Metric icon={<Cpu size={15}/>} label="Процесор" value={system?.cpu_percent!=null?fmt(system.cpu_percent,0)+'%':'—'} detail="використання"/><Metric icon={<Gauge size={15}/>} label="Пам’ять" value={system?.ram_used_gb!=null?fmt(system.ram_used_gb,1)+' ГБ':'—'} detail={system?.ram_total_gb?`із ${fmt(system.ram_total_gb,0)} ГБ`: 'не визначено'}/><Metric icon={<HardDrive size={15}/>} label="Вільне місце" value={system?.disk_free_gb!=null?fmt(system.disk_free_gb,1)+' ГБ':'—'} detail="на диску з програмою"/><Metric icon={<Wifi size={15}/>} label="Binance API" value={statusLabel} detail={`відповіді · ${statusSummary.toLowerCase()}`}/></div><div className="gpu-note"><span className="gpu-icon">▰</span><span>Відеокарта / GPU</span><b>{system?.gpu||'Не перевірено'}</b></div></div></section>
-        <footer className="footer"><span>Crypto AI Scalper Pro  2 Z <b>0.1.3</b></span><span>Дані для дослідження, не фінансова порада.</span><button onClick={()=>setHelp(true)}>Як користуватися?</button></footer>
+        <section className="bottom-grid"><div className="panel table-panel"><div className="panel-head compact"><div><h2>Огляд монет</h2><p>Натисніть на монету, щоб змінити графік</p></div><button className="text-button" onClick={()=>setActivePage('Сканер монет')}>Детальніше <ExternalLink size={13}/></button></div><div className="table-wrap"><table><thead><tr><th>МОНЕТА</th><th>ОСТАННЯ ЦІНА</th><th>ЗМІНА ЗА ДОБУ</th><th>ОБСЯГ 24Г</th><th>СТАН ДАНИХ</th></tr></thead><tbody>{coins.map(c=>{const p=prices[c.symbol];return <tr key={c.symbol} onClick={()=>setActiveSymbol(c.symbol)}><td><span className="table-coin" style={{color:c.color}}>{c.icon}</span><b>{c.ticker}</b><small>{c.name}</small></td><td>{p?.price?money(p.price,Number(p.price)<1?5:2):'—'}</td><td className={p?.change_24h_pct?changeClass(p.change_24h_pct):''}>{formatChange(p?.change_24h_pct)}</td><td>{p?.quote_volume_24h?fmt(p.quote_volume_24h,0)+' USDT':'—'}</td><td><span title={freshnessTitle(p)} className={`data-status ${p?.status==='TIME_UNVERIFIED'?'unknown':p?.status==='CACHED'||p?.status==='STALE'?'stale':'off'}`}><i/>{freshnessLabel(p)}</span></td></tr>})}</tbody></table></div></div>
+          <div className="panel system-panel"><div className="panel-head compact"><div><h2>Стан системи</h2><p>Ваш комп’ютер і підключення</p></div><span className={`status-check ${system?'':'offline'}`} title={system?'Системні метрики оновлюються':'Не вдалося отримати системні метрики'}>{system?<Check size={13}/>:<AlertCircle size={13}/>}</span></div><div className="system-metrics"><Metric icon={<Cpu size={15}/>} label="Процесор" value={system?.cpu_percent!=null?fmt(system.cpu_percent,0)+'%':'—'} detail="використання"/><Metric icon={<Gauge size={15}/>} label="Пам’ять" value={system?.ram_used_gb!=null?fmt(system.ram_used_gb,1)+' ГБ':'—'} detail={system?.ram_total_gb?`із ${fmt(system.ram_total_gb,0)} ГБ`: 'не визначено'}/><Metric icon={<HardDrive size={15}/>} label="Вільне місце" value={system?.disk_free_gb!=null?fmt(system.disk_free_gb,1)+' ГБ':'—'} detail="на диску з програмою"/><Metric icon={<Wifi size={15}/>} label="Binance API" value={statusLabel} detail={`відповіді · ${statusSummary.toLowerCase()}`}/></div><div className="gpu-note"><span className="gpu-icon">▰</span><span>Відеокарта / GPU</span><b>{system?.gpu||'Не перевірено'}</b></div></div></section>
+        <footer className="footer"><span>Crypto AI Scalper Pro  2 Z <b>0.1.14</b></span><span>Дані для дослідження, не фінансова порада.</span><button onClick={()=>setHelp(true)}>Як користуватися?</button></footer>
       </div>
     </main>
     {help&&<div className="modal-backdrop" onClick={()=>setHelp(false)}><section className="help-modal" onClick={e=>e.stopPropagation()}><button className="modal-close" onClick={()=>setHelp(false)}><X size={18}/></button><div className="modal-icon"><BookOpen size={22}/></div><div className="eyebrow">ПОЯСНЮЄМО ПРОСТО</div><h2>Перша прогулянка програмою</h2><p className="modal-intro">Це інструмент, який показує ринок. Він не бере ваші гроші й не може торгувати на біржі.</p><div className="help-steps"><HelpStep n="1" title="Виберіть монету" text="Натисніть на картку BTC, ETH, SOL, BNB або XRP — графік нижче переключиться."/><HelpStep n="2" title="Подивіться відповідь джерела" text="Програма оновлює відповідь приблизно кожні 5 секунд. Це не гарантує точного часу ринкової події."/><HelpStep n="3" title="Bid та Ask — це просто" text="Bid — скільки зараз готовий заплатити покупець. Ask — за скільки продавець готовий продати. Різниця між ними не є комісією."/><HelpStep n="4" title="Якщо даних немає" text="Перевірте інтернет і натисніть «Оновити дані». Програма не вигадує ціни, коли джерело недоступне."/></div><div className="modal-warning"><ShieldCheck size={17}/><span>Усі функції торгівлі поки вимкнені. Жодні реальні кошти не використовуються.</span></div><button className="modal-done" onClick={()=>setHelp(false)}>Зрозуміло</button></section></div>}

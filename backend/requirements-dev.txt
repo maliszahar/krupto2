@@ -1,0 +1,3 @@
+# Developer/test dependencies. Install this environment only when running tests.
+-r requirements.txt
+pytest==9.2.0

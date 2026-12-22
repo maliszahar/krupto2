@@ -1,5 +1,6 @@
-fastapi==0.115.6
-uvicorn[standard]==0.34.0
+# Runtime dependencies only (Python 3.11). Rebuild requirements-lock.txt with pip-tools.
+fastapi==0.140.13
+starlette==1.11.2
+uvicorn==0.34.0
 httpx==0.28.1
 psutil==6.1.1
-pytest==8.3.4

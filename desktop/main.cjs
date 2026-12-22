@@ -1,11 +1,14 @@
 const { app, BrowserWindow, ipcMain, dialog } = require('electron');
 const { spawn } = require('node:child_process');
-const { randomBytes, createHmac, timingSafeEqual } = require('node:crypto');
+const { randomBytes } = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const net = require('node:net');
-const { isAllowedApiRoute, isAllowedNavigation, restartDelayMs, buildDevelopmentCsp, parseUvicornBoundPort, readinessMatchesSpawnedProcess } = require('./security.cjs');
+const { isAllowedApiRoute, isAllowedNavigation, restartDelayMs, buildDevelopmentCsp, readinessRequestSignature, verifyBackendReadiness, formatLocalApiError } = require('./security.cjs');
 const { requestLocalBackend } = require('./local-backend.cjs');
+const { registerSingleInstance } = require('./single-instance.cjs');
+const { waitForBoundPort } = require('./process-ready.cjs');
+const { createFailureThresholdMonitor } = require('./backend-watchdog.cjs');
 
 let backend;
 let backendPort;
@@ -15,11 +18,23 @@ let isQuitting = false;
 let restartAttempts = 0;
 let restartTimer;
 let stableTimer;
+let stopBackendWatchdog;
+const BACKEND_HEARTBEAT_INTERVAL_MS = 5000;
+const BACKEND_HEARTBEAT_TIMEOUT_MS = 1500;
+const BACKEND_HEARTBEAT_FAILURE_THRESHOLD = 3;
 const projectRoot = path.resolve(__dirname, '..');
 const userDataPath = app.isPackaged ? app.getPath('userData') : path.join(projectRoot, '.local');
-const tokenPath = path.join(userDataPath, 'session.token');
 const backendLogPath = path.join(userDataPath, 'backend-start.log');
 app.setName('Crypto AI Scalper Pro  2 Z');
+const ownsSingleInstanceLock = registerSingleInstance(app, () => {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.focus();
+});
+if (!ownsSingleInstanceLock) {
+  logBackend('Secondary Main process rejected by single-instance lock; exiting.');
+}
 function logBackend(message) {
   try {
     fs.mkdirSync(path.dirname(backendLogPath), { recursive: true });
@@ -47,28 +62,18 @@ function reserveLoopbackPort() {
   });
 }
 
-function waitForBoundPort(child, timeoutMs = 10000) {
-  return new Promise((resolve, reject) => {
-    let output = '';
-    const timer = setTimeout(() => finish(new Error('Backend не підтвердив bind loopback-порту за 10 секунд.')), timeoutMs);
-    const onData = data => {
-      output = (output + data.toString()).slice(-8192);
-      const port = parseUvicornBoundPort(output);
-      if (port) finish(null, port);
-    };
-    const onExit = (code, signal) => finish(new Error(`Backend завершився до bind (code=${code}, signal=${signal}).`));
-    const finish = (error, port) => {
-      clearTimeout(timer);
-      child.stdout.off('data', onData);
-      child.stderr.off('data', onData);
-      child.off('exit', onExit);
-      error ? reject(error) : resolve(port);
-    };
-    child.stdout.on('data', onData);
-    child.stderr.on('data', onData);
-    child.once('exit', onExit);
-    if (child.exitCode !== null) onExit(child.exitCode, null);
-  });
+async function checkBackendHeartbeat(child, token, port) {
+  const nonce = randomBytes(32).toString('hex');
+  const requestProof = readinessRequestSignature(token, nonce);
+  const { statusCode, body } = await requestLocalBackend(
+    port,
+    `/api/system/readiness?nonce=${nonce}`,
+    { headers: { 'x-readiness-signature': requestProof }, timeoutMs: BACKEND_HEARTBEAT_TIMEOUT_MS },
+  );
+  if (statusCode !== 200 || !verifyBackendReadiness(body, nonce, token, child.pid)
+    || child.exitCode !== null || backend !== child) {
+    throw new Error(`Backend heartbeat rejected (HTTP ${statusCode}).`);
+  }
 }
 
 async function waitForBackend(child, token, port, timeoutMs = 10000) {
@@ -77,21 +82,15 @@ async function waitForBackend(child, token, port, timeoutMs = 10000) {
     if (child.exitCode !== null || backend !== child) throw new Error('Дочірній backend завершився до перевірки готовності.');
     const nonce = randomBytes(32).toString('hex');
     try {
-      const requestProof = createHmac('sha256', token).update(`request:${nonce}`).digest('hex');
+      const requestProof = readinessRequestSignature(token, nonce);
       const { statusCode, body } = await requestLocalBackend(
         port,
         `/api/system/readiness?nonce=${nonce}`,
         { headers: { 'x-readiness-signature': requestProof } },
       );
       if (statusCode === 200) {
-        const parentPidsText = Array.isArray(body.parent_pids) ? body.parent_pids.join(',') : '';
-        const expected = createHmac('sha256', token).update(`response:${nonce}:${body.pid}:${parentPidsText}`).digest();
-        const supplied = typeof body.proof === 'string' && /^[0-9a-f]{64}$/.test(body.proof)
-          ? Buffer.from(body.proof, 'hex') : Buffer.alloc(0);
-        const processMatches = readinessMatchesSpawnedProcess(body.pid, body.parent_pids, child.pid);
-        const proofMatches = supplied.length === expected.length && timingSafeEqual(supplied, expected);
-        if (processMatches && proofMatches && child.exitCode === null && backend === child) return;
-        logBackend(`Readiness rejected: reportedPid=${String(body.pid)}, childPid=${String(child.pid)}, processMatches=${processMatches}, proofMatches=${proofMatches}, childAlive=${child.exitCode === null}, activeChild=${backend === child}.`);
+        if (verifyBackendReadiness(body, nonce, token, child.pid) && child.exitCode === null && backend === child) return;
+        logBackend(`Readiness rejected: reportedPid=${String(body.pid)}, childPid=${String(child.pid)}, childAlive=${child.exitCode === null}, activeChild=${backend === child}.`);
         throw new Error('Readiness proof або PID не збігається з дочірнім backend. Перевірте детальний журнал для діагностики.');
       }
       logBackend(`Readiness returned HTTP ${statusCode}.`);
@@ -105,7 +104,10 @@ async function waitForBackend(child, token, port, timeoutMs = 10000) {
 
 function attachBackendSupervisor(child, token) {
   let ready = false;
+  let stopWatchdog;
   child.once('exit', (code, signal) => {
+    stopWatchdog?.();
+    if (stopBackendWatchdog === stopWatchdog) stopBackendWatchdog = undefined;
     if (isQuitting || backend !== child) return;
     backend = undefined;
     backendPort = undefined;
@@ -117,14 +119,30 @@ function attachBackendSupervisor(child, token) {
   stableTimer = setTimeout(() => {
     if (backend === child && ready) restartAttempts = 0;
   }, 60000);
-  return () => { ready = true; };
+  return () => {
+    ready = true;
+    const port = backendPort;
+    if (!port || isQuitting) return;
+    stopWatchdog = createFailureThresholdMonitor({
+      intervalMs: BACKEND_HEARTBEAT_INTERVAL_MS,
+      failureThreshold: BACKEND_HEARTBEAT_FAILURE_THRESHOLD,
+      check: () => checkBackendHeartbeat(child, token, port),
+      onUnhealthy: error => {
+        if (isQuitting || backend !== child || child.exitCode !== null) return;
+        logBackend(`Backend failed ${BACKEND_HEARTBEAT_FAILURE_THRESHOLD} authenticated heartbeat checks; terminating owned child for restart: ${error.message}`);
+        // This PID is the ChildProcess created by this Main process; no unrelated process is touched.
+        child.kill();
+      },
+    });
+    stopBackendWatchdog = stopWatchdog;
+  };
 }
 
 async function launchBackend(token) {
   const port = await reserveLoopbackPort();
   const child = spawn(pythonPath(), ['-m', 'uvicorn', 'backend.app.main:app', '--host', '127.0.0.1', '--port', String(port), '--no-access-log'], {
     cwd: projectRoot,
-    env: { ...process.env, PYTHONPATH: projectRoot, SESSION_TOKEN: token, PYTHONUTF8: '1' },
+    env: { ...process.env, PYTHONPATH: projectRoot, SESSION_TOKEN: token, PYTHONUTF8: '1', ELECTRON_MAIN_PID: String(process.pid) },
     stdio: ['ignore', 'pipe', 'pipe'],
     windowsHide: true,
   });
@@ -145,7 +163,7 @@ async function launchBackend(token) {
       backend = undefined;
       backendPort = undefined;
     }
-    if (child.exitCode === null && !child.killed) child.kill();
+    if (child.pid && child.exitCode === null && !child.killed) child.kill();
     throw error;
   }
 }
@@ -176,8 +194,7 @@ function scheduleBackendRestart(token) {
 
 async function startBackend() {
   fs.mkdirSync(userDataPath, { recursive: true });
-  fs.writeFileSync(tokenPath, randomBytes(32).toString('hex'), { mode: 0o600, flag: 'w' });
-  const token = fs.readFileSync(tokenPath, 'utf8').trim();
+  const token = randomBytes(32).toString('hex');
   sessionToken = token;
   let lastError;
   for (let attempt = 0; attempt < 5; attempt += 1) {
@@ -187,6 +204,14 @@ async function startBackend() {
     } catch (error) {
       lastError = error;
       logBackend(`Initial backend start ${attempt + 1}/5 failed: ${error.message}`);
+      if (error.code === 'ENOENT') {
+        lastError = new Error('Не знайдено Python. Запустіть SETUP.bat і спробуйте ще раз.');
+        break;
+      }
+      if (error.code === 'BACKEND_EXIT_BEFORE_BIND') {
+        lastError = new Error(`Локальний сервер завершився під час запуску. ${error.message} Перевірте пакети через SETUP.bat.`);
+        break;
+      }
       if (attempt < 4) await new Promise(resolve => setTimeout(resolve, 1000 * (2 ** attempt)));
     }
   }
@@ -235,11 +260,12 @@ ipcMain.handle('market:get', async (event, route) => {
     timeoutMs: 8000,
   });
   if (backend !== child || child.exitCode !== null || backendPort !== port) throw new Error('Власний backend завершився під час запиту.');
-  if (statusCode < 200 || statusCode >= 300) throw new Error(body.detail || `Помилка локального сервера (${statusCode}).`);
+  if (statusCode < 200 || statusCode >= 300) throw new Error(formatLocalApiError(statusCode, body));
   return body;
 });
 
-app.whenReady().then(async () => {
+if (ownsSingleInstanceLock) {
+  app.whenReady().then(async () => {
   try {
     await startBackend();
     await createWindow();
@@ -248,14 +274,16 @@ app.whenReady().then(async () => {
     dialog.showErrorBox('Crypto AI Scalper Pro  2 Z — не вдалося запустити', `${error.message}\n\nДокладний журнал: ${backendLogPath}`);
     app.quit();
   }
-});
+  });
+}
 app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
 app.on('before-quit', () => {
   isQuitting = true;
+  stopBackendWatchdog?.();
+  stopBackendWatchdog = undefined;
   if (restartTimer) clearTimeout(restartTimer);
   if (stableTimer) clearTimeout(stableTimer);
   if (backend && !backend.killed) backend.kill();
-  try { fs.rmSync(tokenPath, { force: true }); } catch {}
   sessionToken = undefined;
   backendPort = undefined;
 });

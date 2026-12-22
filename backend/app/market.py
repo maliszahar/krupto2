@@ -29,6 +29,7 @@ INTERVAL_MILLISECONDS = {
 }
 DEFAULT_RETRY_AFTER_SECONDS = 60
 MAX_RETRY_AFTER_SECONDS = 259_200
+CANDLE_SNAPSHOT_CLOCK_TOLERANCE_MS = 250
 
 
 class BinanceAPIError(RuntimeError):
@@ -213,14 +214,18 @@ class BinancePublicClient:
         if interval_ms is None:
             raise UnsupportedSymbolError("Цей таймфрейм ще не підтримується.")
 
-        # Read exchange time first. It is a conservative lower bound for the
-        # later klines snapshot, so a still-forming last candle cannot be marked closed.
+        # Read exchange time first. A candle may open between the /time and
+        # /klines responses, so allow the measured monotonic request window when
+        # validating future timestamps. `closed` still uses server_time_ms only.
+        time_request_started = time.monotonic()
         time_response = await self._get("/api/v3/time")
         server_time_ms = _timestamp_ms(_object_payload(time_response, "server time").get("serverTime"), "serverTime")
         candles_response = await self._get(
             "/api/v3/klines",
             params={"symbol": symbol, "interval": interval, "limit": min(max(limit, 10), 500)},
         )
+        elapsed_ms = max(0, int((time.monotonic() - time_request_started) * 1000))
+        latest_possible_open_time_ms = server_time_ms + elapsed_ms + CANDLE_SNAPSHOT_CLOCK_TOLERANCE_MS
         try:
             rows = candles_response.json()
         except (ValueError, TypeError) as exc:
@@ -235,8 +240,8 @@ class BinancePublicClient:
                 raise BinanceAPIError(f"Binance повернув неповний запис свічки #{index}.")
             open_time_ms = _timestamp_ms(row[0], f"candles[{index}].open_time")
             close_time_ms = _timestamp_ms(row[6], f"candles[{index}].close_time")
-            if open_time_ms > server_time_ms:
-                raise BinanceAPIError(f"Binance повернув свічку #{index} з часом відкриття у майбутньому.")
+            if open_time_ms > latest_possible_open_time_ms:
+                raise BinanceAPIError(f"Binance повернув свічку #{index} за межами можливого часу знімка.")
             if open_time_ms % interval_ms != 0:
                 raise BinanceAPIError(f"Binance повернув свічку #{index} поза часовою сіткою інтервалу.")
             if close_time_ms <= open_time_ms or close_time_ms - open_time_ms + 1 != interval_ms:
@@ -302,12 +307,13 @@ class MarketService:
             cached = self._cache.get(symbol)
             if cached:
                 age = max(0.0, time.monotonic() - cached[0])
+                cache_status = "CACHED" if age <= self.stale_after_seconds else "STALE"
                 return {
                     **cached[1],
-                    "status": "STALE",
+                    "status": cache_status,
                     "local_receive_age_seconds": round(age, 1),
                     "warning": (
-                        "Показано останню отриману відповідь. Її локальний час отримання не є часом ринкової події, а котирування не оновилося — не сприймайте його як актуальне."
+                        "Показано останню отриману відповідь із локального кешу. Вона не оновилася в останній спробі; перевірте вік даних перед використанням."
                         + (f" {exc}" if isinstance(exc, InstrumentNotTradingError) else "")
                     ),
                 }
@@ -326,7 +332,8 @@ class MarketService:
                 quotes.append(result)
         received_symbols = {quote["symbol"] for quote in quotes if quote["status"] == "TIME_UNVERIFIED"}
         received_count = len(received_symbols)
-        cached_count = sum(quote["status"] == "STALE" for quote in quotes)
+        cached_count = sum(quote["status"] == "CACHED" for quote in quotes)
+        stale_count = sum(quote["status"] == "STALE" for quote in quotes)
         all_quality_gates_passed = received_count == len(SYMBOLS)
         self._last_cycle_success = all_quality_gates_passed
         self._last_cycle_received = received_count
@@ -337,7 +344,8 @@ class MarketService:
             "status": self._aggregate_status(received_count),
             "symbols_total": len(SYMBOLS),
             "quotes_received": received_count,
-            "quotes_stale": cached_count,
+            "quotes_cached": cached_count,
+            "quotes_stale": stale_count,
             "last_cycle_success": all_quality_gates_passed,
             "retry_after_seconds": retry_after or None,
             "event_time_verified": False,
@@ -357,16 +365,26 @@ class MarketService:
             if symbol in self._cache and now - self._cache[symbol][0] <= self.stale_after_seconds
         }
         cycle_received = len(cycle_received_symbols)
-        stale_cache = len(set(self._cache) - cycle_received_symbols)
-        cache_recent = sum(now - received_at <= self.stale_after_seconds for received_at, _ in self._cache.values())
+        recent_cached = 0
+        stale_cache = 0
+        cache_recent_by_threshold = 0
+        for symbol, (received_at, _) in self._cache.items():
+            age = max(0.0, now - received_at)
+            if age <= self.stale_after_seconds:
+                cache_recent_by_threshold += 1
+            else:
+                stale_cache += 1
+            if age <= self.stale_after_seconds and symbol not in cycle_received_symbols:
+                recent_cached += 1
         state = self._aggregate_status(cycle_received)
         retry_after = getattr(self.client, "_retry_after_remaining_seconds", 0)
         return {
             "connection": state,
             "quotes_total": len(SYMBOLS),
             "quotes_received": cycle_received,
+            "quotes_cached": recent_cached,
             "quotes_stale": stale_cache,
-            "cache_recent_by_threshold": cache_recent,
+            "cache_recent_by_threshold": cache_recent_by_threshold,
             "last_cycle_success": self._last_cycle_success,
             "last_cycle_received": self._last_cycle_received,
             "event_time_verified": False,

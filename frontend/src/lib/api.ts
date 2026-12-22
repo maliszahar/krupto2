@@ -1,4 +1,4 @@
-export type QuoteStatus = 'TIME_UNVERIFIED' | 'STALE' | 'UNAVAILABLE';
+export type QuoteStatus = 'TIME_UNVERIFIED' | 'CACHED' | 'STALE' | 'UNAVAILABLE';
 export type Price = {
   symbol: string;
   status: QuoteStatus;
@@ -18,15 +18,13 @@ export type PriceSnapshot = {
   status: 'CONNECTED' | 'DEGRADED' | 'DISCONNECTED';
   symbols_total: number;
   quotes_received: number;
+  quotes_cached: number;
   quotes_stale: number;
   last_cycle_success: boolean;
   retry_after_seconds?: number | null;
   event_time_verified: boolean;
 };
 export type Candle = { time: number; event_time_ms: number; open: string; high: string; low: string; close: string; volume: string; closed: boolean };
-export function isLatestRequest(requestId: number, latestRequestId: number): boolean {
-  return requestId === latestRequestId;
-}
 export function candleSelectionMatches(dataSymbol: string, dataInterval: string, selectedSymbol: string, selectedInterval: string): boolean {
   return dataSymbol === selectedSymbol && dataInterval === selectedInterval;
 }
@@ -41,13 +39,22 @@ export type SystemStatus = {
 };
 declare global { interface Window { marketApi?: { request: (path: string) => Promise<unknown> } } }
 
+export function formatApiError(status: number, body: unknown): string {
+  const detail = typeof body === 'object' && body !== null && 'detail' in body
+    ? (body as { detail?: unknown }).detail
+    : undefined;
+  if (typeof detail === 'string' && detail.trim()) return detail;
+  if (status === 422) return 'Параметри запиту не пройшли перевірку. Перевірте пару та період свічок.';
+  return `Помилка сервера (${status})`;
+}
+
 async function get<T>(path: string): Promise<T> {
   if (window.marketApi) return await window.marketApi.request(path) as T;
   const response = await fetch(path);
   const contentType = response.headers.get('content-type') || '';
   if (!response.ok) {
     const body = contentType.includes('application/json') ? await response.json().catch(() => ({})) : {};
-    throw new Error(body.detail || `Помилка сервера (${response.status})`);
+    throw new Error(formatApiError(response.status, body));
   }
   if (!contentType.includes('application/json')) throw new Error('Локальний сервер даних недоступний. Запустіть програму через START.bat.');
   return await response.json() as T;

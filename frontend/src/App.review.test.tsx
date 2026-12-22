@@ -1,0 +1,171 @@
+// @vitest-environment jsdom
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import App from './App';
+import { api } from './lib/api';
+
+vi.mock('./lib/api', async importOriginal => {
+  const actual = await importOriginal<typeof import('./lib/api')>();
+  return {
+    ...actual,
+    api: {
+      prices: vi.fn(),
+      candles: vi.fn(),
+      system: vi.fn(),
+    },
+  };
+});
+
+(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+const mockedApi = vi.mocked(api);
+const candle = (time: number) => ({
+  time,
+  event_time_ms: time * 1000,
+  open: '2.34560',
+  high: '2.34600',
+  low: '2.34500',
+  close: '2.34578',
+  volume: '10',
+  closed: true,
+});
+const snapshot = {
+  quotes: [{
+    symbol: 'XRPUSDT', status: 'TIME_UNVERIFIED' as const,
+    price: '2.34567', bid: '2.34560', ask: '2.34578', spread: '0.00018',
+    spread_bps: '0.767234', change_24h_pct: '0', quote_volume_24h: '1000',
+    local_receive_time: '2026-12-21T10:16:59Z',
+  }],
+  status: 'CONNECTED' as const, symbols_total: 5, quotes_received: 1, quotes_cached: 0, quotes_stale: 0,
+  last_cycle_success: true, event_time_verified: false,
+};
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no; });
+  return { promise, resolve, reject };
+}
+
+let container: HTMLDivElement;
+let root: Root;
+async function renderApp() {
+  await act(async () => { root.render(<App />); });
+}
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date('2026-12-21T10:17:00Z'));
+  container = document.createElement('div');
+  document.body.append(container);
+  root = createRoot(container);
+  mockedApi.prices.mockResolvedValue(snapshot);
+  mockedApi.system.mockResolvedValue({
+    cpu_percent: 1, ram_used_gb: 1, ram_total_gb: 16, disk_free_gb: 10,
+    gpu: '—', poll_interval_seconds: 5, stale_after_seconds: 30,
+  });
+  mockedApi.candles.mockResolvedValue({ candles: [candle(1797848160)] });
+});
+afterEach(async () => {
+  await act(async () => { root.unmount(); });
+  container.remove();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
+describe('market dashboard review regressions', () => {
+  it('applies an in-flight BTC response when selection returns A→B→A', async () => {
+    const btc = deferred<{ candles: ReturnType<typeof candle>[] }>();
+    mockedApi.candles.mockImplementation((symbol: string) => symbol === 'BTCUSDT' ? btc.promise : Promise.resolve({ candles: [candle(1797848160)] }));
+    await renderApp();
+    expect(mockedApi.candles).toHaveBeenCalledTimes(1);
+
+    const cards = [...container.querySelectorAll<HTMLButtonElement>('.coin-card')];
+    await act(async () => { cards.find(card => card.textContent?.includes('ETH/USDT'))!.click(); });
+    await act(async () => { cards.find(card => card.textContent?.includes('BTC/USDT'))!.click(); });
+    expect(mockedApi.candles).toHaveBeenCalledTimes(2);
+
+    await act(async () => { btc.resolve({ candles: [candle(1797848160)] }); await btc.promise; });
+    expect(container.querySelectorAll('.candlestick-svg rect')).toHaveLength(1);
+    expect(container.querySelector('.chart-empty')).toBeNull();
+  });
+
+  it('keeps last good candles and marks a failed refresh; cold failure has no false receipt time', async () => {
+    mockedApi.candles
+      .mockResolvedValueOnce({ candles: [candle(1797848160), candle(1797848220)] })
+      .mockRejectedValueOnce(new Error('simulated candle outage'));
+    await renderApp();
+    expect(container.querySelectorAll('.candlestick-svg rect')).toHaveLength(2);
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(15000); });
+    expect(container.querySelectorAll('.candlestick-svg rect')).toHaveLength(2);
+    expect(container.textContent).toContain('Не вдалося оновити свічки. Показано останні отримані дані.');
+    expect(container.querySelector('.chart-legend')?.textContent).toContain('Отримано');
+
+    await act(async () => { root.unmount(); });
+    root = createRoot(container);
+    mockedApi.candles.mockRejectedValue(new Error('simulated cold-start outage'));
+    await renderApp();
+    expect(container.querySelector('.chart-empty')).not.toBeNull();
+    expect(container.textContent).toContain('Не вдалося завантажити свічки.');
+    expect(container.querySelector('.chart-legend')?.textContent).not.toContain('Отримано');
+  });
+
+  it('labels USDT values accurately, preserves Bid/Ask precision, and treats zero change as neutral', async () => {
+    mockedApi.prices.mockResolvedValue({ ...snapshot, quotes: [snapshot.quotes[0], {
+      ...snapshot.quotes[0], symbol: 'BTCUSDT', status: 'TIME_UNVERIFIED',
+      price: '95000.50', bid: '95000.500001', ask: '95000.500179', spread: '0.000178',
+      change_24h_pct: '0',
+    }] });
+    await renderApp();
+    const xrpCard = [...container.querySelectorAll<HTMLElement>('.coin-card')].find(card => card.textContent?.includes('XRP/USDT'))!;
+    expect(xrpCard.textContent).toContain('2.35 USDT');
+    expect(xrpCard.querySelector('.change')?.textContent).toBe('0.00%');
+    expect(xrpCard.querySelector('.change')?.classList.contains('flat')).toBe(true);
+    expect(xrpCard.querySelector('.change')?.classList.contains('up')).toBe(false);
+
+    await act(async () => { xrpCard.click(); });
+    expect(container.querySelector('.bid')?.textContent).toBe('2.345600 USDT');
+    expect(container.querySelector('.ask')?.textContent).toBe('2.345780 USDT');
+    expect(container.querySelector('.spread-box b')?.textContent).toBe('0.000180 USDT');
+    const selectedChange = container.querySelector('.chart-current .flat');
+    expect(selectedChange?.textContent).toBe('0.00%');
+    expect(container.querySelector('.chart-current .up')).toBeNull();
+    const xrpRow = [...container.querySelectorAll<HTMLTableRowElement>('tbody tr')].find(row => row.textContent?.includes('XRP'))!;
+    expect(xrpRow.cells[2].textContent).toBe('0.00%');
+    expect(xrpRow.cells[2].classList.contains('flat')).toBe(true);
+    expect(container.textContent).not.toContain('$2.');
+  });
+
+  it('labels a failed price refresh as cached until the server freshness threshold expires', async () => {
+    mockedApi.prices.mockResolvedValueOnce(snapshot).mockRejectedValue(new Error('backend offline'));
+    await renderApp();
+    const xrpCard = [...container.querySelectorAll<HTMLElement>('.coin-card')].find(card => card.textContent?.includes('XRP/USDT'))!;
+    expect(xrpCard.querySelector('.data-status')?.textContent).toContain('Отримано');
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+    expect(xrpCard.querySelector('.data-status')?.textContent).toBe('Кеш · 6 с');
+    expect(xrpCard.querySelector('.data-status')?.getAttribute('title')).toContain('локального кешу');
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(30000); });
+    expect(xrpCard.querySelector('.data-status')?.textContent).toBe('Застарілі · 36 с');
+  });
+
+  it('renders chart event and receive times in Europe/Kyiv independent of host timezone', async () => {
+    const previousTz = process.env.TZ;
+    process.env.TZ = 'America/New_York';
+    try {
+      mockedApi.candles.mockResolvedValue({ candles: [candle(1797848160)] });
+      await renderApp();
+      const expected = new Intl.DateTimeFormat('uk-UA', { timeZone: 'Europe/Kyiv', hour: '2-digit', minute: '2-digit' })
+        .format(new Date(1797848160 * 1000));
+      const expectedReceived = new Intl.DateTimeFormat('uk-UA', { timeZone: 'Europe/Kyiv', hour: '2-digit', minute: '2-digit', second: '2-digit' })
+        .format(new Date('2026-12-21T10:17:00Z'));
+      expect(container.querySelector('.candlestick-svg')?.textContent).toContain(expected);
+      expect(container.querySelector('.candlestick-svg title')?.textContent).toContain(expected);
+      expect(container.querySelector('.chart-legend')?.textContent).toContain(`Отримано ${expectedReceived}`);
+    } finally {
+      if (previousTz === undefined) delete process.env.TZ;
+      else process.env.TZ = previousTz;
+    }
+  });
+});

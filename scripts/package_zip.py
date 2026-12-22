@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import zipfile
 from pathlib import Path
 
@@ -11,10 +12,11 @@ APP_NAME = "Crypto AI Scalper Pro  2 Z"
 EXCLUDED_DIRS = {
     ".arena", ".git", ".local", ".mypy_cache", ".next", ".pytest_cache",
     ".ruff_cache", ".venv", ".vite", "__pycache__", "coverage", "dist",
-    "node_modules", "out", "release", "target",
+    "node_modules", "out", "release", "artifacts", "target",
 }
 EXCLUDED_FILES = {"AUDIT_REPORT.md", "session.token"}
-EXCLUDED_SUFFIXES = {".db", ".log", ".pyc", ".pyo", ".sqlite", ".sqlite3", ".zip"}
+EXCLUDED_SUFFIXES = {".log", ".pyc", ".pyo", ".zip"}
+DATABASE_ARTIFACT_RE = re.compile(r"\.(?:db|sqlite3?)(?:-(?:wal|shm|journal))?$", re.IGNORECASE)
 
 
 def should_include(path: Path) -> bool:
@@ -22,6 +24,8 @@ def should_include(path: Path) -> bool:
     if any(part in EXCLUDED_DIRS for part in relative.parts):
         return False
     if path.is_symlink() or path.name in EXCLUDED_FILES or path.suffix.lower() in EXCLUDED_SUFFIXES:
+        return False
+    if DATABASE_ARTIFACT_RE.search(path.name):
         return False
     if path.name == ".env" or path.name.startswith(".env."):
         return False

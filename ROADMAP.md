@@ -6,8 +6,8 @@
 | 01 | Electron + React + TS + Vite + Python API, інтерфейс українською, локальна безпека | health працює; IPC обмежений; застосунок не використовує реальну торгівлю | `npm run typecheck`, backend tests, `npm run build` | IMPLEMENTED; частина тестів у перевірці |
 | 02 | Binance Spot для 5 монет, ціна/Bid/Ask/spread/volume/candles, stale/error UX | live data з офіційного джерела або чесна помилка; немає вигаданих цін | API live check; ручне перемикання монет; network disconnect | IMPLEMENTED; live check BLOCKED/UNVERIFIED поки не перевірений |
 | 03 | Double-entry ledger, Decimal, idempotency, recovery | rebuild balances і дублікати не змінюють баланс | 11 isolated ledger tests: fixed golden balances, atomic per-asset posting, idempotency, immutable journal, repair/reopen | TESTED (sandbox; не app integration/Windows VERIFIED) |
-| 04 | BNB Fee Engine, Net PnL, break-even | golden cases 01–09 та граничні кейси пройдено | незалежні Decimal еталони | NOT_STARTED |
-| 05 | Spot wallet і paper orders | цикл entry/exit, partial fill, журнал узгоджені | integration/replay tests | NOT_STARTED |
+| 04 | BNB Fee Engine, Net PnL, break-even | golden cases 01–09 та граничні кейси пройдено | незалежні Decimal еталони | IN_PROGRESS (умовна ізольована основа; офіційні vectors 01–09 відсутні, тому не прийнято) |
+| 05 | Spot wallet і paper orders | цикл entry/exit, partial fill, журнал узгоджені | integration/replay tests | IN_PROGRESS (лише безпечний ledger wrapper; API/UI та persistence ще не інтегровані) |
 | 06 | Risk manager, stop/TP, аварійні перемикачі | block new exposure, захисний вихід лишається дозволеним | boundary tests | NOT_STARTED |
 | 07 | Data quality, history, Parquet, storage | point-in-time і контроль диска | test dataset / checksums | NOT_STARTED |
 | 08–14 | Backtest, baselines, prediction log/labels, ML, validation, coin stats, автономний paper цикл | відтворюваність; no leakage; незалежний аудит | walk-forward regression suite | NOT_STARTED |

@@ -12,7 +12,11 @@ def test_requirements_matrix_has_unique_valid_ids_and_generated_summary():
     rows = parse_matrix(text)
     summary = render_summary(rows)
     assert len(rows) >= 90
-    assert "VERIFIED 0" in summary
+    verified_ids = {requirement_id for requirement_id, status, _ in rows if status == "VERIFIED"}
+    assert verified_ids == {"SYS-002", "SYS-006"}, "Update this allowlist only with checked-in target-platform evidence."
+    evidence = ROOT / "docs/testing/evidence/WINDOWS_ACCEPTANCE_2026-12-22.md"
+    assert evidence.is_file()
+    assert "a32f8c942682363c13a6b23b0c19b63f0eb17a141ebbc6c30e057bcde4e34e97" in evidence.read_text(encoding="utf-8")
     start = text.index("<!-- generated-requirements-summary:start -->")
     end = text.index("<!-- generated-requirements-summary:end -->")
     actual = text[start + len("<!-- generated-requirements-summary:start -->"):end].strip()

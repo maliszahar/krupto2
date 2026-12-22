@@ -1,6 +1,7 @@
 """Independent ledger golden vectors: expected balances are fixed here, not computed from ledger code."""
 from concurrent.futures import ThreadPoolExecutor
-from decimal import Decimal
+from decimal import Decimal, localcontext
+from fractions import Fraction
 import sqlite3
 
 import pytest
@@ -47,6 +48,23 @@ def test_posting_is_idempotent_and_conflicting_reuse_is_rejected(tmp_path):
     with pytest.raises(IdempotencyConflict):
         ledger.post("seed:spot:001", "OPENING", changed)
     assert len(ledger.entries()) == 1
+    ledger.close()
+
+
+def test_idempotency_treats_equivalent_decimal_scales_as_same_financial_payload(tmp_path):
+    ledger = Ledger(tmp_path / "idempotent-scale.sqlite3")
+    original = ledger.post("scale:key:001", "OPENING", [
+        Posting("ASSET:SPOT:CASH", AccountType.ASSET, "USDT", debit=Decimal("1000")),
+        Posting("EQUITY:OPENING", AccountType.EQUITY, "USDT", credit=Decimal("1000")),
+    ])
+    repeated = ledger.post("scale:key:001", "OPENING", [
+        Posting("EQUITY:OPENING", AccountType.EQUITY, "USDT", credit=Decimal("1000.00")),
+        Posting("ASSET:SPOT:CASH", AccountType.ASSET, "USDT", debit=Decimal("1000.00")),
+    ])
+    assert repeated.entry_id == original.entry_id
+    assert len(ledger.entries()) == 1
+    assert ledger.balance("ASSET:SPOT:CASH", "USDT") == Decimal("1000")
+    assert ledger.audit().balanced
     ledger.close()
 
 
@@ -112,6 +130,71 @@ def test_high_precision_decimal_is_preserved_without_float_or_context_rounding(t
     ])
     assert ledger.balance("ASSET:SPOT:CASH", "USDT") == amount
     assert ledger.entries()[0].postings[0].debit == amount
+    ledger.close()
+
+
+@pytest.mark.parametrize(("amount_text", "precision"), [
+    ("100000000000000000000.00000001", 28),
+    ("100000000000000000000.00000009", 28),
+    ("12345678901.123456789012345678", 28),
+    ("1234.56789012", 8),
+])
+def test_normal_balance_never_rounds_signed_values_in_ambient_decimal_context(amount_text, precision):
+    amount = Decimal(amount_text)
+    with localcontext() as context:
+        context.prec = precision
+        ledger = Ledger(":memory:")
+        ledger.post("open:exact:001", "OPENING", [
+            Posting("ASSET:CASH", AccountType.ASSET, "USDT", debit=amount),
+            Posting("EQUITY:OPENING", AccountType.EQUITY, "USDT", credit=amount),
+        ])
+        ledger.post("move:exact:001", "INTERNAL_TRANSFER", [
+            Posting("ASSET:RESERVED", AccountType.ASSET, "USDT", debit=amount),
+            Posting("ASSET:CASH", AccountType.ASSET, "USDT", credit=amount),
+        ])
+        ledger.post("debit:exact:001", "INTERNAL_TRANSFER", [
+            Posting("EQUITY:OPENING", AccountType.EQUITY, "USDT", debit=amount),
+            Posting("LIABILITY:OFFSET", AccountType.LIABILITY, "USDT", credit=amount),
+        ])
+        assert Fraction(ledger.balance("ASSET:CASH", "USDT")) == Fraction(0)
+        assert Fraction(ledger.balance("ASSET:RESERVED", "USDT")) == Fraction(amount)
+        assert Fraction(ledger.balance("EQUITY:OPENING", "USDT")) == Fraction(0)
+        assert Fraction(ledger.balance("LIABILITY:OFFSET", "USDT")) == Fraction(amount)
+        assert ledger.audit().balanced
+        ledger.close()
+
+
+def test_insert_or_replace_cannot_rewrite_journal_headers_or_account_types(tmp_path):
+    database = tmp_path / "replace-immutable.sqlite3"
+    ledger = Ledger(database)
+    entry = ledger.post("deposit:001", "OPENING", opening_entry())
+    raw = sqlite3.connect(database)
+    raw.execute("PRAGMA recursive_triggers = OFF")
+
+    with pytest.raises(sqlite3.IntegrityError, match="journal entries are immutable"):
+        raw.execute(
+            "INSERT OR REPLACE INTO journal_entries "
+            "(entry_id, idempotency_key, kind, memo, created_at, fingerprint) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (entry.entry_id, "tampered", entry.kind, entry.memo, "2000-01-01", "tampered"),
+        )
+    with pytest.raises(sqlite3.IntegrityError, match="journal entries are immutable"):
+        raw.execute(
+            "INSERT OR REPLACE INTO journal_entries "
+            "(entry_id, idempotency_key, kind, memo, created_at, fingerprint) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (entry.entry_id + 1, entry.idempotency_key, entry.kind, entry.memo, "2000-01-01", entry.entry_id),
+        )
+    with pytest.raises(sqlite3.IntegrityError, match="ledger accounts are immutable"):
+        raw.execute(
+            "INSERT OR REPLACE INTO ledger_accounts(account_code, account_type) VALUES (?, ?)",
+            ("ASSET:SPOT:CASH", "LIABILITY"),
+        )
+    raw.close()
+
+    assert len(ledger.entries()) == 1
+    assert ledger.balance("ASSET:SPOT:CASH", "USDT") == Decimal("1000.00")
+    assert ledger.audit().balanced
     ledger.close()
 
 
@@ -189,6 +272,33 @@ def test_account_type_mismatch_rolls_back_every_row(tmp_path):
         ])
     assert len(ledger.entries()) == 1
     assert ledger.balance("EQUITY:OTHER", "USDT") == Decimal("0")
+    ledger.close()
+
+
+def test_orphan_posting_fails_audit_and_blocks_new_journal_posts(tmp_path):
+    database = tmp_path / "orphan-posting.sqlite3"
+    ledger = Ledger(database)
+    ledger.post("opening:orphan:001", "OPENING", opening_entry())
+
+    raw = sqlite3.connect(database)
+    raw.execute("PRAGMA foreign_keys = OFF")
+    raw.execute(
+        "INSERT INTO journal_postings(entry_id, account_code, asset, debit, credit) "
+        "VALUES (?, ?, ?, ?, ?)",
+        (2, "ASSET:SPOT:CASH", "USDT", "1", "0"),
+    )
+    raw.commit()
+    raw.close()
+
+    result = ledger.audit()
+    assert not result.balanced
+    assert "Осиротіла проводка" in result.discrepancies[0]
+    with pytest.raises(LedgerError, match="Осиротіла проводка"):
+        ledger.post("valid:after-orphan:001", "TRANSFER", [
+            Posting("ASSET:SPOT:RESERVED", AccountType.ASSET, "USDT", debit=Decimal("1")),
+            Posting("ASSET:SPOT:CASH", AccountType.ASSET, "USDT", credit=Decimal("1")),
+        ])
+    assert len(ledger.entries()) == 1
     ledger.close()
 
 

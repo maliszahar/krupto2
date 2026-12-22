@@ -101,7 +101,10 @@ def test_candle_values_are_validated_and_closed_uses_exchange_clock():
 
 
 def test_health_is_public_but_market_status_needs_session_and_has_separate_thresholds(monkeypatch):
+    import backend.app.main as main_module
+
     monkeypatch.setenv("SESSION_TOKEN", "test-secret")
+    monkeypatch.setattr(main_module.psutil, "cpu_percent", lambda interval=None: 37.5 if interval == 0.1 else 0.0)
     async def run():
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
             health = await client.get("/api/health")
@@ -112,10 +115,11 @@ def test_health_is_public_but_market_status_needs_session_and_has_separate_thres
         assert authorized.status_code == 200
         values = authorized.json()
         assert values["poll_interval_seconds"] != values["stale_after_seconds"]
+        assert values["cpu_percent"] == 37.5
     asyncio.run(run())
 
 
-def test_market_service_stale_cache_is_not_called_live():
+def test_market_service_returns_recent_cache_without_claiming_freshness():
     class FlakyClient:
         def __init__(self): self.calls = 0
         async def get_ticker(self, symbol):
@@ -130,8 +134,8 @@ def test_market_service_stale_cache_is_not_called_live():
         second = await service.ticker("BTCUSDT")
         assert first["status"] == "TIME_UNVERIFIED"
         assert first["event_time_ms"] is None
-        assert second["status"] == "STALE"
-        assert "не сприймайте його як актуальне" in second["warning"]
+        assert second["status"] == "CACHED"
+        assert "не оновилася в останній спробі" in second["warning"]
     asyncio.run(run())
 
 
@@ -186,6 +190,42 @@ def test_candles_read_server_time_before_klines_and_keep_forming_bar_open():
     asyncio.run(run())
 
 
+def test_candle_opened_between_time_and_klines_requests_is_accepted_as_forming(monkeypatch):
+    import backend.app.market as market_module
+
+    class FakeClock:
+        now = 100.0
+        def monotonic(self):
+            return self.now
+
+    clock = FakeClock()
+    monkeypatch.setattr(market_module, "time", clock)
+    t0 = 1735689600000
+
+    class DelayedKlines(FakeHttp):
+        async def get(self, path, params=None):
+            response = await super().get(path, params)
+            if path.endswith("/api/v3/klines"):
+                clock.now += 2.0
+            return response
+
+    async def run():
+        rows = [[t0, "100", "105", "99", "102", "12", t0 + 59_999]]
+        fake = DelayedKlines(server_time=t0 - 40, candles=rows)
+        candles = await BinancePublicClient(fake).get_candles("BTCUSDT", "1m", 10)
+        assert candles[0]["time"] == t0 // 1000
+        assert candles[0]["closed"] is False
+
+        # A later candle outside the measured request window remains rejected.
+        fake = DelayedKlines(server_time=t0 - 40, candles=[[
+            t0 + 60_000, "100", "105", "99", "102", "12", t0 + 119_999,
+        ]])
+        with pytest.raises(BinanceAPIError, match="межами можливого часу знімка"):
+            await BinancePublicClient(fake).get_candles("BTCUSDT", "1m", 10)
+
+    asyncio.run(run())
+
+
 def test_candle_timestamp_and_series_quality_gates_reject_bad_rows():
     async def run():
         t0 = 1735689600000
@@ -218,6 +258,82 @@ def test_ticker_last_price_must_be_inside_24h_range():
             }
             with pytest.raises(BinanceAPIError, match="lastPrice поза межами"):
                 await BinancePublicClient(FakeHttp(ticker=ticker)).get_ticker("BTCUSDT")
+
+    asyncio.run(run())
+
+
+def test_market_cache_freshness_and_aggregate_status_stay_consistent(monkeypatch):
+    import httpx
+    import backend.app.market as market_module
+
+    class FakeClock:
+        now = 100.0
+        def monotonic(self):
+            return self.now
+
+    clock = FakeClock()
+    monkeypatch.setattr(market_module, "time", clock)
+
+    class Client:
+        online = True
+        successful_symbols = set()
+
+        async def get_ticker(self, symbol):
+            if self.online and (not self.successful_symbols or symbol in self.successful_symbols):
+                return {
+                    "symbol": symbol, "price": "100", "local_receive_time": "2026-12-21T00:00:00+00:00",
+                    "event_time_ms": None, "source": "test",
+                }
+            raise httpx.ConnectError("offline")
+
+    async def run():
+        client = Client()
+        service = MarketService(client, stale_after_seconds=15)
+        first = await service.snapshot()
+        first_status = service.status()
+        assert first["status"] == "CONNECTED"
+        assert first["quotes_received"] == 5
+        assert first_status["quotes_received"] == 5
+        assert first_status["quotes_cached"] == 0
+        assert first_status["cache_recent_by_threshold"] == 5
+
+        # A failed refresh must not turn a five-second-old cache into a new quote,
+        # but it must not call it stale before the configured fifteen-second limit.
+        client.online = False
+        clock.now += 5
+        recent_cache = await service.snapshot()
+        recent_status = service.status()
+        assert recent_cache["status"] == "DISCONNECTED"
+        assert recent_cache["quotes_received"] == 0
+        assert recent_cache["quotes_cached"] == 5
+        assert recent_cache["quotes_stale"] == 0
+        assert recent_status["connection"] == recent_cache["status"]
+        assert recent_status["quotes_received"] == recent_cache["quotes_received"]
+        assert recent_status["quotes_cached"] == recent_cache["quotes_cached"]
+        assert recent_status["quotes_stale"] == recent_cache["quotes_stale"]
+
+        # After the configured threshold, the same cached values become stale.
+        clock.now += 11
+        stale_cache = await service.snapshot()
+        stale_status = service.status()
+        assert stale_cache["quotes_cached"] == 0
+        assert stale_cache["quotes_stale"] == 5
+        assert stale_cache["status"] == "DISCONNECTED"
+        assert stale_status["connection"] == stale_cache["status"]
+        assert stale_status["quotes_stale"] == 5
+
+        # A partial successful cycle remains DEGRADED and reports matching counts.
+        client.online = True
+        client.successful_symbols = {"BTCUSDT"}
+        partial = await service.snapshot()
+        partial_status = service.status()
+        assert partial["status"] == "DEGRADED"
+        assert partial["quotes_received"] == 1
+        assert partial["quotes_cached"] == 0
+        assert partial["quotes_stale"] == 4
+        assert partial_status["connection"] == partial["status"]
+        assert partial_status["quotes_received"] == partial["quotes_received"]
+        assert partial_status["quotes_stale"] == partial["quotes_stale"]
 
     asyncio.run(run())
 
@@ -382,14 +498,23 @@ def test_stale_cache_does_not_claim_connected_and_status_matches_snapshot(monkey
         status = service.status()
         assert offline["status"] == status["connection"] == "DISCONNECTED"
         assert offline["quotes_received"] == status["quotes_received"] == 0
-        assert offline["quotes_stale"] == status["quotes_stale"] == 5
+        assert offline["quotes_cached"] == status["quotes_cached"] == 5
+        assert offline["quotes_stale"] == status["quotes_stale"] == 0
         assert status["cache_recent_by_threshold"] == 5
+        clock.now += 11
+        offline_stale = await service.snapshot()
+        status_stale = service.status()
+        assert offline_stale["status"] == status_stale["connection"] == "DISCONNECTED"
+        assert offline_stale["quotes_received"] == status_stale["quotes_received"] == 0
+        assert offline_stale["quotes_cached"] == status_stale["quotes_cached"] == 0
+        assert offline_stale["quotes_stale"] == status_stale["quotes_stale"] == 5
         clock.now += 86_400
         offline_day = await service.snapshot()
         status_day = service.status()
         assert offline_day["status"] == status_day["connection"] == "DISCONNECTED"
         assert status_day["quotes_received"] == 0
         assert status_day["quotes_stale"] == 5
+        assert status_day["quotes_cached"] == 0
         assert status_day["cache_recent_by_threshold"] == 0
 
     asyncio.run(run())
