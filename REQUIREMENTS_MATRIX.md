@@ -113,9 +113,10 @@
 | TIME-002 | P0 / 02 | Kline closure uses Binance server clock, not local wall clock | TESTED | fake exchange-time regression test |
 | DOC-003 | P0 / усі | Вимоги унікальні, статуси допустимі, підсумок матриці generated | TESTED | `python3 scripts/check_requirements.py` |
 | UI-007 | P0 / 01 | Збереження робочого простору (монета, інтервал, меню, сторінка) після перезапуску | TESTED | `frontend/src/lib/presentation.ts` validate-on-load; Vitest round-trip/fallback/storage-error tests (0.1.15); Windows/Electron runtime UNVERIFIED |
+| UI-008 | P0 / 01 | Описи елементів меню після 3 с наведення мишки | IMPLEMENTED | `has-tooltip` CSS (transition-delay 3s на hover, миттєво на focus) + `data-tooltip` у пунктів меню/кнопок; Vitest перевіряє атрибути й наявність 3s-delay правила; візуально на Windows ще не підтверджено |
 
 Підсумок нижче генерується та перевіряється `scripts/check_requirements.py`; не редагуйте його вручну.
 
 <!-- generated-requirements-summary:start -->
-**Згенеровано перевіркою:** 100 унікальних ID. IMPLEMENTED 15; TESTED 20; IN_PROGRESS 6; NOT_STARTED 35; DEFERRED 20; BLOCKED 2; VERIFIED 2.
+**Згенеровано перевіркою:** 101 унікальних ID. IMPLEMENTED 16; TESTED 20; IN_PROGRESS 6; NOT_STARTED 35; DEFERRED 20; BLOCKED 2; VERIFIED 2.
 <!-- generated-requirements-summary:end -->

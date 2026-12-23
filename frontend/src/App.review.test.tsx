@@ -190,4 +190,22 @@ describe('market dashboard review regressions', () => {
       else process.env.TZ = previousTz;
     }
   });
+
+  it('menu items carry hover descriptions shown after a 3s hold (has-tooltip)', async () => {
+    await renderApp();
+    const navButtons = [...container.querySelectorAll<HTMLButtonElement>('nav .nav-item')];
+    expect(navButtons.length).toBeGreaterThanOrEqual(7);
+    for (const button of navButtons) {
+      expect(button.classList.contains('has-tooltip')).toBe(true);
+      expect(button.dataset.tooltip && button.dataset.tooltip.length).toBeGreaterThan(10);
+      expect(button.getAttribute('title')).toBeNull(); // no competing native tooltip
+    }
+    const walletButton = navButtons.find(button => button.textContent?.includes('Віртуальний гаманець'))!;
+    expect(walletButton.dataset.tooltip).toContain('Віртуальні USDT');
+    // CSS delay itself is visual: styles.css must hold the 3s hover delay.
+    const { readFileSync } = await import('node:fs');
+    const css = readFileSync(`${process.cwd()}/frontend/src/styles.css`, 'utf8');
+    expect(css).toContain('.has-tooltip:hover::after');
+    expect(css).toContain('ease 3s');
+  });
 });

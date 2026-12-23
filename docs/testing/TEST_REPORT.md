@@ -126,3 +126,7 @@ Stage 03 має **TESTED isolated ledger core**, але не інтегрова�
 - Урахування під час розробки: знайдено й виправлено баг раннього виклику угоди до обробки помилок (тест `test_buy_before_account_creation_is_conflict_not_500`).
 
 Не перевірено: реальне виконання купівлі/продажу за живою ціною Binance (sandbox без мережі до Binance), Electron GUI/IPC runtime на Windows (покрито Node-тестами allowlist/тіла), Windows userData ACL, installer, GPU, Limit/partial fills, BNB-оплата комісій. Stage 05 лишається IN_PROGRESS.
+
+## Прогін 2026-12-23 (версія 0.1.19, Linux sandbox сесії розробки)
+
+Самоперевірка агента. Описи меню після 3 с наведення (UI-008): Vitest 22 passed (новий тест атрибутів `data-tooltip` і CSS-правила з `ease 3s`), Node 26 passed, typecheck/build OK. Візуальне відображення підказки в браузері/Electron цим не доведено — потрібна перевірка користувачем на Windows (навести мишку на пункт меню на 3 секунди).
