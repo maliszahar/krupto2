@@ -208,7 +208,12 @@ test('backend uses process-bound readiness proof, randomized port, and never rou
   assert.match(localBackend, /agent: false/);
   assert.doesNotMatch(main, /fetch\(`http:\/\/127\.0\.0\.1/);
   assert.doesNotMatch(main, /127\.0\.0\.1:8765/);
-  assert.match(main, /if \(!child \|\| child\.exitCode !== null \|\| !port \|\| !token\)/);
+  assert.match(main, /if \(ownedChildHasExited\(child\) \|\| !port \|\| !token\)/);
+  assert.match(main, /terminateOwnedChild\(child/);
+  assert.match(main, /BACKEND_TERMINATION_GRACE_MS = 1500/);
+  const ownedChild = fs.readFileSync(new URL('../desktop/owned-child.cjs', import.meta.url), 'utf8');
+  assert.match(ownedChild, /child\.kill\('SIGTERM'\)/);
+  assert.match(ownedChild, /child\.kill\('SIGKILL'\)/);
 });
 
 test('backend restart backoff is capped at 1, 2, 4, 8, and 16 seconds', () => {

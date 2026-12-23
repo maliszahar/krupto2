@@ -9,6 +9,7 @@ const { requestLocalBackend } = require('./local-backend.cjs');
 const { registerSingleInstance } = require('./single-instance.cjs');
 const { waitForBoundPort } = require('./process-ready.cjs');
 const { createFailureThresholdMonitor } = require('./backend-watchdog.cjs');
+const { ownedChildHasExited, terminateOwnedChild } = require('./owned-child.cjs');
 
 let backend;
 let backendPort;
@@ -19,6 +20,8 @@ let restartAttempts = 0;
 let restartTimer;
 let stableTimer;
 let stopBackendWatchdog;
+let waitingForBackendExitBeforeQuit = false;
+const BACKEND_TERMINATION_GRACE_MS = 1500;
 const BACKEND_HEARTBEAT_INTERVAL_MS = 5000;
 const BACKEND_HEARTBEAT_TIMEOUT_MS = 1500;
 const BACKEND_HEARTBEAT_FAILURE_THRESHOLD = 3;
@@ -71,7 +74,7 @@ async function checkBackendHeartbeat(child, token, port) {
     { headers: { 'x-readiness-signature': requestProof }, timeoutMs: BACKEND_HEARTBEAT_TIMEOUT_MS },
   );
   if (statusCode !== 200 || !verifyBackendReadiness(body, nonce, token, child.pid)
-    || child.exitCode !== null || backend !== child) {
+    || ownedChildHasExited(child) || backend !== child) {
     throw new Error(`Backend heartbeat rejected (HTTP ${statusCode}).`);
   }
 }
@@ -79,7 +82,7 @@ async function checkBackendHeartbeat(child, token, port) {
 async function waitForBackend(child, token, port, timeoutMs = 10000) {
   const started = Date.now();
   while (Date.now() - started < timeoutMs) {
-    if (child.exitCode !== null || backend !== child) throw new Error('Дочірній backend завершився до перевірки готовності.');
+    if (ownedChildHasExited(child) || backend !== child) throw new Error('Дочірній backend завершився до перевірки готовності.');
     const nonce = randomBytes(32).toString('hex');
     try {
       const requestProof = readinessRequestSignature(token, nonce);
@@ -89,8 +92,8 @@ async function waitForBackend(child, token, port, timeoutMs = 10000) {
         { headers: { 'x-readiness-signature': requestProof } },
       );
       if (statusCode === 200) {
-        if (verifyBackendReadiness(body, nonce, token, child.pid) && child.exitCode === null && backend === child) return;
-        logBackend(`Readiness rejected: reportedPid=${String(body.pid)}, childPid=${String(child.pid)}, childAlive=${child.exitCode === null}, activeChild=${backend === child}.`);
+        if (verifyBackendReadiness(body, nonce, token, child.pid) && !ownedChildHasExited(child) && backend === child) return;
+        logBackend(`Readiness rejected: reportedPid=${String(body.pid)}, childPid=${String(child.pid)}, childAlive=${!ownedChildHasExited(child)}, activeChild=${backend === child}.`);
         throw new Error('Readiness proof або PID не збігається з дочірнім backend. Перевірте детальний журнал для діагностики.');
       }
       logBackend(`Readiness returned HTTP ${statusCode}.`);
@@ -102,15 +105,34 @@ async function waitForBackend(child, token, port, timeoutMs = 10000) {
   throw new Error('Backend не пройшов криптографічну перевірку готовності за 10 секунд.');
 }
 
+function terminateBackend(child, reason) {
+  if (ownedChildHasExited(child)) return false;
+  logBackend(`Requesting graceful termination of owned backend PID ${child.pid} (${reason}).`);
+  return terminateOwnedChild(child, {
+    graceMs: BACKEND_TERMINATION_GRACE_MS,
+    onEscalation: () => logBackend(`Owned backend PID ${child.pid} ignored SIGTERM; escalating to SIGKILL.`),
+    onSignalError: error => logBackend(`Could not terminate owned backend PID ${child.pid}: ${error.message}`),
+  });
+}
+
 function attachBackendSupervisor(child, token) {
   let ready = false;
   let stopWatchdog;
   child.once('exit', (code, signal) => {
     stopWatchdog?.();
     if (stopBackendWatchdog === stopWatchdog) stopBackendWatchdog = undefined;
-    if (isQuitting || backend !== child) return;
-    backend = undefined;
-    backendPort = undefined;
+    if (backend === child) {
+      backend = undefined;
+      backendPort = undefined;
+    }
+    if (isQuitting) {
+      if (waitingForBackendExitBeforeQuit) {
+        waitingForBackendExitBeforeQuit = false;
+        app.quit();
+      }
+      return;
+    }
+    if (backend !== undefined) return;
     logBackend(`Backend exited unexpectedly (code=${code}, signal=${signal}).`);
     if (stableTimer) clearTimeout(stableTimer);
     if (ready) scheduleBackendRestart(token);
@@ -128,10 +150,10 @@ function attachBackendSupervisor(child, token) {
       failureThreshold: BACKEND_HEARTBEAT_FAILURE_THRESHOLD,
       check: () => checkBackendHeartbeat(child, token, port),
       onUnhealthy: error => {
-        if (isQuitting || backend !== child || child.exitCode !== null) return;
-        logBackend(`Backend failed ${BACKEND_HEARTBEAT_FAILURE_THRESHOLD} authenticated heartbeat checks; terminating owned child for restart: ${error.message}`);
-        // This PID is the ChildProcess created by this Main process; no unrelated process is touched.
-        child.kill();
+        if (isQuitting || backend !== child || ownedChildHasExited(child)) return;
+        logBackend(`Backend failed ${BACKEND_HEARTBEAT_FAILURE_THRESHOLD} authenticated heartbeat checks; restarting owned child: ${error.message}`);
+        // Escalate only this Main-owned ChildProcess if it ignores graceful SIGTERM.
+        terminateBackend(child, 'authenticated heartbeat failure');
       },
     });
     stopBackendWatchdog = stopWatchdog;
@@ -163,7 +185,14 @@ async function launchBackend(token) {
       backend = undefined;
       backendPort = undefined;
     }
-    if (child.pid && child.exitCode === null && !child.killed) child.kill();
+    if (child.pid && !ownedChildHasExited(child)) {
+      const exited = new Promise(resolve => {
+        if (ownedChildHasExited(child)) resolve();
+        else child.once('exit', resolve);
+      });
+      terminateBackend(child, 'startup failure');
+      await exited;
+    }
     throw error;
   }
 }
@@ -254,12 +283,12 @@ ipcMain.handle('market:get', async (event, route) => {
   const child = backend;
   const port = backendPort;
   const token = sessionToken;
-  if (!child || child.exitCode !== null || !port || !token) throw new Error('Власний локальний backend наразі недоступний.');
+  if (ownedChildHasExited(child) || !port || !token) throw new Error('Власний локальний backend наразі недоступний.');
   const { statusCode, body } = await requestLocalBackend(port, route, {
     headers: { 'x-session-token': token },
     timeoutMs: 8000,
   });
-  if (backend !== child || child.exitCode !== null || backendPort !== port) throw new Error('Власний backend завершився під час запиту.');
+  if (backend !== child || ownedChildHasExited(child) || backendPort !== port) throw new Error('Власний backend завершився під час запиту.');
   if (statusCode < 200 || statusCode >= 300) throw new Error(formatLocalApiError(statusCode, body));
   return body;
 });
@@ -277,13 +306,21 @@ if (ownsSingleInstanceLock) {
   });
 }
 app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
-app.on('before-quit', () => {
+app.on('before-quit', event => {
+  if (isQuitting) {
+    if (backend && !ownedChildHasExited(backend)) event?.preventDefault?.();
+    return;
+  }
   isQuitting = true;
   stopBackendWatchdog?.();
   stopBackendWatchdog = undefined;
   if (restartTimer) clearTimeout(restartTimer);
   if (stableTimer) clearTimeout(stableTimer);
-  if (backend && !backend.killed) backend.kill();
   sessionToken = undefined;
   backendPort = undefined;
+  if (backend && !ownedChildHasExited(backend)) {
+    waitingForBackendExitBeforeQuit = true;
+    event?.preventDefault?.();
+    terminateBackend(backend, 'application shutdown');
+  }
 });

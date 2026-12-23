@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
 import http from 'node:http';
-import { EventEmitter } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 
@@ -13,8 +13,12 @@ const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '
 const requireFromProject = createRequire(import.meta.url);
 const desktopFiles = [
   'main.cjs', 'security.cjs', 'local-backend.cjs', 'single-instance.cjs',
-  'process-ready.cjs', 'backend-watchdog.cjs',
+  'process-ready.cjs', 'backend-watchdog.cjs', 'owned-child.cjs',
 ];
+
+function childHasExited(child) {
+  return child.exitCode !== null || child.signalCode !== null;
+}
 
 function waitFor(promise, timeoutMs, message) {
   let timeout;
@@ -22,6 +26,38 @@ function waitFor(promise, timeoutMs, message) {
     promise,
     new Promise((_, reject) => { timeout = setTimeout(() => reject(new Error(message)), timeoutMs); }),
   ]).finally(() => clearTimeout(timeout));
+}
+
+test('owned-child termination escalates to SIGKILL when a process ignores SIGTERM', async t => {
+  if (process.platform === 'win32') t.skip('Windows terminates processes immediately for supported Node signals.');
+  const childProcess = requireFromProject('node:child_process');
+  const { terminateOwnedChild } = requireFromProject(path.join(projectRoot, 'desktop', 'owned-child.cjs'));
+  const child = childProcess.spawn(process.execPath, [
+    '-e', 'process.on("SIGTERM", () => {}); process.stdout.write("ready\\n"); setInterval(() => {}, 1000);',
+  ], { stdio: ['ignore', 'pipe', 'ignore'] });
+  await once(child.stdout, 'data');
+  const exited = once(child, 'exit');
+  let escalations = 0;
+  const signalErrors = [];
+  assert.equal(terminateOwnedChild(child, {
+    graceMs: 100,
+    onEscalation: () => { escalations += 1; },
+    onSignalError: error => signalErrors.push(error.message),
+  }), true);
+  const [, signal] = await waitFor(exited, 5000, 'Owned child did not exit after SIGKILL escalation');
+  assert.equal(signal, 'SIGKILL');
+  assert.equal(escalations, 1);
+  assert.deepEqual(signalErrors, []);
+  assert.equal(terminateOwnedChild(child), false);
+});
+
+async function waitForCondition(check, timeoutMs, message) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (check()) return;
+    await new Promise(resolve => setTimeout(resolve, 25));
+  }
+  throw new Error(message);
 }
 
 function prepareAppCopy() {
@@ -42,7 +78,7 @@ function pythonPathEnv() {
   return env;
 }
 
-test('Electron Main authenticates its real Python child on a randomized loopback port', async () => {
+test('Electron Main authenticates its real Python child and restarts the owned backend after watchdog failure', async () => {
   const { tempRoot, tempDesktop } = prepareAppCopy();
   const app = new EventEmitter();
   app.isPackaged = false;
@@ -52,6 +88,7 @@ test('Electron Main authenticates its real Python child on a randomized loopback
   app.quit = () => {};
   const ipcHandlers = new Map();
   const spawned = [];
+  const watchdogCallbacks = [];
   const backendRequests = [];
   const dialogs = [];
   let windowInstance;
@@ -100,6 +137,14 @@ test('Electron Main authenticates its real Python child on a randomized loopback
           const child = childProcess.spawn(...args);
           spawned.push({ child, command: args[0], args: args[1], options: args[2] });
           return child;
+        },
+      };
+    }
+    if (specifier === './backend-watchdog.cjs') {
+      return {
+        createFailureThresholdMonitor: ({ onUnhealthy }) => {
+          watchdogCallbacks.push(onUnhealthy);
+          return () => {};
         },
       };
     }
@@ -167,13 +212,41 @@ test('Electron Main authenticates its real Python child on a randomized loopback
     assert.match(backendLog, new RegExp(`127\\.0\\.0\\.1:${port}`));
     assert.equal(backendLog.includes(options.env.SESSION_TOKEN), false);
     assert.equal(fs.existsSync(path.join(tempRoot, '.local', 'session.token')), false);
+
+    assert.equal(watchdogCallbacks.length, 1);
+    watchdogCallbacks[0](new Error('synthetic authenticated heartbeat timeout'));
+    await waitForCondition(
+      () => spawned.length === 2 && watchdogCallbacks.length === 2,
+      15000,
+      'Main did not launch an authenticated replacement after watchdog failure',
+    );
+    assert.notEqual(spawned[1].child.pid, child.pid);
+    await waitForCondition(
+      () => fs.readFileSync(path.join(tempRoot, '.local', 'backend-start.log'), 'utf8')
+        .includes('Backend recovered and passed authenticated readiness.'),
+      5000,
+      'Replacement backend never reached authenticated readiness',
+    );
+    assert.notEqual(child.signalCode, null, 'the unhealthy test-owned child must exit before replacement startup');
+
+    const replacement = spawned[1].child;
+    const replacementExit = once(replacement, 'exit');
+    let quitPreventedForCleanup = false;
+    beforeQuit?.({ preventDefault() { quitPreventedForCleanup = true; } });
+    assert.equal(quitPreventedForCleanup, true, 'Main must defer app quit until its owned backend exits');
+    const [replacementCode, replacementSignal] = await waitFor(
+      replacementExit,
+      5000,
+      'Main did not terminate the owned backend during application shutdown',
+    );
+    assert.ok(replacementCode !== null || replacementSignal !== null);
   } finally {
-    beforeQuit?.();
-    for (const { child } of spawned) if (child.exitCode === null && !child.killed) child.kill();
+    beforeQuit?.({ preventDefault() {} });
+    for (const { child } of spawned) if (!childHasExited(child)) child.kill();
     await Promise.all(spawned.map(({ child }) => new Promise((resolve, reject) => {
-      if (child.exitCode !== null) return resolve();
+      if (childHasExited(child)) return resolve();
       const timeout = setTimeout(() => {
-        if (child.exitCode === null) child.kill();
+        if (!childHasExited(child)) child.kill();
         reject(new Error(`test-owned backend child ${child.pid} did not exit during cleanup`));
       }, 5000);
       child.once('exit', () => { clearTimeout(timeout); resolve(); });
@@ -281,12 +354,12 @@ test('Electron Main rejects a test-owned listener squatting on its reserved rand
     assert.match(backendLog, /address already in use|Address already in use/i);
     assert.equal(backendLog.includes(spawned[0].options.env.SESSION_TOKEN), false);
   } finally {
-    beforeQuit?.();
-    for (const { child } of spawned) if (child.exitCode === null && !child.killed) child.kill();
+    beforeQuit?.({ preventDefault() {} });
+    for (const { child } of spawned) if (!childHasExited(child)) child.kill();
     await Promise.all(spawned.map(({ child }) => new Promise((resolve, reject) => {
-      if (child.exitCode !== null) return resolve();
+      if (childHasExited(child)) return resolve();
       const timeout = setTimeout(() => {
-        if (child.exitCode === null) child.kill();
+        if (!childHasExited(child)) child.kill();
         reject(new Error(`test-owned backend child ${child.pid} did not exit during collision cleanup`));
       }, 5000);
       child.once('exit', () => { clearTimeout(timeout); resolve(); });
