@@ -16,9 +16,11 @@ from starlette.responses import JSONResponse
 from .market import (
     BinanceAPIError,
     BinanceRateLimitError,
+    CandleDataQualityError,
     InstrumentNotTradingError,
     MarketService,
     POLL_INTERVAL_SECONDS,
+    StaleMarketDataError,
     STALE_AFTER_SECONDS,
     SYMBOLS,
     UnsupportedSymbolError,
@@ -197,6 +199,8 @@ async def price(symbol: str):
         ) from exc
     except InstrumentNotTradingError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except StaleMarketDataError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
     except (httpx.HTTPError, BinanceAPIError, KeyError) as exc:
         raise HTTPException(status_code=503, detail="Не вдалося отримати перевірені дані Binance. Спробуйте ще раз.") from exc
 
@@ -204,11 +208,11 @@ async def price(symbol: str):
 @app.get("/api/market/candles/{symbol}")
 async def candles(symbol: str, interval: str = Query("1m"), limit: int = Query(100, ge=10, le=500)):
     try:
-        data = await service.client.get_candles(symbol.upper(), interval, limit)
+        snapshot = await service.client._get_candle_snapshot(symbol.upper(), interval, limit)
         return {
             "symbol": symbol.upper(),
             "interval": interval,
-            "candles": data,
+            **snapshot,
             "source": "Binance Spot public REST API",
         }
     except UnsupportedSymbolError as exc:
@@ -219,5 +223,16 @@ async def candles(symbol: str, interval: str = Query("1m"), limit: int = Query(1
             detail=str(exc),
             headers={"Retry-After": str(exc.retry_after_seconds)},
         ) from exc
+    except CandleDataQualityError as exc:
+        return JSONResponse(
+            status_code=503,
+            content={
+                "detail": str(exc),
+                "quality_status": exc.code,
+                "expected_count": exc.expected_count,
+                "received_count": exc.received_count,
+                "latest_age_seconds": exc.latest_age_seconds,
+            },
+        )
     except (httpx.HTTPError, BinanceAPIError, KeyError, ValueError) as exc:
         raise HTTPException(status_code=503, detail="Не вдалося отримати перевірені свічки Binance.") from exc

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { Activity, AlertCircle, BookOpen, Check, CircleHelp, Clock3, Cpu, Database, ExternalLink, Gauge, HardDrive, HelpCircle, LayoutDashboard, LineChart, Menu, RefreshCw, Search, ShieldCheck, Sparkles, Wifi, X } from 'lucide-react';
 import { MarketChart } from './components/MarketChart';
-import { api, candleSelectionMatches, fmt, type Candle, type Price, type SystemStatus } from './lib/api';
+import { api, candleSelectionMatches, fmt, type CandleSnapshot, type Price, type SystemStatus } from './lib/api';
 import { formatReceivedTime, freshnessLabel, freshnessTitle } from './lib/presentation';
 
 const coins = [
@@ -40,8 +40,8 @@ export default function App() {
   const [activeSymbol,setActiveSymbol]=useState('BTCUSDT');
   const [interval,setIntervalValue]=useState('1m');
   const [prices,setPrices]=useState<Record<string,Price>>({});
-  const [candleResult,setCandleResult]=useState<{symbol:string;interval:string;data:Candle[];receivedAt:Date}|null>(null);
-  const [candleErrorKey,setCandleErrorKey]=useState<string|null>(null);
+  const [candleResult,setCandleResult]=useState<{symbol:string;interval:string;data:CandleSnapshot;receivedAt:Date}|null>(null);
+  const [candleError,setCandleError]=useState<{key:string;message:string}|null>(null);
   const [system,setSystem]=useState<SystemStatus|null>(null);
   const [connection,setConnection]=useState<Connection>('loading');
   const [error,setError]=useState('');
@@ -71,11 +71,15 @@ export default function App() {
       setConnection(state);
       const retryAfter=snapshot.retry_after_seconds??0;
       setRetryAfterSeconds(retryAfter);
+      const qualityErrors=snapshot.quotes.filter(quote=>quote.status==='UNAVAILABLE'&&quote.error)
+        .map(quote=>`${quote.symbol}: ${quote.error}`);
       setError(retryAfter>0
         ?`Binance тимчасово обмежив запити. Зачекайте приблизно ${retryAfter} с; програма не надсилатиме нові запити до завершення паузи.`
         :state==='connected'?'':state==='degraded'
-          ?'Отримано не всі котирування. Частина монет може не мати даних або показувати застарілу відповідь.'
-          :'Від Binance не отримано котирувань. Перевірте інтернет-з’єднання.');
+          ?qualityErrors.length?`Отримано не всі котирування. Відхилено: ${qualityErrors.join(' · ')}`
+            :'Отримано не всі котирування. Частина монет може не мати даних або показувати застарілу відповідь.'
+          :qualityErrors.length?`Котирування відхилені перевіркою якості: ${qualityErrors.join(' · ')}`
+            :'Від Binance не отримано котирувань. Перевірте інтернет-з’єднання.');
     } catch (cause) {
       setPrices(previous=>Object.fromEntries(Object.entries(previous).map(([symbol,quote])=>{
         if(!quote.local_receive_time)return [symbol,{symbol,status:'UNAVAILABLE',error:'Не вдалося оновити дані.'} as Price];
@@ -100,11 +104,13 @@ export default function App() {
     try {
       const response=await api.candles(symbol,selectedInterval);
       if(candleSelectionMatches(symbol,selectedInterval,currentCandleSelection.current.symbol,currentCandleSelection.current.interval)) {
-        setCandleResult({symbol,interval:selectedInterval,data:response.candles,receivedAt:new Date()});
-        setCandleErrorKey(null);
+        setCandleResult({symbol,interval:selectedInterval,data:response,receivedAt:new Date()});
+        setCandleError(null);
       }
-    } catch {
-      if(candleSelectionMatches(symbol,selectedInterval,currentCandleSelection.current.symbol,currentCandleSelection.current.interval))setCandleErrorKey(key);
+    } catch (cause) {
+      if(candleSelectionMatches(symbol,selectedInterval,currentCandleSelection.current.symbol,currentCandleSelection.current.interval)) {
+        setCandleError({key,message:cause instanceof Error?cause.message:'Не вдалося перевірити свічки Binance.'});
+      }
     } finally {
       candleInFlight.current.delete(key);
     }
@@ -118,9 +124,10 @@ export default function App() {
   const coin=coins.find(c=>c.symbol===activeSymbol)!;
   const sortedCoins=useMemo(()=>coins,[]);
   const candleSelectionMatchesCurrent=candleResult&&candleSelectionMatches(candleResult.symbol,candleResult.interval,activeSymbol,interval);
-  const visibleCandles=candleSelectionMatchesCurrent?candleResult.data:[];
+  const visibleCandles=candleSelectionMatchesCurrent?candleResult.data.candles:[];
   const candlesReceivedAt=candleSelectionMatchesCurrent?candleResult.receivedAt:null;
-  const candleErrorForSelection=candleErrorKey===`${activeSymbol}:${interval}`;
+  const candleErrorForSelection=candleError?.key===`${activeSymbol}:${interval}`?candleError.message:null;
+  const candleSnapshot=candleSelectionMatchesCurrent?candleResult.data:null;
   const isStale=selected?.status==='CACHED'||selected?.status==='STALE';
   const cacheWarning=selected?.status==='CACHED'
     ?`Запит не оновив дані. Показано кешовану відповідь віком ${fmt(selected.local_receive_age_seconds,0)} с.`
@@ -151,9 +158,9 @@ export default function App() {
 
         <section className="content-grid"><div className="panel chart-panel"><div className="panel-head"><div className="asset-title"><span className="chart-coin" style={{background:coin.color}}>{coin.icon}</span><div><h2>{coin.name} <small>{coin.ticker}/USDT</small></h2><div className="chart-current">{selected?.price?money(selected.price,Number(selected.price)<1?5:2):'—'} {selected?.change_24h_pct&&<span className={changeClass(selected.change_24h_pct)}>{formatChange(selected.change_24h_pct)}</span>}</div></div></div><div className="chart-actions">{intervals.map(i=><button key={i} className={interval===i?'active':''} onClick={()=>setIntervalValue(i)}>{intervalLabels[i]}</button>)}</div></div>
             {isStale&&<div className="stale-note"><AlertCircle size={14}/>{cacheWarning}</div>}
-            {candleErrorForSelection&&<div className="stale-note"><AlertCircle size={14}/>{visibleCandles.length?'Не вдалося оновити свічки. Показано останні отримані дані.':'Не вдалося завантажити свічки. Перевірте з’єднання та спробуйте ще раз.'}</div>}
+            {candleErrorForSelection&&<div className="stale-note"><AlertCircle size={14}/>{visibleCandles.length?'Не вдалося оновити свічки. Показано останні отримані дані. ':'Не вдалося завантажити свічки. '}{candleErrorForSelection}</div>}
             <MarketChart candles={visibleCandles} interval={interval}/>
-            <div className="chart-legend"><span><i className="legend-blue"/>Свічки з відповіді Binance</span><span>Час події свічки — час відкриття</span>{candlesReceivedAt&&<span>{formatReceivedTime(candlesReceivedAt)}</span>}</div>
+            <div className="chart-legend"><span><i className="legend-blue"/>Свічки з відповіді Binance</span><span>Час події свічки — час відкриття</span>{candleSnapshot&&<span>{`Кількість ${candleSnapshot.received_count}/${candleSnapshot.expected_count} · вік останньої ${fmt(candleSnapshot.latest_age_seconds,1)} с`}</span>}{candlesReceivedAt&&<span>{formatReceivedTime(candlesReceivedAt)}</span>}</div>
           </div>
           <div className="panel quote-panel"><div className="panel-head compact"><div><h2>Коротко про ціну</h2><p>Bid та Ask із публічної відповіді Binance</p></div><span className="info-pill"><Wifi size={13}/> SPOT</span></div>
             {isStale&&<div className="stale-note"><AlertCircle size={14}/>{cacheWarning}</div>}

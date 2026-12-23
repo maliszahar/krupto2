@@ -25,6 +25,15 @@ export type PriceSnapshot = {
   event_time_verified: boolean;
 };
 export type Candle = { time: number; event_time_ms: number; open: string; high: string; low: string; close: string; volume: string; closed: boolean };
+export type CandleSnapshot = {
+  candles: Candle[];
+  status: 'FRESH';
+  expected_count: number;
+  received_count: number;
+  latest_age_seconds: number;
+  stale_after_seconds: number;
+  server_time_ms: number;
+};
 export function candleSelectionMatches(dataSymbol: string, dataInterval: string, selectedSymbol: string, selectedInterval: string): boolean {
   return dataSymbol === selectedSymbol && dataInterval === selectedInterval;
 }
@@ -64,7 +73,7 @@ export const api = {
   system: () => get<SystemStatus>('/api/system/status'),
   symbols: () => get<{symbols:string[]}>('/api/market/symbols'),
   prices: () => get<PriceSnapshot>('/api/market/prices'),
-  candles: (symbol:string, interval:string) => get<{candles:Candle[]}>(`/api/market/candles/${symbol}?interval=${interval}&limit=90`),
+  candles: (symbol:string, interval:string) => get<CandleSnapshot>(`/api/market/candles/${symbol}?interval=${interval}&limit=90`),
 };
 export function fmt(value: string | number | null | undefined, digits=2) {
   if (value === null || value === undefined || value === '') return '—';

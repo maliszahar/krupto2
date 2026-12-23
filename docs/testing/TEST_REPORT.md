@@ -34,7 +34,7 @@
 
 ## Інші підтверджені кодові перевірки
 
-- Market feed не вигадує event time, malformed числа не перетворюються на нуль; MKT-6 freshness regression окремо перевіряє `CACHED` до 15 секунд, `STALE` після порога та узгоджені `/prices` і `/market/status`: 0 успішних відповідей означає `DISCONNECTED`, частковий успіх — `DEGRADED`. MKT-4 status filter і MKT-5 Retry-After також мають MockTransport тести; живий Binance лишається неперевіреним.
+- Market feed не вигадує event time, malformed числа не перетворюються на нуль; MKT-6 freshness regression окремо перевіряє `CACHED` до 15 секунд, `STALE` після порога та узгоджені `/prices` і `/market/status`: 0 успішних відповідей означає `DISCONNECTED`, частковий успіх — `DEGRADED`. AUD-016 тепер звіряє 24h ticker `closeTime` з coalesced Binance `/api/v3/time` (вік угоди понад 15 секунд відхиляє котирування); свічки звіряються з exchange time, вимагають точно запитані count і відхиляються як `EMPTY`, `INCOMPLETE` або `STALE`, якщо набір порожній/короткий або вік останньої закритої свічки перевищує один інтервал + 250 мс. Успішна відповідь API містить `latest_age_seconds`, `expected_count`, `received_count`; UI показує вік/count і передає пояснення API, якщо оновлення відхилене. Регресії охоплюють 1, 2 і 1440 інтервалів, порожній та короткий набір і застарілий ticker `closeTime`. Це mock-controlled code evidence; live Binance лишається неперевіреним. MKT-4 status filter і MKT-5 Retry-After також мають MockTransport тести.
 - Electron route/origin helpers, single-instance helper, authenticated PID/readiness checks і heartbeat threshold мають тести. Node integration test виконує реальний `desktop/main.cjs` у VM з мокнутим лише Electron API, запускає реальний Python/Uvicorn child на випадковому loopback-порту, проходить захищений IPC route і перевіряє відсутність токена у файлі, журналі та IPC-відповіді. Новий AUD-013 runtime regression використовує контрольований watchdog callback: старий test-owned backend завершується, Main запускає новий child і підтверджує його authenticated readiness; тест також викликає `before-quit` і чекає завершення нового child перед виходом. Окремий справжній Node child ігнорує SIGTERM, після 100 мс grace завершується сигналом SIGKILL; перевірено сам сигнал, один виклик escalation та відсутність signal errors. Діти створені harness-ом. Другий тест створює лише власний HTTP listener на рандомному порту, який примусово створює bind collision: Main показує startup failure, до listener не йде жодного запиту й токен не витікає. Порт 8765 не використовується. Це Linux/runtime code evidence, не GUI/Windows acceptance і не перевірка невідомого/зовнішнього процесу.
 - Vite production build використовує `base: './'`; зібраний `dist/index.html` посилається на `./assets/...`, що усуває абсолютні `/assets` шляхи для `file://`. Build перевірено, але Electron production GUI не запускався.
 - Vite fallback port протестовано в sandbox: коли 5173 зайнятий, сервер обрав наступний доступний loopback port. Це не Windows Electron GUI прогін.
@@ -44,6 +44,13 @@
 - Табличні `.bat` закінчення CRLF контролюються `.gitattributes` і regression test.
 
 Це автоматичні перевірки коду. Вони **не** доводять фактичне блокування через OS ACL/firewall, поведінку Electron на Windows чи live біржову свіжість.
+
+## AUD-016 follow-up — локальна перевірка
+
+- Поточний Python suite: 119 passed; frontend: 17 Vitest та 23 Node tests passed.
+- `npm run typecheck` і `npm run build` пройшли.
+- Перебудований source ZIP 0.1.14 перевірено окремо: npm tests, typecheck, build і 119 Python tests з розпакованої копії пройшли. Для цього sandbox використано наявні `node_modules` і `.venv` через symlink, не включені до ZIP.
+- Це mock-controlled локальне підтвердження, не live Binance чи Windows GUI acceptance.
 
 ## Фізичний Windows source-build acceptance — PASS (обмежений scope)
 

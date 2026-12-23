@@ -49,6 +49,29 @@ class InstrumentNotTradingError(BinanceAPIError):
     """The requested Binance instrument is not currently in TRADING status."""
 
 
+class StaleMarketDataError(BinanceAPIError):
+    """An exchange response refers to market activity older than the freshness threshold."""
+
+
+class CandleDataQualityError(BinanceAPIError):
+    """A candle response is empty, incomplete, or older than its interval permits."""
+
+    def __init__(
+        self,
+        code: str,
+        message: str,
+        *,
+        expected_count: int,
+        received_count: int,
+        latest_age_seconds: float | None,
+    ) -> None:
+        self.code = code
+        self.expected_count = expected_count
+        self.received_count = received_count
+        self.latest_age_seconds = latest_age_seconds
+        super().__init__(message)
+
+
 class UnsupportedSymbolError(ValueError):
     """The requested symbol or interval is outside the supported read-only scope."""
 
@@ -114,6 +137,8 @@ class BinancePublicClient:
         self._owns_client = client is None
         self._rate_limit_until = 0.0
         self._rate_limit_status_code = 429
+        self._server_time_cache: tuple[int, float] | None = None
+        self._server_time_lock = asyncio.Lock()
 
     @property
     def _retry_after_remaining_seconds(self) -> int:
@@ -158,13 +183,33 @@ class BinancePublicClient:
         if self._owns_client:
             await self._client.aclose()
 
+    async def _get_server_time_ms(self) -> tuple[int, float]:
+        """Return a short-lived exchange-clock estimate, coalescing concurrent reads."""
+        now = time.monotonic()
+        cached = self._server_time_cache
+        if cached and now - cached[1] <= 1.0:
+            return cached[0] + max(0, int((now - cached[1]) * 1000)), now
+        async with self._server_time_lock:
+            now = time.monotonic()
+            cached = self._server_time_cache
+            if cached and now - cached[1] <= 1.0:
+                return cached[0] + max(0, int((now - cached[1]) * 1000)), now
+            response = await self._get("/api/v3/time")
+            server_time_ms = _timestamp_ms(_object_payload(response, "server time").get("serverTime"), "serverTime")
+            received = time.monotonic()
+            self._server_time_cache = (server_time_ms, received)
+            return server_time_ms, received
+
     async def get_ticker(self, symbol: str) -> dict[str, Any]:
         if symbol not in SYMBOLS:
             raise UnsupportedSymbolError("На цьому етапі доступні лише BTC, ETH, SOL, BNB та XRP.")
-        ticker_response, book_response = await asyncio.gather(
+        ticker_response, book_response, server_time = await asyncio.gather(
             self._get("/api/v3/ticker/24hr", params={"symbol": symbol}),
             self._get("/api/v3/ticker/bookTicker", params={"symbol": symbol, "symbolStatus": "TRADING"}),
+            self._get_server_time_ms(),
         )
+        server_time_ms, server_time_read_at = server_time
+        server_time_ms += max(0, int((time.monotonic() - server_time_read_at) * 1000))
         ticker = _object_payload(ticker_response, "24hr ticker")
         book = _object_payload(book_response, "book ticker")
         if ticker.get("symbol") != symbol or book.get("symbol") != symbol:
@@ -174,6 +219,14 @@ class BinancePublicClient:
         change = decimal_value(ticker.get("priceChangePercent"), "priceChangePercent")
         base_volume = decimal_value(ticker.get("volume"), "volume", non_negative=True)
         quote_volume = decimal_value(ticker.get("quoteVolume"), "quoteVolume", non_negative=True)
+        close_time_ms = _timestamp_ms(ticker.get("closeTime"), "closeTime")
+        close_age_seconds = max(0.0, (server_time_ms - close_time_ms) / 1000)
+        if close_time_ms > server_time_ms + CANDLE_SNAPSHOT_CLOCK_TOLERANCE_MS:
+            raise BinanceAPIError("Binance повернув ticker closeTime з майбутнього відносно serverTime.")
+        if close_age_seconds > STALE_AFTER_SECONDS:
+            raise StaleMarketDataError(
+                f"Остання угода {symbol} застаріла: вік {close_age_seconds:.1f} с, поріг {STALE_AFTER_SECONDS} с."
+            )
         high = decimal_value(ticker.get("highPrice"), "highPrice", positive=True)
         low = decimal_value(ticker.get("lowPrice"), "lowPrice", positive=True)
         bid = decimal_value(book.get("bidPrice"), "bidPrice", positive=True)
@@ -187,8 +240,8 @@ class BinancePublicClient:
 
         midpoint = (bid + ask) / Decimal(2)
         spread = ask - bid
-        # These REST payloads do not include a trustworthy event timestamp. closeTime
-        # is not treated as the event time for either response.
+        # Keep the UI event-time field unverified; ticker closeTime is used only
+        # as an exchange-clock freshness signal for the 24-hour ticker.
         received = datetime.now(timezone.utc).isoformat()
         return {
             "symbol": symbol,
@@ -203,35 +256,41 @@ class BinancePublicClient:
             "high_24h": decimal_text(high),
             "low_24h": decimal_text(low),
             "event_time_ms": None,
+            "exchange_close_time_ms": close_time_ms,
+            "exchange_close_age_seconds": round(close_age_seconds, 3),
             "local_receive_time": received,
             "source": "Binance Spot public REST API (24hr ticker + book ticker)",
         }
 
-    async def get_candles(self, symbol: str, interval: str = "1m", limit: int = 100) -> list[dict[str, Any]]:
+    async def _get_candle_snapshot(self, symbol: str, interval: str = "1m", limit: int = 100) -> dict[str, Any]:
         if symbol not in SYMBOLS:
             raise UnsupportedSymbolError("Невідома монета.")
         interval_ms = INTERVAL_MILLISECONDS.get(interval)
         if interval_ms is None:
             raise UnsupportedSymbolError("Цей таймфрейм ще не підтримується.")
 
-        # Read exchange time first. A candle may open between the /time and
-        # /klines responses, so allow the measured monotonic request window when
-        # validating future timestamps. `closed` still uses server_time_ms only.
-        time_request_started = time.monotonic()
-        time_response = await self._get("/api/v3/time")
-        server_time_ms = _timestamp_ms(_object_payload(time_response, "server time").get("serverTime"), "serverTime")
+        # Use Binance server time to classify both future timestamps and the
+        # age of the newest candle; the host clock is not used as the authority.
+        expected_count = min(max(limit, 1), 500)
+        server_time_ms, server_time_read_at = await self._get_server_time_ms()
         candles_response = await self._get(
             "/api/v3/klines",
-            params={"symbol": symbol, "interval": interval, "limit": min(max(limit, 10), 500)},
+            params={"symbol": symbol, "interval": interval, "limit": expected_count},
         )
-        elapsed_ms = max(0, int((time.monotonic() - time_request_started) * 1000))
-        latest_possible_open_time_ms = server_time_ms + elapsed_ms + CANDLE_SNAPSHOT_CLOCK_TOLERANCE_MS
+        snapshot_server_time_ms = server_time_ms + max(0, int((time.monotonic() - server_time_read_at) * 1000))
+        latest_possible_open_time_ms = snapshot_server_time_ms + CANDLE_SNAPSHOT_CLOCK_TOLERANCE_MS
         try:
             rows = candles_response.json()
         except (ValueError, TypeError) as exc:
             raise BinanceAPIError("Binance повернув пошкоджений набір свічок.") from exc
         if not isinstance(rows, list):
             raise BinanceAPIError("Binance повернув некоректний набір свічок.")
+
+        if not rows:
+            raise CandleDataQualityError(
+                "EMPTY", "Binance повернув порожній набір свічок.",
+                expected_count=expected_count, received_count=0, latest_age_seconds=None,
+            )
 
         result: list[dict[str, Any]] = []
         previous_open_time_ms: int | None = None
@@ -268,9 +327,42 @@ class BinancePublicClient:
                 "low": decimal_text(low),
                 "close": decimal_text(close),
                 "volume": decimal_text(volume),
-                "closed": close_time_ms < server_time_ms,
+                "closed": close_time_ms < snapshot_server_time_ms,
             })
-        return result
+
+        received_count = len(rows)
+        latest_close_time_ms = _timestamp_ms(rows[-1][6], f"candles[{received_count - 1}].close_time")
+        latest_age_seconds = max(0.0, (snapshot_server_time_ms - latest_close_time_ms) / 1000)
+        if received_count != expected_count:
+            quality_code = "INCOMPLETE" if received_count < expected_count else "COUNT_MISMATCH"
+            raise CandleDataQualityError(
+                quality_code,
+                f"Неповна або неочікувана кількість свічок: отримано {received_count} з {expected_count}.",
+                expected_count=expected_count, received_count=received_count,
+                latest_age_seconds=round(latest_age_seconds, 3),
+            )
+        stale_after_seconds = interval_ms / 1000 + CANDLE_SNAPSHOT_CLOCK_TOLERANCE_MS / 1000
+        if latest_age_seconds > stale_after_seconds:
+            raise CandleDataQualityError(
+                "STALE",
+                f"Застарілі свічки: остання закрилася {latest_age_seconds:.1f} с тому "
+                f"(поріг {stale_after_seconds:.2f} с; отримано {received_count} з {expected_count}).",
+                expected_count=expected_count, received_count=received_count,
+                latest_age_seconds=round(latest_age_seconds, 3),
+            )
+        return {
+            "candles": result,
+            "status": "FRESH",
+            "expected_count": expected_count,
+            "received_count": received_count,
+            "latest_age_seconds": round(latest_age_seconds, 3),
+            "stale_after_seconds": round(stale_after_seconds, 3),
+            "server_time_ms": snapshot_server_time_ms,
+        }
+
+    async def get_candles(self, symbol: str, interval: str = "1m", limit: int = 100) -> list[dict[str, Any]]:
+        snapshot = await self._get_candle_snapshot(symbol, interval, limit)
+        return snapshot["candles"]
 
 
 class MarketService:
@@ -317,7 +409,7 @@ class MarketService:
                         + (f" {exc}" if isinstance(exc, InstrumentNotTradingError) else "")
                     ),
                 }
-            if isinstance(exc, (BinanceRateLimitError, InstrumentNotTradingError)):
+            if isinstance(exc, (BinanceRateLimitError, InstrumentNotTradingError, StaleMarketDataError)):
                 raise
             raise BinanceAPIError("Не вдалося отримати перевірене числове значення з Binance.") from exc
 

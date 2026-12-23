@@ -29,6 +29,15 @@ const candle = (time: number) => ({
   volume: '10',
   closed: true,
 });
+const candleSnapshot = (candles: ReturnType<typeof candle>[]) => ({
+  candles,
+  status: 'FRESH' as const,
+  expected_count: candles.length,
+  received_count: candles.length,
+  latest_age_seconds: 0.1,
+  stale_after_seconds: 60.25,
+  server_time_ms: 1_797_848_221_000,
+});
 const snapshot = {
   quotes: [{
     symbol: 'XRPUSDT', status: 'TIME_UNVERIFIED' as const,
@@ -63,7 +72,7 @@ beforeEach(() => {
     cpu_percent: 1, ram_used_gb: 1, ram_total_gb: 16, disk_free_gb: 10,
     gpu: '—', poll_interval_seconds: 5, stale_after_seconds: 30,
   });
-  mockedApi.candles.mockResolvedValue({ candles: [candle(1797848160)] });
+  mockedApi.candles.mockResolvedValue(candleSnapshot([candle(1797848160)]));
 });
 afterEach(async () => {
   await act(async () => { root.unmount(); });
@@ -74,8 +83,8 @@ afterEach(async () => {
 
 describe('market dashboard review regressions', () => {
   it('applies an in-flight BTC response when selection returns A→B→A', async () => {
-    const btc = deferred<{ candles: ReturnType<typeof candle>[] }>();
-    mockedApi.candles.mockImplementation((symbol: string) => symbol === 'BTCUSDT' ? btc.promise : Promise.resolve({ candles: [candle(1797848160)] }));
+    const btc = deferred<Awaited<ReturnType<typeof api.candles>>>();
+    mockedApi.candles.mockImplementation(symbol => symbol === 'BTCUSDT' ? btc.promise : Promise.resolve(candleSnapshot([candle(1797848160)])));
     await renderApp();
     expect(mockedApi.candles).toHaveBeenCalledTimes(1);
 
@@ -84,20 +93,21 @@ describe('market dashboard review regressions', () => {
     await act(async () => { cards.find(card => card.textContent?.includes('BTC/USDT'))!.click(); });
     expect(mockedApi.candles).toHaveBeenCalledTimes(2);
 
-    await act(async () => { btc.resolve({ candles: [candle(1797848160)] }); await btc.promise; });
+    await act(async () => { btc.resolve(candleSnapshot([candle(1797848160)])); await btc.promise; });
     expect(container.querySelectorAll('.candlestick-svg rect')).toHaveLength(1);
     expect(container.querySelector('.chart-empty')).toBeNull();
   });
 
   it('keeps last good candles and marks a failed refresh; cold failure has no false receipt time', async () => {
     mockedApi.candles
-      .mockResolvedValueOnce({ candles: [candle(1797848160), candle(1797848220)] })
+      .mockResolvedValueOnce(candleSnapshot([candle(1797848160), candle(1797848220)]))
       .mockRejectedValueOnce(new Error('simulated candle outage'));
     await renderApp();
     expect(container.querySelectorAll('.candlestick-svg rect')).toHaveLength(2);
 
     await act(async () => { await vi.advanceTimersByTimeAsync(15000); });
     expect(container.querySelectorAll('.candlestick-svg rect')).toHaveLength(2);
+    expect(container.querySelector('.chart-legend')?.textContent).toContain('Кількість 2/2 · вік останньої 0.1 с');
     expect(container.textContent).toContain('Не вдалося оновити свічки. Показано останні отримані дані.');
     expect(container.querySelector('.chart-legend')?.textContent).toContain('Отримано');
 
@@ -136,6 +146,18 @@ describe('market dashboard review regressions', () => {
     expect(container.textContent).not.toContain('$2.');
   });
 
+  it('surfaces stale exchange ticker closeTime diagnostics in the market status banner', async () => {
+    mockedApi.prices.mockResolvedValue({
+      ...snapshot,
+      status: 'DISCONNECTED',
+      quotes: [{ symbol: 'BTCUSDT', status: 'UNAVAILABLE', error: 'Остання угода BTCUSDT застаріла: вік 86400.0 с.' }],
+      quotes_received: 0,
+      last_cycle_success: false,
+    });
+    await renderApp();
+    expect(container.querySelector('.error-note')?.textContent).toContain('вік 86400.0 с');
+  });
+
   it('labels a failed price refresh as cached until the server freshness threshold expires', async () => {
     mockedApi.prices.mockResolvedValueOnce(snapshot).mockRejectedValue(new Error('backend offline'));
     await renderApp();
@@ -154,7 +176,7 @@ describe('market dashboard review regressions', () => {
     const previousTz = process.env.TZ;
     process.env.TZ = 'America/New_York';
     try {
-      mockedApi.candles.mockResolvedValue({ candles: [candle(1797848160)] });
+      mockedApi.candles.mockResolvedValue(candleSnapshot([candle(1797848160)]));
       await renderApp();
       const expected = new Intl.DateTimeFormat('uk-UA', { timeZone: 'Europe/Kyiv', hour: '2-digit', minute: '2-digit' })
         .format(new Date(1797848160 * 1000));

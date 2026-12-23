@@ -38,9 +38,9 @@ class FakeHttp:
             return FakeResponse(self.ticker or {
                 "symbol": symbol, "lastPrice": "100", "priceChangePercent": "2",
                 "volume": "30", "quoteVolume": "3000", "highPrice": "110",
-                "lowPrice": "90", "closeTime": 1735689600000,
+                "lowPrice": "90", "closeTime": self.server_time - 1000,
             })
-        return FakeResponse(self.candles or [[1735689600000, "99", "105", "98", "102", "12", 1735689659999]])
+        return FakeResponse(self.candles if self.candles is not None else [[1735689600000, "99", "105", "98", "102", "12", 1735689659999]])
 
 
 def test_ticker_spread_decimal_and_unknown_event_time():
@@ -87,7 +87,7 @@ def test_crossed_book_and_wrong_symbol_payload_are_rejected():
 def test_candle_values_are_validated_and_closed_uses_exchange_clock():
     async def run():
         client = BinancePublicClient(FakeHttp(server_time=1735689700000))
-        candles = await client.get_candles("ETHUSDT")
+        candles = await client.get_candles("ETHUSDT", limit=1)
         assert candles[0]["open"] == "99"
         assert candles[0]["close"] == "102"
         assert candles[0]["time"] == 1735689600
@@ -96,7 +96,7 @@ def test_candle_values_are_validated_and_closed_uses_exchange_clock():
 
         broken = [[1735689600000, "100", "99", "101", "100", "1", 1735689659999]]
         with pytest.raises(BinanceAPIError, match="OHLC межі"):
-            await BinancePublicClient(FakeHttp(candles=broken)).get_candles("ETHUSDT")
+            await BinancePublicClient(FakeHttp(candles=broken)).get_candles("ETHUSDT", limit=1)
     asyncio.run(run())
 
 
@@ -182,7 +182,7 @@ def test_candles_read_server_time_before_klines_and_keep_forming_bar_open():
             server_time=t0 + 59_800,
             candles=[[t0, "100", "105", "99", "102", "12", t0 + 59_999]],
         )
-        candles = await BinancePublicClient(fake).get_candles("BTCUSDT", "1m", 10)
+        candles = await BinancePublicClient(fake).get_candles("BTCUSDT", "1m", 1)
         assert [call[0].rsplit("/", 1)[-1] for call in fake.calls] == ["time", "klines"]
         assert candles[0]["close"] == "102"
         assert candles[0]["closed"] is False
@@ -211,8 +211,8 @@ def test_candle_opened_between_time_and_klines_requests_is_accepted_as_forming(m
 
     async def run():
         rows = [[t0, "100", "105", "99", "102", "12", t0 + 59_999]]
-        fake = DelayedKlines(server_time=t0 - 40, candles=rows)
-        candles = await BinancePublicClient(fake).get_candles("BTCUSDT", "1m", 10)
+        fake = DelayedKlines(server_time=t0 - 1000, candles=rows)
+        candles = await BinancePublicClient(fake).get_candles("BTCUSDT", "1m", 1)
         assert candles[0]["time"] == t0 // 1000
         assert candles[0]["closed"] is False
 
@@ -221,7 +221,7 @@ def test_candle_opened_between_time_and_klines_requests_is_accepted_as_forming(m
             t0 + 60_000, "100", "105", "99", "102", "12", t0 + 119_999,
         ]])
         with pytest.raises(BinanceAPIError, match="межами можливого часу знімка"):
-            await BinancePublicClient(fake).get_candles("BTCUSDT", "1m", 10)
+            await BinancePublicClient(fake).get_candles("BTCUSDT", "1m", 1)
 
     asyncio.run(run())
 
@@ -244,7 +244,7 @@ def test_candle_timestamp_and_series_quality_gates_reject_bad_rows():
         ]
         for rows in bad_sets:
             with pytest.raises(BinanceAPIError):
-                await BinancePublicClient(FakeHttp(candles=rows)).get_candles("BTCUSDT", "1m", 10)
+                await BinancePublicClient(FakeHttp(candles=rows)).get_candles("BTCUSDT", "1m", len(rows))
 
     asyncio.run(run())
 
@@ -255,6 +255,7 @@ def test_ticker_last_price_must_be_inside_24h_range():
             ticker = {
                 "symbol": "BTCUSDT", "lastPrice": last, "priceChangePercent": "0",
                 "volume": "10", "quoteVolume": "1000", "highPrice": "110", "lowPrice": "90",
+                "closeTime": 1735689699000,
             }
             with pytest.raises(BinanceAPIError, match="lastPrice поза межами"):
                 await BinancePublicClient(FakeHttp(ticker=ticker)).get_ticker("BTCUSDT")
@@ -346,6 +347,8 @@ def test_halted_instrument_is_rejected_via_binance_symbol_status_filter():
     def handler(request):
         params = dict(request.url.params)
         seen.append((request.url.path, params))
+        if request.url.path.endswith("/time"):
+            return httpx.Response(200, json={"serverTime": 1735689700000})
         if (request.url.path.endswith("bookTicker") and params.get("symbol") == "BTCUSDT"
                 and params.get("symbolStatus") == "TRADING"):
             return httpx.Response(400, json={"code": -1220, "msg": "Symbol does not match status"})
@@ -354,7 +357,7 @@ def test_halted_instrument_is_rejected_via_binance_symbol_status_filter():
             return httpx.Response(200, json={"symbol": symbol, "bidPrice": "99.5", "askPrice": "100.5"})
         return httpx.Response(200, json={
             "symbol": symbol, "lastPrice": "100", "priceChangePercent": "0", "volume": "10",
-            "quoteVolume": "1000", "highPrice": "110", "lowPrice": "90",
+            "quoteVolume": "1000", "highPrice": "110", "lowPrice": "90", "closeTime": 1735689699000,
         })
 
     async def run():
@@ -389,12 +392,14 @@ def test_rate_limit_retry_after_blocks_followup_requests_and_recovers(monkeypatc
         if clock.now < 1_120:
             return httpx.Response(429, headers={"Retry-After": "120"}, json={"code": -1003, "msg": "rate limit"})
         params = dict(request.url.params)
+        if request.url.path.endswith("/time"):
+            return httpx.Response(200, json={"serverTime": 1735689700000})
         symbol = params.get("symbol", "BTCUSDT")
         if request.url.path.endswith("bookTicker"):
             return httpx.Response(200, json={"symbol": symbol, "bidPrice": "99.5", "askPrice": "100.5"})
         return httpx.Response(200, json={
             "symbol": symbol, "lastPrice": "100", "priceChangePercent": "0", "volume": "10",
-            "quoteVolume": "1000", "highPrice": "110", "lowPrice": "90",
+            "quoteVolume": "1000", "highPrice": "110", "lowPrice": "90", "closeTime": 1735689699000,
         })
 
     async def run():
@@ -560,4 +565,207 @@ def test_prices_route_returns_aggregated_state_and_malformed_payload_is_controll
         assert snapshot.json()["last_cycle_success"] is False
         assert malformed.status_code==503
         assert "перевірені дані" in malformed.json()["detail"]
+    asyncio.run(run())
+
+
+def test_ticker_close_time_uses_exchange_clock_to_reject_stale_market_data():
+    async def run():
+        fresh_time = 1_735_689_700_000
+        fresh = await BinancePublicClient(FakeHttp(server_time=fresh_time)).get_ticker("BTCUSDT")
+        assert fresh["exchange_close_time_ms"] == fresh_time - 1000
+        assert fresh["exchange_close_age_seconds"] == 1.0
+        assert fresh["event_time_ms"] is None
+
+        stale_ticker = {
+            "symbol": "BTCUSDT", "lastPrice": "100", "priceChangePercent": "0",
+            "volume": "10", "quoteVolume": "1000", "highPrice": "110", "lowPrice": "90",
+            "closeTime": fresh_time - 86_400_000,
+        }
+        with pytest.raises(BinanceAPIError, match="застаріла: вік 86400.0 с"):
+            await BinancePublicClient(FakeHttp(ticker=stale_ticker, server_time=fresh_time)).get_ticker("BTCUSDT")
+
+        # One exchange-time read is shared by all five concurrent quote requests.
+        fake = FakeHttp(server_time=fresh_time)
+        snapshot = await MarketService(BinancePublicClient(fake)).snapshot()
+        assert snapshot["status"] == "CONNECTED"
+        assert sum(path.endswith("/time") for path, _ in fake.calls) == 1
+
+        class StaleTickerHttp(FakeHttp):
+            async def get(self, path, params=None):
+                if "24hr" in path:
+                    symbol = (params or {}).get("symbol", "BTCUSDT")
+                    return FakeResponse({
+                        "symbol": symbol, "lastPrice": "100", "priceChangePercent": "0",
+                        "volume": "10", "quoteVolume": "1000", "highPrice": "110", "lowPrice": "90",
+                        "closeTime": fresh_time - 86_400_000,
+                    })
+                return await super().get(path, params)
+
+        stale_snapshot = await MarketService(BinancePublicClient(StaleTickerHttp(server_time=fresh_time))).snapshot()
+        assert stale_snapshot["status"] == "DISCONNECTED"
+        assert stale_snapshot["quotes_received"] == 0
+        assert all(quote["status"] == "UNAVAILABLE" for quote in stale_snapshot["quotes"])
+        assert all("застаріла" in quote["error"] for quote in stale_snapshot["quotes"])
+
+    asyncio.run(run())
+
+
+def test_candle_snapshot_reports_counts_age_and_rejects_empty_short_or_stale_data():
+    from backend.app.market import CandleDataQualityError
+
+    interval_ms = 60_000
+    latest_open = 1_735_689_600_000
+
+    def rows(count):
+        return [
+            [latest_open - (count - index - 1) * interval_ms, "100", "105", "99", "102", "12",
+             latest_open - (count - index - 1) * interval_ms + interval_ms - 1]
+            for index in range(count)
+        ]
+
+    async def run():
+        expected_server_time = latest_open + interval_ms + 10_000
+        snapshot = await BinancePublicClient(FakeHttp(
+            server_time=expected_server_time, candles=rows(10),
+        ))._get_candle_snapshot("BTCUSDT", "1m", 10)
+        assert snapshot["status"] == "FRESH"
+        assert snapshot["expected_count"] == snapshot["received_count"] == 10
+        assert snapshot["latest_age_seconds"] == 10.001
+        assert snapshot["stale_after_seconds"] == 60.25
+
+        for payload, expected_code, expected_received in [
+            ([], "EMPTY", 0),
+            (rows(9), "INCOMPLETE", 9),
+        ]:
+            with pytest.raises(CandleDataQualityError) as captured:
+                await BinancePublicClient(FakeHttp(
+                    server_time=expected_server_time, candles=payload,
+                ))._get_candle_snapshot("BTCUSDT", "1m", 10)
+            error = captured.value
+            assert error.code == expected_code
+            assert error.expected_count == 10
+            assert error.received_count == expected_received
+
+        for intervals_old in (2, 1440):
+            old_server_time = latest_open + interval_ms + intervals_old * interval_ms
+            with pytest.raises(CandleDataQualityError) as captured:
+                await BinancePublicClient(FakeHttp(
+                    server_time=old_server_time, candles=rows(10),
+                ))._get_candle_snapshot("BTCUSDT", "1m", 10)
+            error = captured.value
+            assert error.code == "STALE"
+            assert error.expected_count == error.received_count == 10
+            assert error.latest_age_seconds == intervals_old * 60 + 0.001
+
+        one_interval_old_server_time = latest_open + interval_ms + interval_ms
+        one_interval_old = await BinancePublicClient(FakeHttp(
+            server_time=one_interval_old_server_time, candles=rows(10),
+        ))._get_candle_snapshot("BTCUSDT", "1m", 10)
+        assert one_interval_old["latest_age_seconds"] == 60.001
+        assert one_interval_old["status"] == "FRESH"
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    ("quality_status", "expected_count", "received_count", "latest_age_seconds", "detail"),
+    [
+        ("STALE", 90, 90, 86400.0, "Застарілі свічки: вік 86400.0 с."),
+        ("EMPTY", 90, 0, None, "Binance повернув порожній набір свічок."),
+        ("INCOMPLETE", 90, 1, 0.0, "Неповна або неочікувана кількість свічок: отримано 1 з 90."),
+    ],
+)
+def test_candle_quality_errors_return_explicit_api_diagnostics(
+    monkeypatch, quality_status, expected_count, received_count, latest_age_seconds, detail,
+):
+    from backend.app import main as main_module
+    from backend.app.market import CandleDataQualityError
+
+    class QualityClient:
+        async def _get_candle_snapshot(self, symbol, interval, limit):
+            raise CandleDataQualityError(
+                quality_status, detail, expected_count=expected_count,
+                received_count=received_count, latest_age_seconds=latest_age_seconds,
+            )
+
+    class QualityService:
+        client = QualityClient()
+
+    monkeypatch.setattr(main_module, "service", QualityService())
+    monkeypatch.setenv("SESSION_TOKEN", "test-secret")
+
+    async def run():
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.get(
+                "/api/market/candles/BTCUSDT?interval=1m&limit=90",
+                headers={"x-session-token": "test-secret"},
+            )
+        assert response.status_code == 503
+        assert response.json() == {
+            "detail": detail,
+            "quality_status": quality_status,
+            "expected_count": expected_count,
+            "received_count": received_count,
+            "latest_age_seconds": latest_age_seconds,
+        }
+
+    asyncio.run(run())
+
+
+def test_candles_route_returns_freshness_age_and_expected_counts(monkeypatch):
+    from backend.app import main as main_module
+
+    interval_ms = 60_000
+    latest_open = 1_735_689_600_000
+    rows = [
+        [latest_open - (9 - index) * interval_ms, "100", "105", "99", "102", "12",
+         latest_open - (9 - index) * interval_ms + interval_ms - 1]
+        for index in range(10)
+    ]
+    exchange_time = latest_open + interval_ms + 10_000
+    monkeypatch.setattr(
+        main_module, "service",
+        MarketService(BinancePublicClient(FakeHttp(server_time=exchange_time, candles=rows))),
+    )
+    monkeypatch.setenv("SESSION_TOKEN", "test-secret")
+
+    async def run():
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.get(
+                "/api/market/candles/BTCUSDT?interval=1m&limit=10",
+                headers={"x-session-token": "test-secret"},
+            )
+        assert response.status_code == 200
+        payload = response.json()
+        assert payload["status"] == "FRESH"
+        assert payload["expected_count"] == payload["received_count"] == len(payload["candles"]) == 10
+        assert payload["latest_age_seconds"] == 10.001
+        assert payload["stale_after_seconds"] == 60.25
+
+    asyncio.run(run())
+
+
+def test_single_ticker_route_surfaces_stale_exchange_age(monkeypatch):
+    from backend.app import main as main_module
+
+    server_time = 1_735_689_700_000
+    stale_ticker = {
+        "symbol": "BTCUSDT", "lastPrice": "100", "priceChangePercent": "0",
+        "volume": "10", "quoteVolume": "1000", "highPrice": "110", "lowPrice": "90",
+        "closeTime": server_time - 86_400_000,
+    }
+    monkeypatch.setattr(
+        main_module, "service",
+        MarketService(BinancePublicClient(FakeHttp(ticker=stale_ticker, server_time=server_time))),
+    )
+    monkeypatch.setenv("SESSION_TOKEN", "test-secret")
+
+    async def run():
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.get(
+                "/api/market/prices/BTCUSDT", headers={"x-session-token": "test-secret"},
+            )
+        assert response.status_code == 503
+        assert "застаріла: вік 86400.0 с" in response.json()["detail"]
+
     asyncio.run(run())
