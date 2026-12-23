@@ -8,8 +8,8 @@ close-all) are never blocked here — `evaluate_exit` documents that rule
 explicitly for future automated paths.
 
 Scope of step 1 (Master Specification §22 defaults, editable):
-- risk per trade 0.5% (checked once stop-loss orders exist; dormant for
-  manual trades without a stop — see `proposed_risk_usdt`),
+- risk per trade 0.5% (checked from the stop-loss distance when a buy or
+  protective order carries a stop; dormant for stop-less manual trades),
 - daily loss limit 2% of day-start equity,
 - max drawdown 10% from the high-water mark,
 - at most 3 simultaneous positions, Spot leverage 1x,
@@ -142,9 +142,9 @@ def evaluate_entry(
     """Decide whether a NEW paper entry may increase exposure right now.
 
     `proposed_risk_usdt` is the stop-loss based risk (distance to stop x
-    quantity). Manual trades of Stage 05 have no stop yet, so callers pass
-    None and the per-trade check stays dormant until the SL/TP substep;
-    the status payload reports that basis honestly.
+    quantity). Buys without a stop pass None and stay dormant for this
+    check; buys/protective orders with a stop are gated by it. The status
+    payload reports that basis honestly (`STOP_LOSS_DISTANCE_WHEN_SET`).
     """
     codes: list[str] = []
     reasons: list[str] = []

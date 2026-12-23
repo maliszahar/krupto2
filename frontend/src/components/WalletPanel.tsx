@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertCircle, CheckCircle2, RefreshCw, ShieldCheck, Wallet } from 'lucide-react';
-import { api, fmt, type Price, type RiskCloseAllResult, type RiskStatus, type WalletStatus } from '../lib/api';
+import { api, fmt, type Price, type ProtectiveOrderInfo, type RiskCloseAllResult, type RiskStatus, type WalletStatus } from '../lib/api';
 
 const AMOUNT_PATTERN = /^\d+(\.\d+)?$/;
 const PRESETS = ['100', '500', '1000'];
@@ -48,6 +48,15 @@ export function WalletPanel() {
   const [dailyPct, setDailyPct] = useState('0.02');
   const [drawdownPct, setDrawdownPct] = useState('0.10');
   const [maxPos, setMaxPos] = useState('3');
+  const [orders, setOrders] = useState<ProtectiveOrderInfo[]>([]);
+  const [protBusy, setProtBusy] = useState(false);
+  const [protNote, setProtNote] = useState<string | null>(null);
+  const [protLoadError, setProtLoadError] = useState<string | null>(null);
+  const [protSymbol, setProtSymbol] = useState('BTCUSDT');
+  const [protSl, setProtSl] = useState('');
+  const [protTp, setProtTp] = useState('');
+  const [buyStop, setBuyStop] = useState('');
+  const [buyTp, setBuyTp] = useState('');
 
   const applyRisk = useCallback((data: RiskStatus) => {
     setRisk(data);
@@ -65,6 +74,54 @@ export function WalletPanel() {
       setRiskError(errorText(cause, 'Не вдалося прочитати стан ризиків.'));
     }
   }, [applyRisk]);
+
+  const loadProtective = useCallback(async () => {
+    try {
+      setOrders((await api.protectiveStatus()).orders);
+      setProtLoadError(null);
+    } catch (cause) {
+      setProtLoadError(errorText(cause, 'Не вдалося прочитати захисні ордери.'));
+    }
+  }, []);
+
+  // SL/TP спрацювання: перевірка при відкритті сторінки гаманця та кожні 30 с,
+  // доки ця сторінка відкрита. Виконання — тільки на backend за свіжим Bid.
+  const evaluateProtective = useCallback(async () => {
+    try {
+      const data = await api.protectiveEvaluate();
+      const parts: string[] = [];
+      if (data.executed.length > 0) {
+        const names = data.executed.map(item =>
+          `${item.symbol} (${item.trigger === 'STOP_LOSS' ? 'стоп-лос' : 'тейк-профіт'} за ${fmt(item.trade.price, 2)} USDT)`,
+        ).join('; ');
+        parts.push(`Спрацював захисний продаж: ${names}.`);
+      }
+      if (data.failed.length > 0) {
+        parts.push(`Не вдалося перевірити: ${data.failed.map(item => `${item.symbol} — ${item.detail}`).join('; ')}`);
+      }
+      if (parts.length > 0) setProtNote(parts.join(' '));
+      if (data.executed.length > 0) {
+        setStatus(await api.walletStatus());
+        void loadRisk();
+      }
+      void loadProtective();
+    } catch { /* backend недоступний на цій сторінці — перевірка пропускається мовчки */ }
+  }, [loadProtective, loadRisk]);
+
+  useEffect(() => {
+    void loadProtective();
+    void evaluateProtective();
+    const timer = window.setInterval(() => { void evaluateProtective(); }, 30000);
+    return () => window.clearInterval(timer);
+  }, [evaluateProtective, loadProtective]);
+
+  useEffect(() => {
+    const positions = status?.positions ?? [];
+    if (positions.length === 0) return;
+    setProtSymbol(previous => (positions.some(position => position.symbol === previous)
+      ? previous
+      : positions[0].symbol));
+  }, [status?.positions]);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -98,6 +155,14 @@ export function WalletPanel() {
         : 'Кількість для продажу має бути додатним числом, наприклад 0.05.');
       return;
     }
+    if (side === 'BUY') {
+      const stopText = buyStop.trim();
+      const takeText = buyTp.trim();
+      if ((stopText && !AMOUNT_PATTERN.test(stopText)) || (takeText && !AMOUNT_PATTERN.test(takeText))) {
+        setError('Стоп-лос і тейк-профіт мають бути додатними числами, наприклад 99500 і 102000, або порожніми.');
+        return;
+      }
+    }
     if (side === 'SELL') {
       await executeSellAll(tradeSymbol, value);
       return;
@@ -106,7 +171,10 @@ export function WalletPanel() {
     setError(null);
     setTradeResult(null);
     try {
-      const result = await api.walletBuy(tradeSymbol, value, tradeKeyRef.current);
+      const result = await api.walletBuy(
+        tradeSymbol, value, tradeKeyRef.current,
+        buyStop.trim() || undefined, buyTp.trim() || undefined,
+      );
       tradeKeyRef.current = crypto.randomUUID();
       setTradeResult(
         `${result.side === 'BUY' ? 'Куплено' : 'Продано'} ${fmt(result.quantity, 8)} ${result.symbol} ` +
@@ -116,6 +184,7 @@ export function WalletPanel() {
       setStatus(await api.walletStatus());
       void loadPrices();
       void loadRisk();
+      void loadProtective();
     } catch (cause) {
       setError(errorText(cause, 'Не вдалося виконати віртуальну угоду.'));
     } finally {
@@ -140,6 +209,7 @@ export function WalletPanel() {
       setStatus(await api.walletStatus());
       void loadPrices();
       void loadRisk();
+      void loadProtective();
     } catch (cause) {
       setError(errorText(cause, 'Не вдалося продати позицію.'));
     } finally {
@@ -199,6 +269,44 @@ export function WalletPanel() {
     }
   };
 
+  const placeProtective = async () => {
+    const stopText = protSl.trim();
+    const takeText = protTp.trim();
+    if (!stopText && !takeText) {
+      setProtNote('Вкажіть щонайменше стоп-лос або тейк-профіт.');
+      return;
+    }
+    if ((stopText && !AMOUNT_PATTERN.test(stopText)) || (takeText && !AMOUNT_PATTERN.test(takeText))) {
+      setProtNote('Стоп-лос і тейк-профіт мають бути додатними числами, наприклад 440 і 460.');
+      return;
+    }
+    setProtBusy(true);
+    setProtNote(null);
+    try {
+      const data = await api.protectivePlace(protSymbol, stopText || null, takeText || null);
+      setOrders(data.orders);
+      setProtNote(`Захисний ордер для ${protSymbol} встановлено.`);
+    } catch (cause) {
+      setProtNote(errorText(cause, 'Не вдалося встановити захисний ордер.'));
+    } finally {
+      setProtBusy(false);
+    }
+  };
+
+  const cancelProtective = async (symbol: string) => {
+    setProtBusy(true);
+    setProtNote(null);
+    try {
+      await api.protectiveCancel(symbol);
+      setProtNote(`Захисний ордер для ${symbol} скасовано.`);
+      void loadProtective();
+    } catch (cause) {
+      setProtNote(errorText(cause, 'Не вдалося скасувати захисний ордер.'));
+    } finally {
+      setProtBusy(false);
+    }
+  };
+
   const createAccount = async () => {
     const value = amount.trim();
     if (!AMOUNT_PATTERN.test(value) || !(Number(value) > 0)) {
@@ -210,6 +318,7 @@ export function WalletPanel() {
     try {
       setStatus(await api.walletInitialize(value));
       void loadRisk();
+      void loadProtective();
     } catch (cause) {
       setError(errorText(cause, 'Не вдалося створити віртуальний рахунок.'));
     } finally {
@@ -218,6 +327,7 @@ export function WalletPanel() {
   };
 
   const selectedPosition = status?.positions.find(position => position.symbol === tradeSymbol);
+  const orderFor = (symbol: string) => orders.find(order => order.symbol === symbol);
 
   return (
     <section className="panel wallet-panel" aria-label="Віртуальний гаманець">
@@ -314,23 +424,75 @@ export function WalletPanel() {
           {status.positions.length > 0 && (
             <div className="wallet-positions">
               <h3>Відкриті позиції</h3>
-              {status.positions.map(position => (
-                <div key={position.symbol} className="wallet-position">
-                  <b>{position.symbol}</b>
-                  <span>{fmt(position.quantity, 8)} · середня ціна купівлі {position.average_cost_usdt ? `${fmt(position.average_cost_usdt, 2)} USDT` : '—'}</span>
-                  <span>собівартість {fmt(position.cost_usdt, 4)} USDT</span>
-                  <button
-                    type="button"
-                    className="wallet-position-sellall"
-                    disabled={tradeBusy}
-                    onClick={() => void executeSellAll(position.symbol, position.quantity)}
-                  >
-                    Продати все
-                  </button>
-                </div>
-              ))}
+              {status.positions.map(position => {
+                const order = orderFor(position.symbol);
+                return (
+                  <div key={position.symbol} className="wallet-position">
+                    <b>{position.symbol}</b>
+                    <span>{fmt(position.quantity, 8)} · середня ціна купівлі {position.average_cost_usdt ? `${fmt(position.average_cost_usdt, 2)} USDT` : '—'}</span>
+                    <span>собівартість {fmt(position.cost_usdt, 4)} USDT</span>
+                    <span>
+                      {order
+                        ? `стоп ${order.stop_loss_price ? fmt(order.stop_loss_price, 2) : '—'} · тейк ${order.take_profit_price ? fmt(order.take_profit_price, 2) : '—'}`
+                        : 'без захисного ордера'}
+                    </span>
+                    {order && (
+                      <button
+                        type="button"
+                        className="wallet-position-cancel"
+                        disabled={protBusy}
+                        onClick={() => void cancelProtective(position.symbol)}
+                      >
+                        Скасувати SL/TP
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="wallet-position-sellall"
+                      disabled={tradeBusy}
+                      onClick={() => void executeSellAll(position.symbol, position.quantity)}
+                    >
+                      Продати все
+                    </button>
+                  </div>
+                );
+              })}
             </div>
           )}
+
+          <div className="wallet-protective">
+            <h3>Захисний стоп / тейк (SL/TP)</h3>
+            <p className="wallet-note">
+              Якщо свіжий Bid перетне стоп-лос або тейк-профіт, програма продасть усю позицію
+              за ринковою ціною. Перевірка спрацювання — при відкритті цієї сторінки, кожні
+              30 секунд, поки сторінка відкрита, та кнопкою вручну. Стоп обмежує ризик
+              позиції лімітом 0.5% від капіталу.
+            </p>
+            <div className="wallet-protective-row">
+              <label className="wallet-trade-field">
+                <span>Монета позиції</span>
+                <select value={protSymbol} onChange={event => setProtSymbol(event.target.value)} aria-label="Монета для захисного ордера">
+                  {status.positions.map(position => <option key={position.symbol} value={position.symbol}>{position.symbol}</option>)}
+                </select>
+              </label>
+              <label className="wallet-trade-field">
+                <span>Стоп-лос</span>
+                <input type="text" inputMode="decimal" value={protSl} onChange={event => setProtSl(event.target.value)} placeholder="необов'язково" aria-label="Ціна стоп-лосу" />
+              </label>
+              <label className="wallet-trade-field">
+                <span>Тейк-профіт</span>
+                <input type="text" inputMode="decimal" value={protTp} onChange={event => setProtTp(event.target.value)} placeholder="необов'язково" aria-label="Ціна тейк-профіту" />
+              </label>
+              <button type="button" disabled={protBusy || status.positions.length === 0} onClick={() => void placeProtective()}>Встановити</button>
+              <button type="button" disabled={protBusy || !orderFor(protSymbol)} onClick={() => void cancelProtective(protSymbol)}>Скасувати ордер</button>
+              <button type="button" disabled={protBusy} onClick={() => void evaluateProtective()}>Перевірити спрацювання</button>
+            </div>
+            {status.positions.length === 0 && (
+              <p className="wallet-note">Відкритих позицій немає — спочатку купіть монету.</p>
+            )}
+            {protLoadError && <p className="wallet-note">Захисні ордери недоступні: {protLoadError}</p>}
+            {protNote && <p className="wallet-result">{protNote}</p>}
+          </div>
 
           <div className="wallet-trade">
             <h3>Купівля / продаж (віртуально, за ринковою ціною)</h3>
@@ -361,6 +523,24 @@ export function WalletPanel() {
                 />
               </label>
             </div>
+            {side === 'BUY' && (
+              <>
+                <div className="wallet-trade-row">
+                  <label className="wallet-trade-field">
+                    <span>Стоп-лос (необов'язково)</span>
+                    <input type="text" inputMode="decimal" value={buyStop} onChange={event => setBuyStop(event.target.value)} placeholder="напр. 99500" aria-label="Стоп-лос для цієї купівлі" />
+                  </label>
+                  <label className="wallet-trade-field">
+                    <span>Тейк-профіт (необов'язково)</span>
+                    <input type="text" inputMode="decimal" value={buyTp} onChange={event => setBuyTp(event.target.value)} placeholder="напр. 102000" aria-label="Тейк-профіт для цієї купівлі" />
+                  </label>
+                </div>
+                <p className="wallet-price-hint">
+                  Стоп має бути нижче ціни купівлі, тейк — вище. Ризик за стопом не має перевищувати
+                  0.5% капіталу, інакше модуль ризиків заблокує купівлю.
+                </p>
+              </>
+            )}
             <p className="wallet-price-hint">
               {prices[tradeSymbol]?.status === 'TIME_UNVERIFIED' && prices[tradeSymbol]?.price
                 ? `Остання свіжа ціна ${tradeSymbol}: ${fmt(prices[tradeSymbol].price, 2)} USDT`
@@ -489,8 +669,8 @@ export function WalletPanel() {
                 <button type="button" disabled={riskBusy} onClick={() => void saveRiskSettings()}>Зберегти ліміти</button>
               </div>
               <p className="wallet-note">
-                Частки: 0.005 = 0.5%, 0.02 = 2%, 0.10 = 10%. Ризик на угоду за стоп-лосом запрацює
-                у наступному підкроці (SL/TP); зараз діють денний ліміт, просадка та кількість позицій.
+                Частки: 0.005 = 0.5%, 0.02 = 2%, 0.10 = 10%. Ризик на угоду рахується від відстані
+                до стоп-лосу, коли стоп встановлено (при купівлі або окремим SL/TP вище).
               </p>
               {riskNote && <p className="wallet-result">{riskNote}</p>}
             </div>

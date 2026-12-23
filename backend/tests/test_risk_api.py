@@ -88,7 +88,7 @@ def test_risk_status_defaults_before_and_after_init(risk_client):
     assert before_body["config"]["daily_loss_limit_pct"] == "0.02"
     assert before_body["config"]["max_drawdown_pct"] == "0.10"
     assert before_body["config"]["max_positions"] == 3
-    assert before_body["per_trade_risk_basis"] == "STOP_LOSS_NOT_SET_YET"
+    assert before_body["per_trade_risk_basis"] == "STOP_LOSS_DISTANCE_WHEN_SET"
 
     after_body = after.json()
     assert after_body["initialized"] is True

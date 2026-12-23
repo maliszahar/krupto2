@@ -12,6 +12,7 @@ const ALLOWED_API_ROUTES = [
   /^\/api\/market\/candles\/(BTCUSDT|ETHUSDT|SOLUSDT|BNBUSDT|XRPUSDT)\?interval=(1m|3m|5m|15m|30m|1h|2h|4h|1d)&limit=([1-9]\d|[1-4]\d{2}|500)$/,
   /^\/api\/wallet\/status$/,
   /^\/api\/risk\/status$/,
+  /^\/api\/protective\/status$/,
 ];
 
 // Дозволені POST лише для віртуального paper-гаманця (Stage 05):
@@ -24,6 +25,9 @@ const ALLOWED_POST_API_ROUTES = [
   /^\/api\/wallet\/trades\/sell$/,
   /^\/api\/risk\/settings$/,
   /^\/api\/risk\/emergency$/,
+  /^\/api\/protective\/orders$/,
+  /^\/api\/protective\/cancel$/,
+  /^\/api\/protective\/evaluate$/,
 ];
 
 const RISK_EMERGENCY_ACTIONS = new Set([
@@ -48,6 +52,27 @@ function isAllowedRiskPostBody(route, body) {
   return false;
 }
 
+// Тіло POST захисних ордерів SL/TP (Stage 06 крок 2): точні поля.
+function isAllowedProtectivePostBody(route, body) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return false;
+  const keys = Object.keys(body);
+  if (route === '/api/protective/orders') {
+    const allowedKeys = new Set(['symbol', 'stop_loss_price', 'take_profit_price']);
+    if (!keys.includes('symbol') || !keys.every(key => allowedKeys.has(key))) return false;
+    if (!('stop_loss_price' in body) && !('take_profit_price' in body)) return false;
+    return WALLET_SYMBOL_PATTERN.test(body.symbol ?? '')
+      && (body.stop_loss_price === undefined || isWalletAmount(body.stop_loss_price))
+      && (body.take_profit_price === undefined || isWalletAmount(body.take_profit_price));
+  }
+  if (route === '/api/protective/cancel') {
+    return keys.length === 1 && keys[0] === 'symbol' && WALLET_SYMBOL_PATTERN.test(body.symbol ?? '');
+  }
+  if (route === '/api/protective/evaluate') {
+    return keys.length === 0;
+  }
+  return false;
+}
+
 const WALLET_SYMBOL_PATTERN = /^(BTCUSDT|ETHUSDT|SOLUSDT|BNBUSDT|XRPUSDT)$/;
 const WALLET_AMOUNT_PATTERN = /^\d+(\.\d+)?$/;
 const WALLET_KEY_PATTERN = /^[A-Za-z0-9:_-]{1,128}$/;
@@ -64,10 +89,16 @@ function isAllowedWalletPostBody(route, body) {
     return keys === 'amount_usdt' && isWalletAmount(body.amount_usdt);
   }
   if (route === '/api/wallet/trades/buy') {
-    return keys === 'amount_usdt,idempotency_key,symbol'
-      && WALLET_SYMBOL_PATTERN.test(body.symbol ?? '')
+    // Stage 06 step 2: optional stop_loss_price / take_profit_price levels.
+    const allowedKeys = new Set(['amount_usdt', 'idempotency_key', 'symbol', 'stop_loss_price', 'take_profit_price']);
+    const presentKeys = Object.keys(body);
+    if (!presentKeys.every(key => allowedKeys.has(key))) return false;
+    if (!['amount_usdt', 'idempotency_key', 'symbol'].every(key => presentKeys.includes(key))) return false;
+    return WALLET_SYMBOL_PATTERN.test(body.symbol ?? '')
       && isWalletAmount(body.amount_usdt)
-      && WALLET_KEY_PATTERN.test(body.idempotency_key ?? '');
+      && WALLET_KEY_PATTERN.test(body.idempotency_key ?? '')
+      && (body.stop_loss_price === undefined || isWalletAmount(body.stop_loss_price))
+      && (body.take_profit_price === undefined || isWalletAmount(body.take_profit_price));
   }
   if (route === '/api/wallet/trades/sell') {
     return keys === 'idempotency_key,quantity,symbol'
@@ -175,4 +206,4 @@ function restartDelayMs(attemptIndex) {
   return Math.min(16000, 1000 * (2 ** attemptIndex));
 }
 
-module.exports = { isAllowedApiRoute, isAllowedPostApiRoute, isAllowedWalletPostBody, isAllowedRiskPostBody, isAllowedNavigation, restartDelayMs, buildDevelopmentCsp, parseUvicornBoundPort, readinessMatchesSpawnedProcess, readinessRequestSignature, readinessResponseProof, verifyBackendReadiness, formatLocalApiError };
+module.exports = { isAllowedApiRoute, isAllowedPostApiRoute, isAllowedWalletPostBody, isAllowedRiskPostBody, isAllowedProtectivePostBody, isAllowedNavigation, restartDelayMs, buildDevelopmentCsp, parseUvicornBoundPort, readinessMatchesSpawnedProcess, readinessRequestSignature, readinessResponseProof, verifyBackendReadiness, formatLocalApiError };

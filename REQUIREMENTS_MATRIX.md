@@ -58,7 +58,7 @@
 | EXEC-002 | P0 / 05,08 | Partial fills, queue/market impact та безпечне скасування | NOT_STARTED | — |
 | RISK-002 | P0 / 06 | Нові входи зупиняються за лімітами; виходи доступні | TESTED | Купівля при порушенні → 403 із причинами; продаж і CLOSE_ALL не гейтяться; ідемпотентний replay не блокується; тести `test_risk_api.py` + `test_risk.py` (0.1.21). Windows UNVERIFIED |
 | RISK-003 | P0 / 06 | Daily loss, HWM drawdown, external flow adjustment | TESTED | Скоригований капітал (equity − external net) для денного якоря (Europe/Kyiv) і HWM; межові тести рівно на лімітах 2%/10% та зовнішніх рухів; у гаманці зовнішніх рухів після відкриття ще немає (механіка готова і протестована). Windows UNVERIFIED |
-| RISK-004 | P0 / 06 | Кореляція, відкриті ордери, ліквідність, stale/latency gates | NOT_STARTED | — |
+| RISK-004 | P0 / 06 | Кореляція, відкриті ордери, ліквідність, stale/latency gates | NOT_STARTED | Захисні SL/TP ордери (відкриті ордери) та stale-гейт виконання додані в 0.1.22; кореляція та ліквідність ще попереду |
 | DATA-004 | P0 / 07 | Chunked history, контроль диска/checksum/пропусків | NOT_STARTED | — |
 | DATA-005 | P0 / 07 | Online/offline однакові ознаки та доступність даних | NOT_STARTED | — |
 | BACKTEST-002 | P0 / 08 | Event-clock, повторний прогін відтворюваний | NOT_STARTED | — |

@@ -18,6 +18,10 @@ vi.mock('../lib/api', async importOriginal => {
       riskStatus: vi.fn(),
       riskSettings: vi.fn(),
       riskEmergency: vi.fn(),
+      protectiveStatus: vi.fn(),
+      protectivePlace: vi.fn(),
+      protectiveCancel: vi.fn(),
+      protectiveEvaluate: vi.fn(),
     },
   };
 });
@@ -62,6 +66,16 @@ beforeEach(() => {
     quotes: [], status: 'DISCONNECTED', symbols_total: 5, quotes_received: 0,
     quotes_cached: 0, quotes_stale: 0, last_cycle_success: false, event_time_verified: false,
   } as never);
+  mockedApi.protectiveStatus.mockResolvedValue({
+    initialized: true, mode: 'PAPER_ONLY',
+    orders: [{
+      symbol: 'BNBUSDT', stop_loss_price: '440', take_profit_price: '460',
+      reference_price: '452.90', created_at: '2026-12-23T00:00:00+00:00',
+      quantity: '0.22057871', average_cost_usdt: '452.90', fresh_bid: '453.10', state: 'MONITORING',
+    }],
+  } as never);
+  mockedApi.protectiveEvaluate.mockResolvedValue({ executed: [], failed: [], cleaned: [], mode: 'PAPER_ONLY' } as never);
+  mockedApi.protectiveCancel.mockResolvedValue({ symbol: 'BNBUSDT', removed: true, mode: 'PAPER_ONLY' } as never);
   mockedApi.riskStatus.mockResolvedValue(riskFixture as never);
   mockedApi.riskEmergency.mockImplementation(async (action: string) =>
     (action === 'STOP_ENTRIES' ? { ...riskFixture, entries_stopped: true } : riskFixture) as never);
@@ -112,5 +126,21 @@ describe('WalletPanel risk section (Stage 06 step 1)', () => {
     expect(mockedApi.riskEmergency).toHaveBeenCalledWith('STOP_ENTRIES');
     expect(container.textContent).toContain('Нові входи зупинено');
     expect(container.textContent).toContain('Входи зупинено');
+  });
+});
+
+describe('WalletPanel protective SL/TP (Stage 06 step 2)', () => {
+  it('shows SL/TP on the position row and cancels the order from there', async () => {
+    await act(async () => { root.render(<WalletPanel />); });
+    expect(container.textContent).toContain('Захисний стоп / тейк (SL/TP)');
+    expect(container.textContent).toContain('стоп 440.00 · тейк 460.00');
+
+    const cancelButton = [...container.querySelectorAll<HTMLButtonElement>('button')]
+      .find(button => button.textContent === 'Скасувати SL/TP');
+    expect(cancelButton).toBeTruthy();
+    await act(async () => { cancelButton!.click(); });
+
+    expect(mockedApi.protectiveCancel).toHaveBeenCalledWith('BNBUSDT');
+    expect(container.textContent).toContain('Захисний ордер для BNBUSDT скасовано.');
   });
 });

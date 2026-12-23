@@ -11,7 +11,7 @@ import { createServer } from 'vite';
 import { buildDevCommands, buildViteServerOptions, getLocalDevUrl } from '../scripts/dev-config.mjs';
 
 const require = createRequire(import.meta.url);
-const { isAllowedApiRoute, isAllowedPostApiRoute, isAllowedWalletPostBody, isAllowedRiskPostBody, isAllowedNavigation, restartDelayMs, buildDevelopmentCsp, parseUvicornBoundPort, readinessMatchesSpawnedProcess, readinessRequestSignature, readinessResponseProof, verifyBackendReadiness, formatLocalApiError } = require('../desktop/security.cjs');
+const { isAllowedApiRoute, isAllowedPostApiRoute, isAllowedWalletPostBody, isAllowedRiskPostBody, isAllowedProtectivePostBody, isAllowedNavigation, restartDelayMs, buildDevelopmentCsp, parseUvicornBoundPort, readinessMatchesSpawnedProcess, readinessRequestSignature, readinessResponseProof, verifyBackendReadiness, formatLocalApiError } = require('../desktop/security.cjs');
 const { requestLocalBackend } = require('../desktop/local-backend.cjs');
 const { registerSingleInstance } = require('../desktop/single-instance.cjs');
 const { waitForBoundPort } = require('../desktop/process-ready.cjs');
@@ -161,6 +161,12 @@ test('wallet POST bodies must contain exactly the expected fields', () => {
   assert.equal(isAllowedWalletPostBody('/api/wallet/trades/sell', { symbol: 'ETHUSDT', quantity: '0.5', idempotency_key: 'k-2' }), true);
   assert.equal(isAllowedWalletPostBody('/api/wallet/trades/buy', { symbol: 'DOGEUSDT', amount_usdt: '100', idempotency_key: 'k-1' }), false);
   assert.equal(isAllowedWalletPostBody('/api/wallet/trades/buy', { symbol: 'BTCUSDT', amount_usdt: '100', idempotency_key: 'k-1', admin: true }), false);
+  // Stage 06 крок 2: купівля може нести необов'язкові рівні SL/TP.
+  assert.equal(isAllowedWalletPostBody('/api/wallet/trades/buy', { symbol: 'BTCUSDT', amount_usdt: '100', idempotency_key: 'k-1', stop_loss_price: '99000' }), true);
+  assert.equal(isAllowedWalletPostBody('/api/wallet/trades/buy', { symbol: 'BTCUSDT', amount_usdt: '100', idempotency_key: 'k-1', stop_loss_price: '99000', take_profit_price: '101000' }), true);
+  assert.equal(isAllowedWalletPostBody('/api/wallet/trades/buy', { symbol: 'BTCUSDT', amount_usdt: '100', idempotency_key: 'k-1', stop_loss_price: '9.9e4' }), false);
+  assert.equal(isAllowedWalletPostBody('/api/wallet/trades/buy', { symbol: 'BTCUSDT', amount_usdt: '100', idempotency_key: 'k-1', stop_loss_price: 99000 }), false);
+  assert.equal(isAllowedWalletPostBody('/api/wallet/trades/sell', { symbol: 'BTCUSDT', quantity: '0.5', idempotency_key: 'k-1', stop_loss_price: '99000' }), false);
   assert.equal(isAllowedWalletPostBody('/api/wallet/trades/sell', { symbol: 'BTCUSDT', quantity: '1e3', idempotency_key: 'k-1' }), false);
   assert.equal(isAllowedWalletPostBody('/api/wallet/trades/sell', { symbol: 'BTCUSDT', quantity: '0.5', idempotency_key: 'bad key' }), false);
   assert.equal(isAllowedWalletPostBody('/api/wallet/initialize', { amount_usdt: 1000 }), false);
@@ -191,6 +197,31 @@ test('risk POST bodies must contain exactly the expected fields', () => {
   assert.equal(isAllowedRiskPostBody('/api/risk/emergency', { action: 'stop_entries' }), false);
   assert.equal(isAllowedRiskPostBody('/api/risk/emergency', { action: 'STOP_ENTRIES', force: true }), false);
   assert.equal(isAllowedRiskPostBody('/api/risk/emergency', null), false);
+});
+
+test('protective SL/TP routes (Stage 06 step 2) follow the same IPC allowlist pattern', () => {
+  assert.equal(isAllowedApiRoute('/api/protective/status'), true);
+  assert.equal(isAllowedPostApiRoute('/api/protective/orders'), true);
+  assert.equal(isAllowedPostApiRoute('/api/protective/cancel'), true);
+  assert.equal(isAllowedPostApiRoute('/api/protective/evaluate'), true);
+  assert.equal(isAllowedPostApiRoute('/api/protective/status'), false);
+  assert.equal(isAllowedApiRoute('/api/protective/orders'), false);
+  assert.equal(isAllowedPostApiRoute('/api/protective/orders/1'), false);
+});
+
+test('protective POST bodies must contain exactly the expected fields', () => {
+  assert.equal(isAllowedProtectivePostBody('/api/protective/orders', { symbol: 'BTCUSDT', stop_loss_price: '99000' }), true);
+  assert.equal(isAllowedProtectivePostBody('/api/protective/orders', { symbol: 'BTCUSDT', take_profit_price: '101000' }), true);
+  assert.equal(isAllowedProtectivePostBody('/api/protective/orders', { symbol: 'BTCUSDT', stop_loss_price: '99000', take_profit_price: '101000' }), true);
+  assert.equal(isAllowedProtectivePostBody('/api/protective/orders', { symbol: 'BTCUSDT' }), false);
+  assert.equal(isAllowedProtectivePostBody('/api/protective/orders', { symbol: 'DOGEUSDT', stop_loss_price: '99000' }), false);
+  assert.equal(isAllowedProtectivePostBody('/api/protective/orders', { symbol: 'BTCUSDT', stop_loss_price: '9.9e4' }), false);
+  assert.equal(isAllowedProtectivePostBody('/api/protective/orders', { symbol: 'BTCUSDT', stop_loss_price: '99000', force: true }), false);
+  assert.equal(isAllowedProtectivePostBody('/api/protective/cancel', { symbol: 'ETHUSDT' }), true);
+  assert.equal(isAllowedProtectivePostBody('/api/protective/cancel', { symbol: 'ETHUSDT', stop_loss_price: '1' }), false);
+  assert.equal(isAllowedProtectivePostBody('/api/protective/evaluate', {}), true);
+  assert.equal(isAllowedProtectivePostBody('/api/protective/evaluate', { symbol: 'BTCUSDT' }), false);
+  assert.equal(isAllowedProtectivePostBody('/api/protective/evaluate', null), false);
 });
 
 test('local API errors show actionable validation messages instead of generic server details', () => {

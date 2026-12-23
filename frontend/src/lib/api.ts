@@ -116,6 +116,28 @@ export type RiskCloseAllResult = {
   failed: { symbol: string; detail: string }[];
   mode: string;
 };
+export type ProtectiveOrderInfo = {
+  symbol: string;
+  stop_loss_price: string | null;
+  take_profit_price: string | null;
+  reference_price: string;
+  created_at: string;
+  quantity: string | null;
+  average_cost_usdt: string | null;
+  fresh_bid: string | null;
+  state: string;
+};
+export type ProtectiveStatus = {
+  initialized: boolean;
+  orders: ProtectiveOrderInfo[];
+  mode: string;
+};
+export type ProtectiveEvaluateResult = {
+  executed: { symbol: string; trigger: string; trade: PaperTradeResult }[];
+  failed: { symbol: string; detail: string }[];
+  cleaned: { symbol: string; reason: string }[];
+  mode: string;
+};
 declare global { interface Window { marketApi?: { request: (path: string) => Promise<unknown>; post?: (path: string, body: unknown) => Promise<unknown> } } }
 
 export function formatApiError(status: number, body: unknown): string {
@@ -162,14 +184,27 @@ export const api = {
   candles: (symbol:string, interval:string) => get<CandleSnapshot>(`/api/market/candles/${symbol}?interval=${interval}&limit=90`),
   walletStatus: () => get<WalletStatus>('/api/wallet/status'),
   walletInitialize: (amountUsdt:string) => post<WalletStatus>('/api/wallet/initialize', {amount_usdt: amountUsdt}),
-  walletBuy: (symbol:string, amountUsdt:string, idempotencyKey:string) =>
-    post<PaperTradeResult>('/api/wallet/trades/buy', {symbol, amount_usdt: amountUsdt, idempotency_key: idempotencyKey}),
+  walletBuy: (symbol:string, amountUsdt:string, idempotencyKey:string, stopLossPrice?:string, takeProfitPrice?:string) =>
+    post<PaperTradeResult>('/api/wallet/trades/buy', {
+      symbol, amount_usdt: amountUsdt, idempotency_key: idempotencyKey,
+      ...(stopLossPrice ? {stop_loss_price: stopLossPrice} : {}),
+      ...(takeProfitPrice ? {take_profit_price: takeProfitPrice} : {}),
+    }),
   walletSell: (symbol:string, quantity:string, idempotencyKey:string) =>
     post<PaperTradeResult>('/api/wallet/trades/sell', {symbol, quantity, idempotency_key: idempotencyKey}),
   riskStatus: () => get<RiskStatus>('/api/risk/status'),
   riskSettings: (riskPerTradePct:string, dailyLossLimitPct:string, maxDrawdownPct:string, maxPositions:number) =>
     post<RiskStatus>('/api/risk/settings', {risk_per_trade_pct: riskPerTradePct, daily_loss_limit_pct: dailyLossLimitPct, max_drawdown_pct: maxDrawdownPct, max_positions: maxPositions}),
   riskEmergency: async <T>(action:string) => post<T>('/api/risk/emergency', {action}),
+  protectiveStatus: () => get<ProtectiveStatus>('/api/protective/status'),
+  protectivePlace: (symbol:string, stopLossPrice:string|null, takeProfitPrice:string|null) =>
+    post<ProtectiveStatus>('/api/protective/orders', {
+      symbol,
+      ...(stopLossPrice ? {stop_loss_price: stopLossPrice} : {}),
+      ...(takeProfitPrice ? {take_profit_price: takeProfitPrice} : {}),
+    }),
+  protectiveCancel: (symbol:string) => post<{symbol:string;removed:boolean;mode:string}>('/api/protective/cancel', {symbol}),
+  protectiveEvaluate: () => post<ProtectiveEvaluateResult>('/api/protective/evaluate', {}),
 };
 export function fmt(value: string | number | null | undefined, digits=2) {
   if (value === null || value === undefined || value === '') return '—';
