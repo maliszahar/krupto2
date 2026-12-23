@@ -46,7 +46,15 @@ export type SystemStatus = {
   poll_interval_seconds: number;
   stale_after_seconds: number;
 };
-declare global { interface Window { marketApi?: { request: (path: string) => Promise<unknown> } } }
+export type WalletStatus = {
+  initialized: boolean;
+  quote_asset: string;
+  cash_usdt: string;
+  reserved_usdt: string;
+  available_usdt: string;
+  mode: string;
+};
+declare global { interface Window { marketApi?: { request: (path: string) => Promise<unknown>; post?: (path: string, body: unknown) => Promise<unknown> } } }
 
 export function formatApiError(status: number, body: unknown): string {
   const detail = typeof body === 'object' && body !== null && 'detail' in body
@@ -68,12 +76,30 @@ async function get<T>(path: string): Promise<T> {
   if (!contentType.includes('application/json')) throw new Error('Локальний сервер даних недоступний. Запустіть програму через START.bat.');
   return await response.json() as T;
 }
+async function post<T>(path: string, body: unknown): Promise<T> {
+  if (window.marketApi?.post) return await window.marketApi.post(path, body) as T;
+  if (window.marketApi) throw new Error('Локальний сервер даних недоступний. Запустіть програму через START.bat.');
+  const response = await fetch(path, {
+    method: 'POST',
+    headers: {'content-type': 'application/json'},
+    body: JSON.stringify(body),
+  });
+  const contentType = response.headers.get('content-type') || '';
+  if (!response.ok) {
+    const responseBody = contentType.includes('application/json') ? await response.json().catch(() => ({})) : {};
+    throw new Error(formatApiError(response.status, responseBody));
+  }
+  if (!contentType.includes('application/json')) throw new Error('Локальний сервер даних недоступний. Запустіть програму через START.bat.');
+  return await response.json() as T;
+}
 export const api = {
   health: () => get<{status:string;version:string;trading_mode:string}>('/api/health'),
   system: () => get<SystemStatus>('/api/system/status'),
   symbols: () => get<{symbols:string[]}>('/api/market/symbols'),
   prices: () => get<PriceSnapshot>('/api/market/prices'),
   candles: (symbol:string, interval:string) => get<CandleSnapshot>(`/api/market/candles/${symbol}?interval=${interval}&limit=90`),
+  walletStatus: () => get<WalletStatus>('/api/wallet/status'),
+  walletInitialize: (amountUsdt:string) => post<WalletStatus>('/api/wallet/initialize', {amount_usdt: amountUsdt}),
 };
 export function fmt(value: string | number | null | undefined, digits=2) {
   if (value === null || value === undefined || value === '') return '—';

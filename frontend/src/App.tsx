@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { Activity, AlertCircle, BookOpen, Check, CircleHelp, Clock3, Cpu, Database, ExternalLink, Gauge, HardDrive, HelpCircle, LayoutDashboard, LineChart, Menu, RefreshCw, Search, ShieldCheck, Sparkles, Wifi, X } from 'lucide-react';
 import { MarketChart } from './components/MarketChart';
+import { WalletPanel } from './components/WalletPanel';
 import { api, candleSelectionMatches, fmt, type CandleSnapshot, type Price, type SystemStatus } from './lib/api';
-import { formatReceivedTime, freshnessLabel, freshnessTitle } from './lib/presentation';
+import { formatReceivedTime, freshnessLabel, freshnessTitle, loadWorkspaceSettings, saveWorkspaceSettings, type WorkspaceSettings } from './lib/presentation';
 
 const coins = [
   {symbol:'BTCUSDT', name:'Bitcoin', ticker:'BTC', color:'#f7931a', icon:'₿'},
@@ -37,8 +38,15 @@ function KyivClock() {
 }
 
 export default function App() {
-  const [activeSymbol,setActiveSymbol]=useState('BTCUSDT');
-  const [interval,setIntervalValue]=useState('1m');
+  // Відновлюємо вибір монети/періоду/меню з минулого запуску; битий запис
+  // валідатор відхиляє, і тоді діють звичайні значення за промовчанням.
+  const [savedSettings]=useState<WorkspaceSettings|null>(()=>loadWorkspaceSettings(
+    coins.map(c=>c.symbol),
+    intervals,
+    menuItems.flatMap(section=>section.items.map(item=>item[0])),
+  ));
+  const [activeSymbol,setActiveSymbol]=useState(savedSettings?.symbol ?? 'BTCUSDT');
+  const [interval,setIntervalValue]=useState(savedSettings?.interval ?? '1m');
   const [prices,setPrices]=useState<Record<string,Price>>({});
   const [candleResult,setCandleResult]=useState<{symbol:string;interval:string;data:CandleSnapshot;receivedAt:Date}|null>(null);
   const [candleError,setCandleError]=useState<{key:string;message:string}|null>(null);
@@ -46,8 +54,9 @@ export default function App() {
   const [connection,setConnection]=useState<Connection>('loading');
   const [error,setError]=useState('');
   const [help,setHelp]=useState(false);
-  const [activePage,setActivePage]=useState('Панель керування');
-  const [sidebarOpen,setSidebarOpen]=useState(true);
+  const [activePage,setActivePage]=useState(savedSettings?.page ?? 'Панель керування');
+  const [sidebarOpen,setSidebarOpen]=useState(savedSettings?.sidebarOpen ?? true);
+  useEffect(()=>{saveWorkspaceSettings({symbol:activeSymbol,interval,sidebarOpen,page:activePage})},[activeSymbol,interval,sidebarOpen,activePage]);
   const [refreshing,setRefreshing]=useState(false);
   const [retryAfterSeconds,setRetryAfterSeconds]=useState(0);
   const priceInFlight=useRef(false);
@@ -140,7 +149,7 @@ export default function App() {
       <div className="brand"><div className="brand-mark"><Activity size={19}/></div>{sidebarOpen&&<div className="brand-copy"><b>CRYPTO<span>AI</span></b><small>SCALPER PRO 2 Z</small></div>}<button className="sidebar-toggle" onClick={()=>setSidebarOpen(!sidebarOpen)} aria-label="Згорнути меню"><Menu size={17}/></button></div>
       <div className="demo-indicator"><span className="pulse-dot"/>{sidebarOpen&&<><span>РЕЖИМ СПОСТЕРЕЖЕННЯ</span><CircleHelp size={14} onClick={()=>setHelp(true)}/></>}</div>
       <nav>{menuItems.map(section=><div className="nav-section" key={section.label}>{sidebarOpen&&<div className="nav-label">{section.label}</div>}{section.items.map(([label,Icon])=><button key={label} className={`nav-item ${activePage===label?'selected':''}`} onClick={()=>setActivePage(label)} title={sidebarOpen?'':label}><Icon size={17}/>{sidebarOpen&&<span>{label}</span>}{activePage===label&&sidebarOpen&&<i/>}</button>)}</div>)}</nav>
-      <div className="sidebar-bottom"><div className="safety-card"><ShieldCheck size={17}/>{sidebarOpen&&<div><b>Торгівля вимкнена</b><small>Тільки публічні дані</small></div>}</div><button className="nav-item help-link" onClick={()=>setHelp(true)}><BookOpen size={17}/>{sidebarOpen&&<span>Проста інструкція</span>}</button><div className="version">{sidebarOpen?'Версія 0.1.14 · ранній доступ':'0.1.14'}</div></div>
+      <div className="sidebar-bottom"><div className="safety-card"><ShieldCheck size={17}/>{sidebarOpen&&<div><b>Торгівля вимкнена</b><small>Тільки публічні дані</small></div>}</div><button className="nav-item help-link" onClick={()=>setHelp(true)}><BookOpen size={17}/>{sidebarOpen&&<span>Проста інструкція</span>}</button><div className="version">{sidebarOpen?'Версія 0.1.16 · ранній доступ':'0.1.16'}</div></div>
     </aside>
 
     <main className="main-area">
@@ -149,7 +158,9 @@ export default function App() {
         <section className="page-heading"><div><div className="eyebrow"><span className="eyebrow-line"/>ВАША КРИПТОПАНЕЛЬ</div><h1>Доброго дня <span className="wave">✦</span></h1><p>Ось що відбувається на ринку. Поки що ми лише спостерігаємо.</p></div><button className="refresh-button" onClick={()=>void loadPrices()} disabled={refreshing||retryAfterSeconds>0} title={retryAfterSeconds>0?`Зачекайте ще приблизно ${retryAfterSeconds} с`:undefined}><RefreshCw size={15} className={refreshing?'spin':''}/>{retryAfterSeconds>0?`Зачекайте ${retryAfterSeconds} с`:'Оновити дані'}</button></section>
         <div className="safety-banner"><div className="safety-shield"><ShieldCheck size={19}/></div><div><b>ВІРТУАЛЬНА ПЛАТФОРМА — РЕАЛЬНІ КОШТИ НЕ ВИКОРИСТОВУЮТЬСЯ</b><span>Зараз програма лише читає відкриті ринкові дані. Вона не може розміщувати біржові ордери.</span></div><span className="banner-tag">БЕЗПЕЧНИЙ РЕЖИМ</span></div>
 
-        {activePage!=='Панель керування'&&<div className="coming-notice"><div className="notice-icon"><Sparkles size={18}/></div><div><b>Цей розділ ще готується</b><p>Поки доступні огляд ринку та графік. Інші інструменти з'являтимуться після перевірки безпеки та точності.</p></div><button onClick={()=>setActivePage('Панель керування')}>Повернутися до огляду</button></div>}
+        {activePage==='Віртуальний гаманець'
+          ? <WalletPanel/>
+          : activePage!=='Панель керування'&&<div className="coming-notice"><div className="notice-icon"><Sparkles size={18}/></div><div><b>Цей розділ ще готується</b><p>Поки доступні огляд ринку, графік і віртуальний гаманець. Інші інструменти з'являтимуться після перевірки безпеки та точності.</p></div><button onClick={()=>setActivePage('Панель керування')}>Повернутися до огляду</button></div>}
 
         <section className="market-overview"><div className="section-head"><div><h2>Ринок зараз</h2><p>П’ять основних монет · запит приблизно кожні 5 секунд</p></div><div className={`live-label ${connection}`}><span className="pulse-dot"/>{statusSummary}</div></div>
           {connection!=='connected'&&error&&<div className="error-note"><AlertCircle size={17}/><div><b>{connection==='degraded'?'Частина даних неповна':'Дані наразі не підтверджені'}</b><span>{error}</span></div><button onClick={()=>void loadPrices()}>Спробувати знову</button></div>}
@@ -172,7 +183,7 @@ export default function App() {
 
         <section className="bottom-grid"><div className="panel table-panel"><div className="panel-head compact"><div><h2>Огляд монет</h2><p>Натисніть на монету, щоб змінити графік</p></div><button className="text-button" onClick={()=>setActivePage('Сканер монет')}>Детальніше <ExternalLink size={13}/></button></div><div className="table-wrap"><table><thead><tr><th>МОНЕТА</th><th>ОСТАННЯ ЦІНА</th><th>ЗМІНА ЗА ДОБУ</th><th>ОБСЯГ 24Г</th><th>СТАН ДАНИХ</th></tr></thead><tbody>{coins.map(c=>{const p=prices[c.symbol];return <tr key={c.symbol} onClick={()=>setActiveSymbol(c.symbol)}><td><span className="table-coin" style={{color:c.color}}>{c.icon}</span><b>{c.ticker}</b><small>{c.name}</small></td><td>{p?.price?money(p.price,Number(p.price)<1?5:2):'—'}</td><td className={p?.change_24h_pct?changeClass(p.change_24h_pct):''}>{formatChange(p?.change_24h_pct)}</td><td>{p?.quote_volume_24h?fmt(p.quote_volume_24h,0)+' USDT':'—'}</td><td><span title={freshnessTitle(p)} className={`data-status ${p?.status==='TIME_UNVERIFIED'?'unknown':p?.status==='CACHED'||p?.status==='STALE'?'stale':'off'}`}><i/>{freshnessLabel(p)}</span></td></tr>})}</tbody></table></div></div>
           <div className="panel system-panel"><div className="panel-head compact"><div><h2>Стан системи</h2><p>Ваш комп’ютер і підключення</p></div><span className={`status-check ${system?'':'offline'}`} title={system?'Системні метрики оновлюються':'Не вдалося отримати системні метрики'}>{system?<Check size={13}/>:<AlertCircle size={13}/>}</span></div><div className="system-metrics"><Metric icon={<Cpu size={15}/>} label="Процесор" value={system?.cpu_percent!=null?fmt(system.cpu_percent,0)+'%':'—'} detail="використання"/><Metric icon={<Gauge size={15}/>} label="Пам’ять" value={system?.ram_used_gb!=null?fmt(system.ram_used_gb,1)+' ГБ':'—'} detail={system?.ram_total_gb?`із ${fmt(system.ram_total_gb,0)} ГБ`: 'не визначено'}/><Metric icon={<HardDrive size={15}/>} label="Вільне місце" value={system?.disk_free_gb!=null?fmt(system.disk_free_gb,1)+' ГБ':'—'} detail="на диску з програмою"/><Metric icon={<Wifi size={15}/>} label="Binance API" value={statusLabel} detail={`відповіді · ${statusSummary.toLowerCase()}`}/></div><div className="gpu-note"><span className="gpu-icon">▰</span><span>Відеокарта / GPU</span><b>{system?.gpu||'Не перевірено'}</b></div></div></section>
-        <footer className="footer"><span>Crypto AI Scalper Pro  2 Z <b>0.1.14</b></span><span>Дані для дослідження, не фінансова порада.</span><button onClick={()=>setHelp(true)}>Як користуватися?</button></footer>
+        <footer className="footer"><span>Crypto AI Scalper Pro  2 Z <b>0.1.16</b></span><span>Дані для дослідження, не фінансова порада.</span><button onClick={()=>setHelp(true)}>Як користуватися?</button></footer>
       </div>
     </main>
     {help&&<div className="modal-backdrop" onClick={()=>setHelp(false)}><section className="help-modal" onClick={e=>e.stopPropagation()}><button className="modal-close" onClick={()=>setHelp(false)}><X size={18}/></button><div className="modal-icon"><BookOpen size={22}/></div><div className="eyebrow">ПОЯСНЮЄМО ПРОСТО</div><h2>Перша прогулянка програмою</h2><p className="modal-intro">Це інструмент, який показує ринок. Він не бере ваші гроші й не може торгувати на біржі.</p><div className="help-steps"><HelpStep n="1" title="Виберіть монету" text="Натисніть на картку BTC, ETH, SOL, BNB або XRP — графік нижче переключиться."/><HelpStep n="2" title="Подивіться відповідь джерела" text="Програма оновлює відповідь приблизно кожні 5 секунд. Це не гарантує точного часу ринкової події."/><HelpStep n="3" title="Bid та Ask — це просто" text="Bid — скільки зараз готовий заплатити покупець. Ask — за скільки продавець готовий продати. Різниця між ними не є комісією."/><HelpStep n="4" title="Якщо даних немає" text="Перевірте інтернет і натисніть «Оновити дані». Програма не вигадує ціни, коли джерело недоступне."/></div><div className="modal-warning"><ShieldCheck size={17}/><span>Усі функції торгівлі поки вимкнені. Жодні реальні кошти не використовуються.</span></div><button className="modal-done" onClick={()=>setHelp(false)}>Зрозуміло</button></section></div>}

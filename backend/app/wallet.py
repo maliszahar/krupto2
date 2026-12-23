@@ -5,6 +5,8 @@ connect to an exchange, accept real deposits, withdraw funds, or place orders.
 """
 from __future__ import annotations
 
+import os
+import sys
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Decimal
@@ -96,3 +98,31 @@ class SpotPaperWallet:
             # would double-count the hold and can incorrectly reject valid balances.
             available = cash
             return SpotWalletSnapshot(opening_exists, "USDT", cash, reserved, available)
+
+
+APP_DATA_DIRECTORY_NAME = "Crypto AI Scalper Pro 2 Z"
+DATA_DIR_ENV = "CRYPTO_AI_SCALPER_DATA_DIR"
+
+
+def default_data_dir() -> Path:
+    """User-data directory outside the installation folder (spec section 09)."""
+    override = os.getenv(DATA_DIR_ENV, "").strip()
+    if override:
+        return Path(override).expanduser()
+    if sys.platform.startswith("win"):
+        local_app_data = os.getenv("LOCALAPPDATA", "").strip()
+        base = Path(local_app_data) if local_app_data else Path.home() / "AppData" / "Local"
+    elif sys.platform == "darwin":
+        base = Path.home() / "Library" / "Application Support"
+    else:
+        xdg = os.getenv("XDG_DATA_HOME", "").strip()
+        base = Path(xdg).expanduser() if xdg else Path.home() / ".local" / "share"
+    return base / APP_DATA_DIRECTORY_NAME
+
+
+def open_spot_paper_wallet(data_dir: str | Path | None = None) -> SpotPaperWallet:
+    """Open (creating if needed) the persistent paper-wallet ledger in user data."""
+    root = Path(data_dir).expanduser() if data_dir is not None else default_data_dir()
+    snapshot_directory = root / "snapshots"
+    snapshot_directory.mkdir(parents=True, exist_ok=True)
+    return SpotPaperWallet(Ledger(root / "paper-ledger.sqlite3"), snapshot_directory)

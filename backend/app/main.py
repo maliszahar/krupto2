@@ -4,7 +4,10 @@ import asyncio
 import hashlib
 import hmac
 import os
+import re
+import threading
 from contextlib import asynccontextmanager
+from decimal import Decimal, InvalidOperation
 from typing import AsyncIterator
 
 import httpx
@@ -12,6 +15,8 @@ import psutil
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.responses import JSONResponse
+
+from pydantic import BaseModel
 
 from .market import (
     BinanceAPIError,
@@ -26,6 +31,7 @@ from .market import (
     SYMBOLS,
     UnsupportedSymbolError,
 )
+from .wallet import SpotPaperWallet, SpotWalletSnapshot, WalletError, open_spot_paper_wallet
 
 service = MarketService()
 ALLOWED_ORIGINS = {"http://localhost:5173", "http://127.0.0.1:5173", "file://"}
@@ -82,13 +88,44 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         await service.client.close()
 
 
-app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.1.14", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.1.16", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=list(ALLOWED_ORIGINS),
-    allow_methods=["GET"],
+    allow_methods=["GET", "POST"],
     allow_headers=["x-session-token", "x-readiness-signature", "content-type"],
 )
+
+
+# --- Віртуальний Spot paper-гаманець (Stage 05, крок 1: рахунок і баланс) ---
+# Ledger створюється ліниво при першому зверненні, щоб імпорт застосунку
+# (і тести безпеки) не торкався файлової системи користувача.
+_wallet: SpotPaperWallet | None = None
+_wallet_lock = threading.Lock()
+
+
+def _get_wallet() -> SpotPaperWallet:
+    global _wallet
+    if _wallet is None:
+        with _wallet_lock:
+            if _wallet is None:
+                _wallet = open_spot_paper_wallet()
+    return _wallet
+
+
+class WalletInitializeRequest(BaseModel):
+    amount_usdt: str
+
+
+def _wallet_payload(snapshot: SpotWalletSnapshot) -> dict:
+    return {
+        "initialized": snapshot.initialized,
+        "quote_asset": snapshot.quote_asset,
+        "cash_usdt": format(snapshot.cash, "f"),
+        "reserved_usdt": format(snapshot.reserved, "f"),
+        "available_usdt": format(snapshot.available, "f"),
+        "mode": "PAPER_ONLY",
+    }
 
 
 @app.middleware("http")
@@ -118,7 +155,7 @@ async def local_session_guard(request: Request, call_next):
 
 @app.get("/api/health")
 async def health():
-    return {"status": "ok", "app": "Crypto AI Scalper Pro  2 Z", "version": "0.1.14", "trading_mode": "PAPER_ONLY"}
+    return {"status": "ok", "app": "Crypto AI Scalper Pro  2 Z", "version": "0.1.16", "trading_mode": "PAPER_ONLY"}
 
 
 @app.get("/api/system/readiness")
@@ -239,3 +276,46 @@ async def candles(symbol: str, interval: str = Query("1m"), limit: int = Query(1
         )
     except (httpx.HTTPError, BinanceAPIError, KeyError, ValueError) as exc:
         raise HTTPException(status_code=503, detail="Не вдалося отримати перевірені свічки Binance.") from exc
+
+
+_WALLET_AMOUNT_PATTERN = re.compile(r"^\d+(\.\d+)?$")
+
+
+@app.get("/api/wallet/status")
+async def wallet_status():
+    try:
+        return _wallet_payload(_get_wallet().snapshot())
+    except WalletError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except OSError as exc:
+        raise HTTPException(status_code=503, detail="Не вдалося відкрити локальний журнал віртуального гаманця.") from exc
+
+
+@app.post("/api/wallet/initialize")
+async def wallet_initialize(payload: WalletInitializeRequest):
+    amount_text = payload.amount_usdt.strip() if isinstance(payload.amount_usdt, str) else ""
+    if len(amount_text) > 40 or not _WALLET_AMOUNT_PATTERN.fullmatch(amount_text):
+        raise HTTPException(
+            status_code=422,
+            detail="Сума має бути додатним числом у USDT, наприклад 1000 або 500.50.",
+        )
+    try:
+        amount = Decimal(amount_text)
+    except InvalidOperation as exc:
+        raise HTTPException(
+            status_code=422,
+            detail="Сума має бути додатним числом у USDT, наприклад 1000 або 500.50.",
+        ) from exc
+    if not amount.is_finite() or amount <= 0:
+        raise HTTPException(
+            status_code=422,
+            detail="Сума має бути додатним числом у USDT, наприклад 1000 або 500.50.",
+        )
+    try:
+        return _wallet_payload(_get_wallet().initialize(amount))
+    except WalletError as exc:
+        # Повторна ініціалізація іншою сумою або заблокований журнал: не
+        # змінюємо баланс мовчки, чесно повідомляємо конфлікт.
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except OSError as exc:
+        raise HTTPException(status_code=503, detail="Не вдалося записати локальний журнал віртуального гаманця.") from exc

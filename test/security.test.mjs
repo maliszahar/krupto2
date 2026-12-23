@@ -11,7 +11,7 @@ import { createServer } from 'vite';
 import { buildDevCommands, buildViteServerOptions, getLocalDevUrl } from '../scripts/dev-config.mjs';
 
 const require = createRequire(import.meta.url);
-const { isAllowedApiRoute, isAllowedNavigation, restartDelayMs, buildDevelopmentCsp, parseUvicornBoundPort, readinessMatchesSpawnedProcess, readinessRequestSignature, readinessResponseProof, verifyBackendReadiness, formatLocalApiError } = require('../desktop/security.cjs');
+const { isAllowedApiRoute, isAllowedPostApiRoute, isAllowedNavigation, restartDelayMs, buildDevelopmentCsp, parseUvicornBoundPort, readinessMatchesSpawnedProcess, readinessRequestSignature, readinessResponseProof, verifyBackendReadiness, formatLocalApiError } = require('../desktop/security.cjs');
 const { requestLocalBackend } = require('../desktop/local-backend.cjs');
 const { registerSingleInstance } = require('../desktop/single-instance.cjs');
 const { waitForBoundPort } = require('../desktop/process-ready.cjs');
@@ -137,6 +137,19 @@ test('only documented read-only market API routes pass the Electron allowlist', 
   assert.equal(isAllowedApiRoute('/api/orders'), false);
   assert.equal(isAllowedApiRoute('/api/market/prices/SCAMUSDT'), false);
   assert.equal(isAllowedApiRoute('http://127.0.0.1:8765/api/system/status'), false);
+  assert.equal(isAllowedApiRoute('/api/wallet/status'), true);
+});
+
+test('the only POST allowed through Electron IPC is virtual wallet initialization', () => {
+  assert.equal(isAllowedPostApiRoute('/api/wallet/initialize'), true);
+  assert.equal(isAllowedApiRoute('/api/wallet/initialize', 'POST'), true);
+  // Same path with the wrong method, and every other POST, stays blocked.
+  assert.equal(isAllowedApiRoute('/api/wallet/initialize'), false);
+  assert.equal(isAllowedPostApiRoute('/api/wallet/status'), false);
+  assert.equal(isAllowedPostApiRoute('/api/market/prices'), false);
+  assert.equal(isAllowedPostApiRoute('/api/orders'), false);
+  assert.equal(isAllowedApiRoute('/api/wallet/initialize?amount=1000', 'POST'), false);
+  assert.equal(isAllowedApiRoute('/api/wallet/initialize', 'DELETE'), false);
 });
 
 test('local API errors show actionable validation messages instead of generic server details', () => {

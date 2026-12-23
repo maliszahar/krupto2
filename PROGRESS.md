@@ -14,12 +14,14 @@
 - Authenticated readiness, backend log та bounded supervised restart із backoff 1, 2, 4, 8, 16 секунд (максимум п'ять повторних спроб).
 - Етап 03: ізольований SQLite double-entry journal на Decimal — атомарні per-asset проводки, унікальні idempotency keys, незмінні journal rows, audit/rebuild похідних балансів і reopen recovery. Немає trading API, exchange інтеграції чи UI інтеграції.
 - Регресійні backend/frontend/security тести й оновлені документи/матриця.
+- Golden Financial Cases 01–09 із розділу 18 Master Specification V3.0 як незалежні тести (`backend/tests/test_golden_fee_cases.py`): усі проходять; тарифи в них — умовні параметри специфікації, не тарифи Binance.
+- Збереження робочого простору фронтенду (монета, інтервал, меню, сторінка) із валідацією при відновленні.
 
 ## Перевірено в sandbox (не Windows, не live Binance)
 
-- Python: 35 tests, з них 11 для ledger (останній прогін — `docs/testing/TEST_REPORT.md`).
-- Frontend: 5 тестів; Desktop/security: 9 Node tests.
-- `npm run typecheck`, `npm run build`, `npm audit` (0 vulnerabilities), syntax checks.
+- Python: 132 tests, включно з 10 Golden/fee тестами та ledger набором (останній прогін 2026-12-23 — `docs/testing/TEST_REPORT.md`).
+- Frontend: 21 Vitest тест; Desktop/security: 24 Node tests.
+- `npm run typecheck`, `npm run build`, syntax checks; живий backend у sandbox: health 200, без токена 401, ціни без доступу до Binance — чесний DISCONNECTED/UNAVAILABLE.
 - Binance live, Electron binary/runtime, Windows GUI та installer не перевірені.
 
 ## Важливі обмеження

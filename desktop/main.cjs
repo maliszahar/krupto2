@@ -276,9 +276,9 @@ async function createWindow() {
   else await mainWindow.loadFile(path.join(projectRoot, 'dist', 'index.html'));
 }
 
-ipcMain.handle('market:get', async (event, route) => {
+async function callLocalBackend(event, route, options = {}) {
   if (event.sender !== mainWindow?.webContents) throw new Error('Запит надійшов не з основного вікна.');
-  if (!isAllowedApiRoute(route)) {
+  if (!isAllowedApiRoute(route, options.method ?? 'GET')) {
     throw new Error('Цей запит не дозволений.');
   }
   const child = backend;
@@ -288,10 +288,24 @@ ipcMain.handle('market:get', async (event, route) => {
   const { statusCode, body } = await requestLocalBackend(port, route, {
     headers: { 'x-session-token': token },
     timeoutMs: BACKEND_API_REQUEST_TIMEOUT_MS,
+    method: options.method ?? 'GET',
+    body: options.body,
   });
   if (backend !== child || ownedChildHasExited(child) || backendPort !== port) throw new Error('Власний backend завершився під час запиту.');
   if (statusCode < 200 || statusCode >= 300) throw new Error(formatLocalApiError(statusCode, body));
   return body;
+}
+
+ipcMain.handle('market:get', async (event, route) => callLocalBackend(event, route));
+
+ipcMain.handle('wallet:post', async (event, route, body) => {
+  if (!isAllowedApiRoute(route, 'POST')) throw new Error('Цей запит не дозволений.');
+  const keys = body && typeof body === 'object' && !Array.isArray(body) ? Object.keys(body) : [];
+  const amount = keys.length === 1 && keys[0] === 'amount_usdt' ? body.amount_usdt : null;
+  if (typeof amount !== 'string' || amount.length > 40 || !/^\d+(\.\d+)?$/.test(amount)) {
+    throw new Error('Сума має бути додатним числом у USDT, наприклад 1000 або 500.50.');
+  }
+  return callLocalBackend(event, route, { method: 'POST', body: { amount_usdt: amount } });
 });
 
 if (ownsSingleInstanceLock) {

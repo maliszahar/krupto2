@@ -17,11 +17,11 @@
 | DATA-001 | P0 / 02 | Показати received-with-unknown-event-time/stale/unavailable | TESTED | API/UI відокремлюють локальний receive time від невідомого event time; live integration UNVERIFIED |
 | DATA-002 | P0 / 02 | UTC timestamps і Kyiv display | IMPLEMENTED | API ISO UTC; UI Kyiv clock |
 | SYS-003 | P0 / 01 | Показувати системні ресурси без вигаданого GPU | IMPLEMENTED | psutil; GPU показує «не перевірено» |
-| TEST-001 | P0 / 01–03 | API, security, market і ledger tests | TESTED | Linux sandbox after 0.1.14 sync work: backend/tests 112 passed; npm test 16 Vitest + 22 Node passed; typecheck/build passed; див. TEST_REPORT.md |
+| TEST-001 | P0 / 01–03 | API, security, market і ledger tests | TESTED | Linux sandbox 2026-12-23 (0.1.16): backend/tests 143 passed (Golden 01–09 + wallet API); Vitest 21 + Node 25 passed; typecheck/build passed; див. TEST_REPORT.md |
 | WIN-001 | P0 / 01 | Подвійне натискання SETUP/START/DIAGNOSTICS на Windows | IMPLEMENTED | scripts/*.bat; фізично на Windows не перевірено |
 | LEDGER-001 | P0 / 03 | Double-entry Decimal ledger з exact balances і rebuild | TESTED | Fraction-oracle regressions cover signed balances under precision 8/28; 27 ledger tests pass; Windows target UNVERIFIED |
-| FEE-001 | P0 / 04 | Spot/Futures maker/taker і BNB | IN_PROGRESS | `backend/app/fee_engine.py`: лише Spot conditional inputs; Futures та cases 01–09 відсутні |
-| WALLET-001 | P0 / 05 | Spot virtual wallet та журнал ордерів | IN_PROGRESS | `backend/app/wallet.py` має лише explicit one-time opening balance поверх Ledger; API/UI, persistent path/backup та order journal не зроблені |
+| FEE-001 | P0 / 04 | Spot/Futures maker/taker і BNB | IN_PROGRESS | `backend/app/fee_engine.py` + `backend/tests/test_golden_fee_cases.py`: Golden Cases 01–09 (розділ 18 Master Specification V3.0) проходять у sandbox; Futures engine/funding відсутні, тарифи лише умовні |
+| WALLET-001 | P0 / 05 | Spot virtual wallet та журнал ордерів | IN_PROGRESS | 0.1.16: `backend/app/wallet.py` + persistent userData ledger + `GET /api/wallet/status`, `POST /api/wallet/initialize` + UI сторінка гаманця; snapshots до/після. Paper orders/fills/positions/fees/PnL lifecycle ще відсутні |
 | RISK-001 | P0 / 06 | Незалежні gates і emergency stop | NOT_STARTED | — |
 | DATA-003 | P0 / 07 | Historical point-in-time dataset validation | NOT_STARTED | — |
 | BACKTEST-001 | P0 / 08 | Event-driven paper/backtest спільне ядро | NOT_STARTED | — |
@@ -52,7 +52,7 @@
 | LEDGER-002 | P0 / 03 | Атомарні подвійні проводки, типізовані рахунки й баланс per asset | TESTED | SQLite BEGIN IMMEDIATE; asset-by-asset double-entry tests |
 | LEDGER-003 | P0 / 03 | Idempotency, SQL-trigger-protected journal, audit/rebuild/reopen recovery | TESTED | Tests idempotent Decimal scales, `INSERT OR REPLACE` rejection, orphan detection/blocking, audit/rebuild. Not cryptographic tamper evidence if the SQLite file/schema is directly modified. |
 | WALLET-002 | P0 / 04–05 | Spot/Futures/BNB/експерименти ізольовані між собою | NOT_STARTED | — |
-| FEE-002 | P0 / 04 | Maker/Taker, fill-level fee, BNB conversion, rounding | IN_PROGRESS | Conditional per-fill Decimal calculations; venue rounding/precision and official vectors pending |
+| FEE-002 | P0 / 04 | Maker/Taker, fill-level fee, BNB conversion, rounding | IN_PROGRESS | Conditional per-fill Decimal calculations; Golden Cases 01–06, 09 пройдено; venue rounding/precision за конкретним інструментом ще не змодельовано |
 | FEE-003 | P0 / 04 | Funding/BNB discount та подвійне списання не змішуються | IN_PROGRESS | BNB discount modeled on per-fill fee; funding and official no-double-charge vectors pending |
 | EXEC-001 | P0 / 05,08 | Формальні стани ордера, неможливі переходи заблоковані | NOT_STARTED | — |
 | EXEC-002 | P0 / 05,08 | Partial fills, queue/market impact та безпечне скасування | NOT_STARTED | — |
@@ -112,9 +112,10 @@
 | SEC-006 | P0 / 01 | Відхиляти неперевірені origin, new windows deny-by-default | TESTED | exact-origin tests; Electron runtime UNVERIFIED |
 | TIME-002 | P0 / 02 | Kline closure uses Binance server clock, not local wall clock | TESTED | fake exchange-time regression test |
 | DOC-003 | P0 / усі | Вимоги унікальні, статуси допустимі, підсумок матриці generated | TESTED | `python3 scripts/check_requirements.py` |
+| UI-007 | P0 / 01 | Збереження робочого простору (монета, інтервал, меню, сторінка) після перезапуску | TESTED | `frontend/src/lib/presentation.ts` validate-on-load; Vitest round-trip/fallback/storage-error tests (0.1.15); Windows/Electron runtime UNVERIFIED |
 
 Підсумок нижче генерується та перевіряється `scripts/check_requirements.py`; не редагуйте його вручну.
 
 <!-- generated-requirements-summary:start -->
-**Згенеровано перевіркою:** 99 унікальних ID. IMPLEMENTED 15; TESTED 19; IN_PROGRESS 6; NOT_STARTED 35; DEFERRED 20; BLOCKED 2; VERIFIED 2.
+**Згенеровано перевіркою:** 100 унікальних ID. IMPLEMENTED 15; TESTED 20; IN_PROGRESS 6; NOT_STARTED 35; DEFERRED 20; BLOCKED 2; VERIFIED 2.
 <!-- generated-requirements-summary:end -->

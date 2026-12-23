@@ -1,11 +1,20 @@
-# Наступні кроки — завершити review, далі окремо Stage 04 / Virtual Wallet
+# Наступні кроки — після 0.1.16 (Stage 05, крок 2)
 
-1. Проведено покарткову звірку 22 findings зі статусами й доказами в `AUDIT_REPORT.md` та `docs/security/AUDIT_REVIEW.md`. Локально закриті SEC-1, LED-1/2/3/4/6, MKT-1/2/3/5/6, SEC-2/4, ELC-1/2/3 та UI-1/2/3/5; LED-5 — задокументована межа, MKT-4 — часткове рішення з live contract UNVERIFIED. E1 dependencies чисті за pip-audit. Повний аудит залишається FAIL через MKT-4 live Binance та інші production-гейти (Windows installer/userData ACL/persistence/crash recovery); невідомий процес/порт 8765 не зондувати.
-2. MKT-4: перевірено офіційний GitHub markdown Binance Spot API на commit `d5b6f12700648889535c0908d1239244ea5b7a9a9`; у `bookTicker` описані `symbolStatus` і `-1220` для single-symbol mismatch. Код і MockTransport regression відповідають цьому контракту. Live Binance доступ/поведінка не перевірені й лишаються UNVERIFIED.
-3. Окремо зафіксувати межу LED-5: Ledger навмисно не є wallet/policy engine і може мати від'ємні ASSET balances; не маркувати це як дефект Ledger, але не відкривати wallet без атомарної перевірки доступних/зарезервованих коштів і allowlist операцій.
-4. Python dependency advisory/lockfile finding перевірено: runtime та dev locks hash-pinned, pip-audit чистий. Окремими production gates лишаються Windows installer/userData ACL/persistence/crash recovery і Binance live доступ; не змішувати їх зі статусом unit tests.
-5. **Electron runtime:** source-build acceptance 0.1.14 на Windows 2026-12-22 підтвердив GUI launch, один Uvicorn PID, single-instance rejection і graceful child/dev cleanup. Реальне heartbeat recovery після backend crash, userData ACL/persistence та installer/release acceptance лишаються неперевіреними. Не опитувати й не зупиняти невідомі процеси на порту 8765.
-6. **Windows acceptance для source build 0.1.14:** фізичний acceptance пройшов 2026-12-22: initial GUI, один backend PID, explicit lock denial secondary Main, no second window/backend, graceful cleanup; скрипт завершився кодом 0. Це не installer/ACL/backup-recovery acceptance; не маркувати весь Windows чи production gate VERIFIED.
-7. Після закриття всіх застосовних findings і окремого review умовно дозволеного етапу можна перейти до Stage 04 Fee Engine. Master Specification V3.0 cases 01–09 недоступні: не вигадувати expected values, rounding vectors або реальні ставки; потрібні офіційні точні vectors, включно з partial fills, BNB exhaustion і break-even.
-8. Лише після завершення prerequisite review будувати повний **Virtual Wallet**: Decimal; атомарні доступні/зарезервовані кошти, allowlist операцій; paper-only fills/positions/fees/PnL; persistent userData і snapshots після кожної зміни без pruning; restore tests. Реальний wallet і реальні угоди не підключати.
-9. Stage 04/05 залишаються IN_PROGRESS до отримання fee vectors, повного review та закриття решти production gates (зокрема Windows installer/userData ACL/persistence/recovery і Binance live). Не використовувати реальні кошти.
+## Зроблено в сесії 2026-12-23
+
+1. Golden Financial Tests 01–09 (`backend/tests/test_golden_fee_cases.py`) — проходять.
+2. Збереження робочого простору фронтенду (UI-007) — TESTED у sandbox.
+3. **Stage 05 крок 1:** фінансовий журнал підключено до застосунку як віртуальний Spot paper-гаманець: persistent ledger у userData, `GET /api/wallet/status` + `POST /api/wallet/initialize` під session-token, єдиний дозволений POST через Electron IPC (`wallet:post` → `/api/wallet/initialize`), сторінка «Віртуальний гаманець» (створення рахунку 100/500/1000 або своя сума, баланси cash/reserved/available, snapshots до/після першого запису).
+4. Повний прогін 0.1.16 у sandbox: Python 143, Vitest 21, Node 25, typecheck/build OK; живий smoke-run backend створив ledger + 2 snapshots. Live Binance у sandbox заблокований (SSL), backend чесно повертає DISCONNECTED/UNAVAILABLE.
+
+## Наступне конкретне завдання — Stage 05 крок 2: paper купівля/продаж
+
+1. **Спочатку дія користувача на своєму ПК:** `SETUP.bat` → `START.bat`; перевірити реальні ціни п'яти монет і створити віртуальний рахунок на сторінці «Віртуальний гаманець». Вивід `DIAGNOSTICS.bat` надіслати для звірки Windows/GPU. Без цього кроку Windows-статуси лишаються UNVERIFIED.
+2. **Ручні віртуальні Market купівля/продаж** для вибраної монети за актуальною публічною ціною Binance:
+   - ціна береться лише зі свіжої відповіді MarketService (bid для продажу, ask для купівлі — або документована модель); немає свіжої ціни — ордер відхиляється, нічого не вигадується.
+   - комісія за явними умовними параметрами (§17 як редаговані налаштування симуляції, джерело й дата вказуються; не видавати за тарифи Binance); BNB-рахунок окремий — спочатку мінімально: комісія в USDT з рахунку, BNB-резерв окремим підкроком.
+   - усі зміни — лише проводками Ledger (cash → актив монети → позиція; закриття → cash ± результат); snapshot гаманця розширити на торгові записи (зараз wallet policy навмисно блокує журнал із записами поза opening — це треба розширити атомарно з перевіркою доступних коштів).
+   - критерій: повний цикл buy→sell у тестах відтворює баланс і журнал до копійки; недостатньо коштів → відмова без запису; partial fill — окремим тестом.
+3. **Stage 04 залишок:** venue rounding за tick/step пари з публічних exchangeInfo; funding лише разом із Futures (етап 16). Умовні ставки не видавати за реальні тарифи.
+4. **Windows production gates (окремі від unit tests):** installer, userData ACL/persistence/backup-restore на Windows, soak. Невідомі процеси на порту 8765 не зондувати і не зупиняти.
+5. Stage 04/05 лишаються IN_PROGRESS до виконання пунктів 1–2; нічого не маркувати VERIFIED без фізичного доказу. Реальний акаунт Binance, ключі та реальні кошти заборонені (§56).

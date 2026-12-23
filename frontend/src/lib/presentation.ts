@@ -21,6 +21,59 @@ export function freshnessTitle(price: Price | undefined): string {
   return 'Показано локальний час отримання відповіді. Binance REST у цьому запиті не повертає окремий час останньої угоди.';
 }
 
+// --- Збереження робочого простору (вибрана монета, період, меню, сторінка) ---
+// Дані валідуються за списками дозволених значень: пошкоджений або застарілий
+// запис ніколи не повинен зламати запуск програми.
+export interface WorkspaceSettings {
+  symbol: string;
+  interval: string;
+  sidebarOpen: boolean;
+  page: string;
+}
+
+export const WORKSPACE_SETTINGS_KEY = 'crypto-ai-scalper.workspace.v1';
+
+const DEFAULT_SYMBOLS = ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'XRPUSDT'];
+
+export function parseWorkspaceSettings(
+  raw: string | null | undefined,
+  validSymbols: readonly string[] = DEFAULT_SYMBOLS,
+  validIntervals: readonly string[] = ['1m', '5m', '15m', '1h', '4h', '1d'],
+  validPages: readonly string[] = [],
+): WorkspaceSettings | null {
+  if (!raw) return null;
+  let parsed: unknown;
+  try { parsed = JSON.parse(raw); } catch { return null; }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+  const value = parsed as Record<string, unknown>;
+  const pick = (candidate: unknown, allowed: readonly string[], fallback: string) =>
+    typeof candidate === 'string' && allowed.includes(candidate) ? candidate : fallback;
+  return {
+    symbol: pick(value.symbol, validSymbols, validSymbols[0] ?? 'BTCUSDT'),
+    interval: pick(value.interval, validIntervals, validIntervals[0] ?? '1m'),
+    sidebarOpen: typeof value.sidebarOpen === 'boolean' ? value.sidebarOpen : true,
+    page: pick(value.page, validPages.length ? validPages : ['Панель керування'], validPages[0] ?? 'Панель керування'),
+  };
+}
+
+export function loadWorkspaceSettings(
+  validSymbols?: readonly string[],
+  validIntervals?: readonly string[],
+  validPages?: readonly string[],
+): WorkspaceSettings | null {
+  try {
+    if (typeof localStorage === 'undefined') return null;
+    return parseWorkspaceSettings(localStorage.getItem(WORKSPACE_SETTINGS_KEY), validSymbols, validIntervals, validPages);
+  } catch { return null; }
+}
+
+export function saveWorkspaceSettings(settings: WorkspaceSettings): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    localStorage.setItem(WORKSPACE_SETTINGS_KEY, JSON.stringify(settings));
+  } catch { /* зберігання недоступне (наприклад, приватний режим) — програма працює без нього */ }
+}
+
 export function formatCandleAxisTime(timestampSeconds: number, interval: string): string {
   const timestamp = new Date(timestampSeconds * 1000);
   if (!Number.isFinite(timestamp.getTime())) return '—';

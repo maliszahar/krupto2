@@ -83,3 +83,32 @@
 Історичний review попереднього аудиторського звіту та межі його доказів — `docs/security/AUDIT_REVIEW.md`. Новий `AUDIT_REPORT-2.md` має початковий вердикт FAIL; наведені вище локальні фікси не змінюють цей незалежний вердикт. Starlette advisories, повний перелік решти findings, Windows Electron runtime та Binance live лишаються `UNVERIFIED`.
 
 Stage 03 має **TESTED isolated ledger core**, але не інтегрований застосунок і не VERIFIED target environment. Це частковий технічний результат, не повний аудит і не Master Specification PASS.
+
+## Прогін 2026-12-23 (версія 0.1.15, Linux sandbox сесії розробки)
+
+Самоперевірка агента (не незалежний аудит). Середовище: Linux x86_64, Node v22.22.3, Python 3.11.2 у локальному `.venv`, `nvidia-smi` відсутній, прямий probe `https://api.binance.com/api/v3/time` завершився SSL-помилкою — live Binance BLOCKED/UNVERIFIED у цьому середовищі.
+
+Фактично виконано:
+
+- `.venv/bin/python -m pytest backend/tests -q` — **132 passed** (раніше 122; додано 10: Golden Cases 01–09 + нульовий тариф).
+- `backend/tests/test_golden_fee_cases.py` окремо — **10 passed**. Очікувані значення скопійовано з розділу 18 Master Specification V3.0; тарифи є умовними параметрами специфікації, не твердженням про тарифи Binance. Випадок 04 перевіряє лише математику комісії за виконання; Futures engine не існує.
+- `npm test` — Vitest **21 passed** (3 файли; додано 4 тести збереження налаштувань UI-007), Node tests **24 passed**.
+- `npm run typecheck` — OK; `npm run build` — OK.
+- Живий backend (Uvicorn на loopback, тимчасовий порт тестового запуску): `GET /api/health` → 200 `trading_mode: PAPER_ONLY`; запит цін без токена → 401; із токеном при заблокованому Binance → `status: DISCONNECTED`, усі котирування `UNAVAILABLE` з помилкою-описом, без жодних вигаданих чисел; `GET /api/system/status` → реальні CPU/RAM/disk метрики, GPU «Не перевірено в цьому середовищі».
+- `python3 scripts/check_requirements.py --update` — матриця валідна: 100 ID (IMPLEMENTED 15; TESTED 20; IN_PROGRESS 6; NOT_STARTED 35; DEFERRED 20; BLOCKED 2; VERIFIED 2).
+
+Не перевірено: live Binance (мережа sandbox), Windows GUI/Electron runtime, installer, userData ACL/persistence, GPU/CUDA фізичного ПК користувача, soak. Статуси Stage 04/05 лишаються IN_PROGRESS.
+
+## Прогін 2026-12-23 (версія 0.1.16, Linux sandbox сесії розробки)
+
+Самоперевірка агента (не незалежний аудит). Stage 05 крок 1: віртуальний Spot paper-гаманець підключено до застосунку.
+
+Фактично виконано:
+
+- `.venv/bin/python -m pytest backend/tests -q` — **143 passed** (додано 11 тестів wallet API: без токена 401, uninitialized→initialize 1000, ідемпотентний повтор, конфлікт 409 на іншу суму, 8 невалідних сум → 422 без створення рахунку, persistent reopen з тим самим балансом).
+- `npm test` — Vitest **21 passed**, Node **25 passed** (новий тест: єдиний дозволений POST через IPC — `/api/wallet/initialize`; GET на цей шлях, POST на інші маршрути та DELETE — заблоковані).
+- `npm run typecheck` — OK; `npm run build` — OK.
+- Живий smoke-run backend (Uvicorn, тимчасовий порт, `CRYPTO_AI_SCALPER_DATA_DIR=/tmp/...`): status до створення `initialized:false`; initialize без токена → 401; initialize 1000 → cash/available 1000; повторна сума 500 → 409 із детальним повідомленням; на диску створено `paper-ledger.sqlite3` (+WAL) і 2 snapshots (до/після першого запису).
+- `python3 scripts/check_requirements.py --update` у цій сесії не змінював статуси: WALLET-001/FEE-001 лишаються IN_PROGRESS.
+
+Не перевірено: Electron GUI/IPC runtime на Windows (зміни в `main.cjs`/`preload.cjs` покрито лише Node allowlist-тестами та typecheck/build), Windows userData ACL, live Binance, купівля/продаж (етап 05 крок 2 ще не реалізовано), installer, GPU. Реальний акаунт Binance не підключався і не підключається (§56).
