@@ -30,6 +30,7 @@ INTERVAL_MILLISECONDS = {
 DEFAULT_RETRY_AFTER_SECONDS = 60
 MAX_RETRY_AFTER_SECONDS = 259_200
 CANDLE_SNAPSHOT_CLOCK_TOLERANCE_MS = 250
+CANDLE_OPERATION_BUDGET_SECONDS = 6.5
 
 
 class BinanceAPIError(RuntimeError):
@@ -51,6 +52,10 @@ class InstrumentNotTradingError(BinanceAPIError):
 
 class StaleMarketDataError(BinanceAPIError):
     """An exchange response refers to market activity older than the freshness threshold."""
+
+
+class CandleOperationTimeoutError(BinanceAPIError):
+    """The bounded time budget for a multi-request candle snapshot expired."""
 
 
 class CandleDataQualityError(BinanceAPIError):
@@ -155,11 +160,20 @@ class BinancePublicClient:
             seconds = float(DEFAULT_RETRY_AFTER_SECONDS)
         return min(MAX_RETRY_AFTER_SECONDS, max(1, math.ceil(seconds)))
 
-    async def _get(self, path: str, *, params: dict[str, Any] | None = None) -> httpx.Response:
+    async def _get(
+        self,
+        path: str,
+        *,
+        params: dict[str, Any] | None = None,
+        timeout_seconds: float | None = None,
+    ) -> httpx.Response:
         remaining = self._retry_after_remaining_seconds
         if remaining:
             raise BinanceRateLimitError(remaining, self._rate_limit_status_code)
-        response = await self._client.get(path, params=params)
+        request_options: dict[str, Any] = {"params": params}
+        if timeout_seconds is not None:
+            request_options["timeout"] = timeout_seconds
+        response = await self._client.get(path, **request_options)
         status_code = getattr(response, "status_code", 200)
         if status_code in (418, 429):
             retry_after = self._retry_after_seconds(response)
@@ -183,7 +197,7 @@ class BinancePublicClient:
         if self._owns_client:
             await self._client.aclose()
 
-    async def _get_server_time_ms(self) -> tuple[int, float]:
+    async def _get_server_time_ms(self, *, timeout_seconds: float | None = None) -> tuple[int, float]:
         """Return a short-lived exchange-clock estimate, coalescing concurrent reads."""
         now = time.monotonic()
         cached = self._server_time_cache
@@ -194,7 +208,7 @@ class BinancePublicClient:
             cached = self._server_time_cache
             if cached and now - cached[1] <= 1.0:
                 return cached[0] + max(0, int((now - cached[1]) * 1000)), now
-            response = await self._get("/api/v3/time")
+            response = await self._get("/api/v3/time", timeout_seconds=timeout_seconds)
             server_time_ms = _timestamp_ms(_object_payload(response, "server time").get("serverTime"), "serverTime")
             received = time.monotonic()
             self._server_time_cache = (server_time_ms, received)
@@ -272,11 +286,26 @@ class BinancePublicClient:
         # Use Binance server time to classify both future timestamps and the
         # age of the newest candle; the host clock is not used as the authority.
         expected_count = min(max(limit, 1), 500)
-        server_time_ms, server_time_read_at = await self._get_server_time_ms()
-        candles_response = await self._get(
-            "/api/v3/klines",
-            params={"symbol": symbol, "interval": interval, "limit": expected_count},
-        )
+        deadline = time.monotonic() + CANDLE_OPERATION_BUDGET_SECONDS
+
+        def remaining_budget() -> float:
+            return max(0.001, deadline - time.monotonic())
+
+        try:
+            async with asyncio.timeout(CANDLE_OPERATION_BUDGET_SECONDS):
+                server_time_ms, server_time_read_at = await self._get_server_time_ms(
+                    timeout_seconds=remaining_budget(),
+                )
+                candles_response = await self._get(
+                    "/api/v3/klines",
+                    params={"symbol": symbol, "interval": interval, "limit": expected_count},
+                    timeout_seconds=remaining_budget(),
+                )
+        except (TimeoutError, httpx.TimeoutException) as exc:
+            raise CandleOperationTimeoutError(
+                f"Перевищено загальний бюджет {CANDLE_OPERATION_BUDGET_SECONDS:.1f} с для отримання свічок."
+            ) from exc
+
         snapshot_server_time_ms = server_time_ms + max(0, int((time.monotonic() - server_time_read_at) * 1000))
         latest_possible_open_time_ms = snapshot_server_time_ms + CANDLE_SNAPSHOT_CLOCK_TOLERANCE_MS
         try:

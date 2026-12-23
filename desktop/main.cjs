@@ -24,6 +24,7 @@ let waitingForBackendExitBeforeQuit = false;
 const BACKEND_TERMINATION_GRACE_MS = 1500;
 const BACKEND_HEARTBEAT_INTERVAL_MS = 5000;
 const BACKEND_HEARTBEAT_TIMEOUT_MS = 1500;
+const BACKEND_API_REQUEST_TIMEOUT_MS = 8000;
 const BACKEND_HEARTBEAT_FAILURE_THRESHOLD = 3;
 const projectRoot = path.resolve(__dirname, '..');
 const userDataPath = app.isPackaged ? app.getPath('userData') : path.join(projectRoot, '.local');
@@ -286,7 +287,7 @@ ipcMain.handle('market:get', async (event, route) => {
   if (ownedChildHasExited(child) || !port || !token) throw new Error('Власний локальний backend наразі недоступний.');
   const { statusCode, body } = await requestLocalBackend(port, route, {
     headers: { 'x-session-token': token },
-    timeoutMs: 8000,
+    timeoutMs: BACKEND_API_REQUEST_TIMEOUT_MS,
   });
   if (backend !== child || ownedChildHasExited(child) || backendPort !== port) throw new Error('Власний backend завершився під час запиту.');
   if (statusCode < 200 || statusCode >= 300) throw new Error(formatLocalApiError(statusCode, body));

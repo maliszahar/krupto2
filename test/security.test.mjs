@@ -17,7 +17,16 @@ const { registerSingleInstance } = require('../desktop/single-instance.cjs');
 const { waitForBoundPort } = require('../desktop/process-ready.cjs');
 const { createFailureThresholdMonitor } = require('../desktop/backend-watchdog.cjs');
 
- test('local backend requests connect directly to loopback and parse bounded JSON responses', async () => {
+test('candle HTTP operation budget is shorter than Electron IPC timeout', () => {
+  const main = fs.readFileSync(new URL('../desktop/main.cjs', import.meta.url), 'utf8');
+  const market = fs.readFileSync(new URL('../backend/app/market.py', import.meta.url), 'utf8');
+  assert.match(main, /BACKEND_API_REQUEST_TIMEOUT_MS = 8000/);
+  assert.match(main, /timeoutMs: BACKEND_API_REQUEST_TIMEOUT_MS/);
+  assert.match(market, /CANDLE_OPERATION_BUDGET_SECONDS = 6\.5/);
+  assert.ok(6500 < 8000, 'the backend deadline must leave time for its controlled HTTP error to reach Electron');
+});
+
+test('local backend requests connect directly to loopback and parse bounded JSON responses', async () => {
   const server = http.createServer((request, response) => {
     if (request.url === '/large') {
       response.writeHead(200, { 'content-type': 'application/json' });

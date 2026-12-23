@@ -27,7 +27,7 @@ class FakeHttp:
         self.server_time = server_time
         self.calls = []
 
-    async def get(self, path, params=None):
+    async def get(self, path, params=None, timeout=None):
         self.calls.append((path, params or {}))
         symbol = (params or {}).get("symbol", "BTCUSDT")
         if path.endswith("/api/v3/time"):
@@ -203,7 +203,7 @@ def test_candle_opened_between_time_and_klines_requests_is_accepted_as_forming(m
     t0 = 1735689600000
 
     class DelayedKlines(FakeHttp):
-        async def get(self, path, params=None):
+        async def get(self, path, params=None, timeout=None):
             response = await super().get(path, params)
             if path.endswith("/api/v3/klines"):
                 clock.now += 2.0
@@ -591,7 +591,7 @@ def test_ticker_close_time_uses_exchange_clock_to_reject_stale_market_data():
         assert sum(path.endswith("/time") for path, _ in fake.calls) == 1
 
         class StaleTickerHttp(FakeHttp):
-            async def get(self, path, params=None):
+            async def get(self, path, params=None, timeout=None):
                 if "24hr" in path:
                     symbol = (params or {}).get("symbol", "BTCUSDT")
                     return FakeResponse({
@@ -767,5 +767,68 @@ def test_single_ticker_route_surfaces_stale_exchange_age(monkeypatch):
             )
         assert response.status_code == 503
         assert "застаріла: вік 86400.0 с" in response.json()["detail"]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("delay_seconds, expected_status", [(3, 200), (5, 503), (7, 503)])
+def test_candle_endpoint_obeys_one_budget_across_delayed_exchange_calls(
+    monkeypatch, delay_seconds, expected_status,
+):
+    import httpx
+    from backend.app import main as main_module
+    from backend.app.market import CANDLE_OPERATION_BUDGET_SECONDS
+
+    latest_open = 1_735_689_600_000
+    interval_ms = 60_000
+    rows = [
+        [latest_open - (9 - index) * interval_ms, "100", "105", "99", "102", "12",
+         latest_open - (9 - index) * interval_ms + interval_ms - 1]
+        for index in range(10)
+    ]
+    exchange_time = latest_open + interval_ms + 10_000
+    requested_paths = []
+
+    async def delayed_exchange(request):
+        requested_paths.append(request.url.path)
+        await asyncio.sleep(delay_seconds)
+        if request.url.path.endswith("/time"):
+            return httpx.Response(200, json={"serverTime": exchange_time})
+        if request.url.path.endswith("/klines"):
+            return httpx.Response(200, json=rows)
+        raise AssertionError(f"Unexpected exchange request: {request.url.path}")
+
+    exchange_client = httpx.AsyncClient(
+        base_url="https://api.binance.com",
+        transport=httpx.MockTransport(delayed_exchange),
+        timeout=20,
+    )
+    monkeypatch.setattr(main_module, "service", MarketService(BinancePublicClient(exchange_client)))
+    monkeypatch.setenv("SESSION_TOKEN", "test-secret")
+
+    async def run():
+        started = asyncio.get_running_loop().time()
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.get(
+                "/api/market/candles/BTCUSDT?interval=1m&limit=10",
+                headers={"x-session-token": "test-secret"},
+            )
+        elapsed = asyncio.get_running_loop().time() - started
+        await exchange_client.aclose()
+
+        assert response.status_code == expected_status
+        if expected_status == 200:
+            payload = response.json()
+            assert payload["status"] == "FRESH"
+            assert payload["received_count"] == payload["expected_count"] == 10
+            assert requested_paths == ["/api/v3/time", "/api/v3/klines"]
+            assert elapsed < CANDLE_OPERATION_BUDGET_SECONDS + 0.5
+        else:
+            assert "загальний бюджет 6.5 с" in response.json()["detail"]
+            assert elapsed < 8.0, "Backend error must reach Electron before its 8-second IPC timeout"
+            if delay_seconds == 7:
+                assert requested_paths == ["/api/v3/time"]
+            else:
+                assert requested_paths == ["/api/v3/time", "/api/v3/klines"]
 
     asyncio.run(run())

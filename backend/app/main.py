@@ -17,6 +17,7 @@ from .market import (
     BinanceAPIError,
     BinanceRateLimitError,
     CandleDataQualityError,
+    CandleOperationTimeoutError,
     InstrumentNotTradingError,
     MarketService,
     POLL_INTERVAL_SECONDS,
@@ -223,6 +224,8 @@ async def candles(symbol: str, interval: str = Query("1m"), limit: int = Query(1
             detail=str(exc),
             headers={"Retry-After": str(exc.retry_after_seconds)},
         ) from exc
+    except CandleOperationTimeoutError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
     except CandleDataQualityError as exc:
         return JSONResponse(
             status_code=503,

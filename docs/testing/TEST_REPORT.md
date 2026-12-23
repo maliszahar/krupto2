@@ -45,12 +45,15 @@
 
 Це автоматичні перевірки коду. Вони **не** доводять фактичне блокування через OS ACL/firewall, поведінку Electron на Windows чи live біржову свіжість.
 
-## AUD-016 follow-up — локальна перевірка
+## AUD-016/AUD-018 follow-up — локальна перевірка
 
-- Поточний Python suite: 119 passed; frontend: 17 Vitest та 23 Node tests passed.
+- AUD-016 перевіряє вік ticker `closeTime`, точний candle count та вік останньої свічки; details віддаються UI/API.
+- AUD-018 обмежує суму послідовних `/api/v3/time` + `/api/v3/klines` одним 6.5-секундним budget; Electron IPC лишається 8 секунд. Кожному зовнішньому виклику передається залишок бюджету, а загальний `asyncio.timeout` завершує операцію контрольованим HTTP 503 до IPC deadline.
+- Контрольований ASGI/MockTransport regression затримує **кожен** запит на 3/5/7 секунд: 3+3 дає успішні дані; 5+5 і 7+7 завершуються одним зрозумілим budget error до 8 секунд. Node test перевіряє, що Main використовує 8000 мс і вони довші за backend budget.
+- Поточний Python suite: 122 passed; frontend: 17 Vitest та 24 Node tests passed.
 - `npm run typecheck` і `npm run build` пройшли.
-- Перебудований source ZIP 0.1.14 перевірено окремо: npm tests, typecheck, build і 119 Python tests з розпакованої копії пройшли. Для цього sandbox використано наявні `node_modules` і `.venv` через symlink, не включені до ZIP.
-- Це mock-controlled локальне підтвердження, не live Binance чи Windows GUI acceptance.
+- Перебудований source ZIP 0.1.14 перевірено окремо: npm tests, typecheck, build і 122 Python tests з розпакованої копії пройшли. Для цього sandbox використано наявні `node_modules` і `.venv` через symlink, не включені до ZIP.
+- Це mock-controlled локальне підтвердження, не повний Electron Main→backend timing run, live Binance чи Windows GUI acceptance.
 
 ## Фізичний Windows source-build acceptance — PASS (обмежений scope)
 
