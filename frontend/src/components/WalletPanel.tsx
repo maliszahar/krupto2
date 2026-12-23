@@ -57,13 +57,15 @@ export function WalletPanel() {
         : 'Кількість для продажу має бути додатним числом, наприклад 0.05.');
       return;
     }
+    if (side === 'SELL') {
+      await executeSellAll(tradeSymbol, value);
+      return;
+    }
     setTradeBusy(true);
     setError(null);
     setTradeResult(null);
     try {
-      const result = side === 'BUY'
-        ? await api.walletBuy(tradeSymbol, value, tradeKeyRef.current)
-        : await api.walletSell(tradeSymbol, value, tradeKeyRef.current);
+      const result = await api.walletBuy(tradeSymbol, value, tradeKeyRef.current);
       tradeKeyRef.current = crypto.randomUUID();
       setTradeResult(
         `${result.side === 'BUY' ? 'Куплено' : 'Продано'} ${fmt(result.quantity, 8)} ${result.symbol} ` +
@@ -74,6 +76,29 @@ export function WalletPanel() {
       void loadPrices();
     } catch (cause) {
       setError(errorText(cause, 'Не вдалося виконати віртуальну угоду.'));
+    } finally {
+      setTradeBusy(false);
+    }
+  };
+
+  // Продаж усієї позиції одним натисканням: кількість береться з балансу,
+  // переписувати вручну довгі цифри (наприклад 0.22057871) не треба.
+  const executeSellAll = async (symbol: string, quantityRaw: string) => {
+    setTradeBusy(true);
+    setError(null);
+    setTradeResult(null);
+    try {
+      const result = await api.walletSell(symbol, quantityRaw, tradeKeyRef.current);
+      tradeKeyRef.current = crypto.randomUUID();
+      setTradeResult(
+        `Продано ${fmt(result.quantity, 8)} ${result.symbol} за ${fmt(result.price, 2)} USDT ` +
+        `· комісія ${fmt(result.fee_usdt, 4)} USDT` +
+        (result.replayed ? ' (повторна відповідь, угоду не дубльовано)' : '') + '.',
+      );
+      setStatus(await api.walletStatus());
+      void loadPrices();
+    } catch (cause) {
+      setError(errorText(cause, 'Не вдалося продати позицію.'));
     } finally {
       setTradeBusy(false);
     }
@@ -95,6 +120,8 @@ export function WalletPanel() {
       setBusy(false);
     }
   };
+
+  const selectedPosition = status?.positions.find(position => position.symbol === tradeSymbol);
 
   return (
     <section className="panel wallet-panel" aria-label="Віртуальний гаманець">
@@ -196,6 +223,14 @@ export function WalletPanel() {
                   <b>{position.symbol}</b>
                   <span>{fmt(position.quantity, 8)} · середня ціна купівлі {position.average_cost_usdt ? `${fmt(position.average_cost_usdt, 2)} USDT` : '—'}</span>
                   <span>собівартість {fmt(position.cost_usdt, 4)} USDT</span>
+                  <button
+                    type="button"
+                    className="wallet-position-sellall"
+                    disabled={tradeBusy}
+                    onClick={() => void executeSellAll(position.symbol, position.quantity)}
+                  >
+                    Продати все
+                  </button>
                 </div>
               ))}
             </div>
@@ -238,6 +273,19 @@ export function WalletPanel() {
             <button type="button" className="wallet-create-btn" onClick={() => void executeTrade()} disabled={tradeBusy}>
               {tradeBusy ? 'Виконуємо…' : side === 'BUY' ? 'Купити віртуально' : 'Продати віртуально'}
             </button>
+            {side === 'SELL' && selectedPosition && (
+              <button
+                type="button"
+                className="wallet-sell-all-btn"
+                disabled={tradeBusy}
+                onClick={() => void executeSellAll(selectedPosition.symbol, selectedPosition.quantity)}
+              >
+                Продати все ({fmt(selectedPosition.quantity, 8)} {selectedPosition.symbol.replace('USDT', '')})
+              </button>
+            )}
+            {side === 'SELL' && !selectedPosition && (
+              <p className="wallet-price-hint">Цієї монети на рахунку немає — продавати нічого.</p>
+            )}
             {tradeResult && (
               <p className="wallet-result"><CheckCircle2 size={14} /> {tradeResult}</p>
             )}
