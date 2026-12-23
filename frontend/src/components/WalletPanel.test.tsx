@@ -144,6 +144,31 @@ describe('WalletPanel trade errors (0.1.23)', () => {
       .toContain('Ризик угоди становить 100 USDT');
     expect(container.textContent).not.toContain('Гаманець недоступний');
   });
+
+  it('accepts a Ukrainian decimal comma in the amount field', async () => {
+    mockedApi.walletBuy.mockResolvedValue({
+      side: 'BUY', symbol: 'BTCUSDT', price: '100000', quantity: '0.00010499',
+      gross_notional_usdt: '10.499', fee_usdt: '0.001', fee_rate: '0.001',
+      cash_change_usdt: '-10.5', cost_basis_released_usdt: null,
+      realized_gross_pnl_usdt: null, idempotency_key: 'k', replayed: false, mode: 'PAPER_ONLY',
+    } as never);
+    await act(async () => { root.render(<WalletPanel />); });
+
+    const input = container.querySelector<HTMLInputElement>('input[aria-label="Сума купівлі в USDT"]');
+    expect(input).not.toBeNull();
+    const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')!.set!;
+    await act(async () => {
+      setter.call(input, '10,5');
+      input!.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+
+    const buyButton = [...container.querySelectorAll<HTMLButtonElement>('button')]
+      .find(button => button.textContent === 'Купити віртуально');
+    await act(async () => { buyButton!.click(); });
+
+    expect(mockedApi.walletBuy).toHaveBeenCalledTimes(1);
+    expect(mockedApi.walletBuy.mock.calls[0][1]).toBe('10.5'); // кома нормалізована в крапку
+  });
 });
 
 describe('WalletPanel protective SL/TP (Stage 06 step 2)', () => {

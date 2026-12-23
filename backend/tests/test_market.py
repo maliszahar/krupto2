@@ -116,7 +116,37 @@ def test_health_is_public_but_market_status_needs_session_and_has_separate_thres
         values = authorized.json()
         assert values["poll_interval_seconds"] != values["stale_after_seconds"]
         assert values["cpu_percent"] == 37.5
+        # 0.1.24: диск має total (для % зайнятості), GPU/VRAM — ключі завжди присутні.
+        assert values["disk_total_gb"] is not None
+        assert "gpu_percent" in values and "vram_percent" in values
+        assert isinstance(values["gpu"], str)
     asyncio.run(run())
+
+
+def test_gpu_metrics_parses_nvidia_smi_output(monkeypatch):
+    import backend.app.main as main_module
+
+    class Completed:
+        returncode = 0
+        stdout = "NVIDIA GeForce RTX 5060 Ti, 42, 4096, 16384\n"
+
+    monkeypatch.setattr(main_module.subprocess, "run", lambda *args, **kwargs: Completed())
+    metrics = main_module._gpu_metrics()
+    assert metrics["gpu_percent"] == 42
+    assert metrics["vram_percent"] == 25  # 4096 / 16384 MiB
+    assert "5060 Ti" in metrics["gpu"]
+
+
+def test_gpu_metrics_unavailable_without_nvidia_smi(monkeypatch):
+    import backend.app.main as main_module
+
+    def boom(*args, **kwargs):
+        raise FileNotFoundError
+
+    monkeypatch.setattr(main_module.subprocess, "run", boom)
+    metrics = main_module._gpu_metrics()
+    assert metrics["gpu_percent"] is None
+    assert metrics["vram_percent"] is None
 
 
 def test_market_service_returns_recent_cache_without_claiming_freshness():

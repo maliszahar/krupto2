@@ -69,8 +69,9 @@ beforeEach(() => {
   root = createRoot(container);
   mockedApi.prices.mockResolvedValue(snapshot);
   mockedApi.system.mockResolvedValue({
-    cpu_percent: 1, ram_used_gb: 1, ram_total_gb: 16, disk_free_gb: 10,
-    gpu: '—', poll_interval_seconds: 5, stale_after_seconds: 30,
+    cpu_percent: 1, ram_used_gb: 1, ram_total_gb: 16, disk_free_gb: 10, disk_total_gb: 125,
+    gpu: 'NVIDIA RTX', gpu_percent: 42, vram_percent: 58,
+    poll_interval_seconds: 5, stale_after_seconds: 30,
   });
   mockedApi.candles.mockResolvedValue(candleSnapshot([candle(1797848160)]));
 });
@@ -211,11 +212,17 @@ describe('market dashboard review regressions', () => {
 });
 
 describe('topbar system summary (0.1.23)', () => {
-  it('shows compact RAM/CPU text in the top panel next to the crumb', async () => {
+  it('shows rounded CPU/RAM/GPU/VRAM/HDD bars and the Binance glow dot in the top panel', async () => {
     await renderApp();
-    const compact = container.querySelector('.system-compact');
-    expect(compact?.textContent).toContain('RAM 1 із 16 ГБ');
-    expect(compact?.textContent).toContain('CPU 1%');
+    const widget = container.querySelector('.system-widget');
+    expect(widget?.textContent).toContain('CPU');
+    expect(widget?.textContent).toContain('1%');   // cpu_percent = 1
+    expect(widget?.textContent).toContain('6%');   // RAM 1/16 ГБ
+    expect(widget?.textContent).toContain('42%');  // gpu_percent
+    expect(widget?.textContent).toContain('58%');  // vram_percent
+    expect(widget?.textContent).toContain('92%');  // HDD (125-10)/125
+    expect(widget?.textContent).toContain('BINANCE');
+    expect(container.querySelector('.glow-dot')).not.toBeNull();
     expect(container.querySelector('.system-compact-rows')?.textContent).toContain('Binance API');
   });
 });

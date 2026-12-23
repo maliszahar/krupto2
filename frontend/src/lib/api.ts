@@ -42,7 +42,10 @@ export type SystemStatus = {
   ram_used_gb: number | null;
   ram_total_gb: number | null;
   disk_free_gb: number | null;
+  disk_total_gb: number | null;
   gpu: string;
+  gpu_percent: number | null;
+  vram_percent: number | null;
   poll_interval_seconds: number;
   stale_after_seconds: number;
 };

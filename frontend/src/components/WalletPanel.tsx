@@ -3,6 +3,8 @@ import { AlertCircle, CheckCircle2, RefreshCw, ShieldCheck, Wallet } from 'lucid
 import { api, fmt, type Price, type ProtectiveOrderInfo, type RiskCloseAllResult, type RiskStatus, type WalletStatus } from '../lib/api';
 
 const AMOUNT_PATTERN = /^\d+(\.\d+)?$/;
+// Українська десяткова кома в числових полях ("10,5") нормалізується в крапку до валідації.
+const normalizeAmount = (text: string) => text.trim().replace(',', '.');
 const PRESETS = ['100', '500', '1000'];
 const TRADE_SYMBOLS = ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'XRPUSDT'];
 
@@ -154,7 +156,7 @@ export function WalletPanel() {
   useEffect(() => { void loadPrices(); }, [loadPrices]);
 
   const executeTrade = async () => {
-    const value = tradeAmount.trim();
+    const value = normalizeAmount(tradeAmount);
     if (!AMOUNT_PATTERN.test(value) || !(Number(value) > 0)) {
       setTradeError(side === 'BUY'
         ? 'Сума купівлі має бути додатним числом у USDT, наприклад 100.'
@@ -162,8 +164,8 @@ export function WalletPanel() {
       return;
     }
     if (side === 'BUY') {
-      const stopText = buyStop.trim();
-      const takeText = buyTp.trim();
+      const stopText = normalizeAmount(buyStop);
+      const takeText = normalizeAmount(buyTp);
       if ((stopText && !AMOUNT_PATTERN.test(stopText)) || (takeText && !AMOUNT_PATTERN.test(takeText))) {
         setTradeError('Стоп-лос і тейк-профіт мають бути додатними числами, наприклад 99500 і 102000, або порожніми.');
         return;
@@ -179,9 +181,10 @@ export function WalletPanel() {
     try {
       const result = await api.walletBuy(
         tradeSymbol, value, tradeKeyRef.current,
-        buyStop.trim() || undefined, buyTp.trim() || undefined,
+        normalizeAmount(buyStop) || undefined, normalizeAmount(buyTp) || undefined,
       );
       tradeKeyRef.current = crypto.randomUUID();
+      if (result.side === 'BUY') { setBuyStop(''); setBuyTp(''); }
       setTradeResult(
         `${result.side === 'BUY' ? 'Куплено' : 'Продано'} ${fmt(result.quantity, 8)} ${result.symbol} ` +
         `за ${fmt(result.price, 2)} USDT · комісія ${fmt(result.fee_usdt, 4)} USDT` +
@@ -205,7 +208,7 @@ export function WalletPanel() {
     setTradeError(null);
     setTradeResult(null);
     try {
-      const result = await api.walletSell(symbol, quantityRaw, tradeKeyRef.current);
+      const result = await api.walletSell(symbol, quantityRaw.trim().replace(',', '.'), tradeKeyRef.current);
       tradeKeyRef.current = crypto.randomUUID();
       setTradeResult(
         `Продано ${fmt(result.quantity, 8)} ${result.symbol} за ${fmt(result.price, 2)} USDT ` +
@@ -257,8 +260,8 @@ export function WalletPanel() {
 
   const saveRiskSettings = async () => {
     const positionsValue = Number(maxPos);
-    if (!AMOUNT_PATTERN.test(riskPct.trim()) || !AMOUNT_PATTERN.test(dailyPct.trim())
-      || !AMOUNT_PATTERN.test(drawdownPct.trim()) || !/^\d+$/.test(maxPos.trim())
+    if (!AMOUNT_PATTERN.test(normalizeAmount(riskPct)) || !AMOUNT_PATTERN.test(normalizeAmount(dailyPct))
+      || !AMOUNT_PATTERN.test(normalizeAmount(drawdownPct)) || !/^\d+$/.test(maxPos.trim())
       || !(positionsValue >= 1 && positionsValue <= 20)) {
       setRiskNote('Перевірте ліміти: частки — додатні числа (0.005 = 0.5%), кількість позицій — ціле від 1 до 20.');
       return;
@@ -266,7 +269,7 @@ export function WalletPanel() {
     setRiskBusy(true);
     setRiskNote(null);
     try {
-      applyRisk(await api.riskSettings(riskPct.trim(), dailyPct.trim(), drawdownPct.trim(), positionsValue));
+      applyRisk(await api.riskSettings(normalizeAmount(riskPct), normalizeAmount(dailyPct), normalizeAmount(drawdownPct), positionsValue));
       setRiskNote('Ліміти ризиків збережено.');
     } catch (cause) {
       setRiskNote(errorText(cause, 'Не вдалося зберегти ліміти.'));
@@ -276,8 +279,8 @@ export function WalletPanel() {
   };
 
   const placeProtective = async () => {
-    const stopText = protSl.trim();
-    const takeText = protTp.trim();
+    const stopText = normalizeAmount(protSl);
+    const takeText = normalizeAmount(protTp);
     if (!stopText && !takeText) {
       setProtNote('Вкажіть щонайменше стоп-лос або тейк-профіт.');
       return;
@@ -314,7 +317,7 @@ export function WalletPanel() {
   };
 
   const createAccount = async () => {
-    const value = amount.trim();
+    const value = normalizeAmount(amount);
     if (!AMOUNT_PATTERN.test(value) || !(Number(value) > 0)) {
       setError('Сума має бути додатним числом у USDT, наприклад 1000 або 500.50.');
       return;

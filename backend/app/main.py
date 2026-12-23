@@ -5,6 +5,7 @@ import hashlib
 import hmac
 import os
 import re
+import subprocess
 import threading
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
@@ -100,7 +101,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         await service.client.close()
 
 
-app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.1.23", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.1.24", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=list(ALLOWED_ORIGINS),
@@ -267,7 +268,7 @@ async def local_session_guard(request: Request, call_next):
 
 @app.get("/api/health")
 async def health():
-    return {"status": "ok", "app": "Crypto AI Scalper Pro  2 Z", "version": "0.1.23", "trading_mode": "PAPER_ONLY"}
+    return {"status": "ok", "app": "Crypto AI Scalper Pro  2 Z", "version": "0.1.24", "trading_mode": "PAPER_ONLY"}
 
 
 @app.get("/api/system/readiness")
@@ -291,6 +292,43 @@ async def system_readiness(nonce: str = ""):
     return {"pid": pid, "parent_pids": parent_pids, "proof": proof}
 
 
+def _gpu_metrics() -> dict:
+    """NVIDIA GPU load/VRAM via nvidia-smi when available; honest Nones otherwise.
+
+    Fixed argument list, no shell. Percent values are display-only system
+    telemetry (never financial data).
+    """
+    empty = {"gpu": "Не перевірено", "gpu_percent": None, "vram_percent": None}
+    try:
+        result = subprocess.run(
+            ["nvidia-smi", "--query-gpu=name,utilization.gpu,memory.used,memory.total",
+             "--format=csv,noheader,nounits"],
+            capture_output=True, text=True, timeout=3, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return empty
+    if result.returncode != 0 or not result.stdout.strip():
+        return empty
+    parts = [part.strip() for part in result.stdout.strip().splitlines()[0].split(",")]
+    if len(parts) != 4:
+        return empty
+
+    def _int_or_none(text: str) -> int | None:
+        try:
+            return int(float(text))
+        except (TypeError, ValueError):
+            return None
+
+    gpu_raw = _int_or_none(parts[1])
+    gpu_percent = max(0, min(100, gpu_raw)) if gpu_raw is not None else None
+    used_mb = _int_or_none(parts[2])
+    total_mb = _int_or_none(parts[3])
+    vram_percent = None
+    if used_mb is not None and total_mb:
+        vram_percent = max(0, min(100, round(used_mb / total_mb * 100)))
+    return {"gpu": parts[0], "gpu_percent": gpu_percent, "vram_percent": vram_percent}
+
+
 @app.get("/api/system/status")
 async def system_status():
     try:
@@ -298,12 +336,14 @@ async def system_status():
         # A blocking sample avoids psutil's synthetic 0.0 on its first call.
         cpu = await asyncio.to_thread(psutil.cpu_percent, interval=0.1)
         disk = psutil.disk_usage(os.getcwd())
+        gpu = await asyncio.to_thread(_gpu_metrics)
         return {
             "cpu_percent": cpu,
             "ram_used_gb": round(memory.used / 1024**3, 2),
             "ram_total_gb": round(memory.total / 1024**3, 2),
             "disk_free_gb": round(disk.free / 1024**3, 2),
-            "gpu": "Не перевірено в цьому середовищі",
+            "disk_total_gb": round(disk.total / 1024**3, 2),
+            **gpu,
             "poll_interval_seconds": service.poll_interval_seconds,
             "stale_after_seconds": service.stale_after_seconds,
         }
@@ -313,7 +353,10 @@ async def system_status():
             "ram_used_gb": None,
             "ram_total_gb": None,
             "disk_free_gb": None,
+            "disk_total_gb": None,
             "gpu": "Не перевірено",
+            "gpu_percent": None,
+            "vram_percent": None,
             "poll_interval_seconds": service.poll_interval_seconds,
             "stale_after_seconds": service.stale_after_seconds,
         }
