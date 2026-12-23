@@ -129,6 +129,23 @@ describe('WalletPanel risk section (Stage 06 step 1)', () => {
   });
 });
 
+describe('WalletPanel trade errors (0.1.23)', () => {
+  it('shows a blocked-trade reason inside the trade form, not as wallet-unavailable', async () => {
+    mockedApi.walletBuy.mockRejectedValue(new Error(
+      'Модуль ризиків блокує новий вхід: Ризик угоди становить 100 USDT і перевищує ліміт 0.50% від капіталу (50.000 USDT).',
+    ));
+    await act(async () => { root.render(<WalletPanel />); });
+    const buyButton = [...container.querySelectorAll<HTMLButtonElement>('button')]
+      .find(button => button.textContent === 'Купити віртуально');
+    expect(buyButton).toBeTruthy();
+    await act(async () => { buyButton!.click(); });
+
+    expect(container.querySelector('.wallet-trade-error')?.textContent)
+      .toContain('Ризик угоди становить 100 USDT');
+    expect(container.textContent).not.toContain('Гаманець недоступний');
+  });
+});
+
 describe('WalletPanel protective SL/TP (Stage 06 step 2)', () => {
   it('shows SL/TP on the position row and cancels the order from there', async () => {
     await act(async () => { root.render(<WalletPanel />); });

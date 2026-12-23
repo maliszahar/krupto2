@@ -164,6 +164,8 @@ def test_buy_with_stop_creates_order_and_risk_gate_blocks_far_stop(protective_cl
     ])
     assert far_stop.status_code == 403, far_stop.text
     assert "Ризик угоди" in far_stop.json()["detail"]
+    # Повідомлення містить конкретні суми: ризик ~100 USDT проти ліміту 50.000 USDT (0.5% від 10000).
+    assert "від капіталу (50" in far_stop.json()["detail"]
     assert bad_stop.status_code == 422, bad_stop.text
     assert bought.status_code == 200, bought.text
 

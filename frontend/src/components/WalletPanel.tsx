@@ -35,6 +35,7 @@ export function WalletPanel() {
   const [tradeAmount, setTradeAmount] = useState('100');
   const [prices, setPrices] = useState<Record<string, Price>>({});
   const [tradeBusy, setTradeBusy] = useState(false);
+  const [tradeError, setTradeError] = useState<string | null>(null);
   const [tradeResult, setTradeResult] = useState<string | null>(null);
   // Ключ ідемпотентності живе до успішної угоди: повторний клік після
   // втрати відповіді не створить другу угоду. Після успіху ключ міняється.
@@ -108,10 +109,15 @@ export function WalletPanel() {
     } catch { /* backend недоступний на цій сторінці — перевірка пропускається мовчки */ }
   }, [loadProtective, loadRisk]);
 
+  const ordersRef = useRef<ProtectiveOrderInfo[]>([]);
+  useEffect(() => { ordersRef.current = orders; }, [orders]);
+
   useEffect(() => {
     void loadProtective();
     void evaluateProtective();
-    const timer = window.setInterval(() => { void evaluateProtective(); }, 30000);
+    const timer = window.setInterval(() => {
+      if (ordersRef.current.length > 0) void evaluateProtective();
+    }, 30000);
     return () => window.clearInterval(timer);
   }, [evaluateProtective, loadProtective]);
 
@@ -150,7 +156,7 @@ export function WalletPanel() {
   const executeTrade = async () => {
     const value = tradeAmount.trim();
     if (!AMOUNT_PATTERN.test(value) || !(Number(value) > 0)) {
-      setError(side === 'BUY'
+      setTradeError(side === 'BUY'
         ? 'Сума купівлі має бути додатним числом у USDT, наприклад 100.'
         : 'Кількість для продажу має бути додатним числом, наприклад 0.05.');
       return;
@@ -159,7 +165,7 @@ export function WalletPanel() {
       const stopText = buyStop.trim();
       const takeText = buyTp.trim();
       if ((stopText && !AMOUNT_PATTERN.test(stopText)) || (takeText && !AMOUNT_PATTERN.test(takeText))) {
-        setError('Стоп-лос і тейк-профіт мають бути додатними числами, наприклад 99500 і 102000, або порожніми.');
+        setTradeError('Стоп-лос і тейк-профіт мають бути додатними числами, наприклад 99500 і 102000, або порожніми.');
         return;
       }
     }
@@ -168,7 +174,7 @@ export function WalletPanel() {
       return;
     }
     setTradeBusy(true);
-    setError(null);
+    setTradeError(null);
     setTradeResult(null);
     try {
       const result = await api.walletBuy(
@@ -186,7 +192,7 @@ export function WalletPanel() {
       void loadRisk();
       void loadProtective();
     } catch (cause) {
-      setError(errorText(cause, 'Не вдалося виконати віртуальну угоду.'));
+      setTradeError(errorText(cause, 'Не вдалося виконати віртуальну угоду.'));
     } finally {
       setTradeBusy(false);
     }
@@ -196,7 +202,7 @@ export function WalletPanel() {
   // переписувати вручну довгі цифри (наприклад 0.22057871) не треба.
   const executeSellAll = async (symbol: string, quantityRaw: string) => {
     setTradeBusy(true);
-    setError(null);
+    setTradeError(null);
     setTradeResult(null);
     try {
       const result = await api.walletSell(symbol, quantityRaw, tradeKeyRef.current);
@@ -211,7 +217,7 @@ export function WalletPanel() {
       void loadRisk();
       void loadProtective();
     } catch (cause) {
-      setError(errorText(cause, 'Не вдалося продати позицію.'));
+      setTradeError(errorText(cause, 'Не вдалося продати позицію.'));
     } finally {
       setTradeBusy(false);
     }
@@ -430,7 +436,7 @@ export function WalletPanel() {
                   <div key={position.symbol} className="wallet-position">
                     <b>{position.symbol}</b>
                     <span>{fmt(position.quantity, 8)} · середня ціна купівлі {position.average_cost_usdt ? `${fmt(position.average_cost_usdt, 2)} USDT` : '—'}</span>
-                    <span>собівартість {fmt(position.cost_usdt, 4)} USDT</span>
+                    <span>собівартість ≈ {fmt(position.cost_usdt, 2)} USDT</span>
                     <span>
                       {order
                         ? `стоп ${order.stop_loss_price ? fmt(order.stop_loss_price, 2) : '—'} · тейк ${order.take_profit_price ? fmt(order.take_profit_price, 2) : '—'}`
@@ -564,6 +570,9 @@ export function WalletPanel() {
             )}
             {tradeResult && (
               <p className="wallet-result"><CheckCircle2 size={14} /> {tradeResult}</p>
+            )}
+            {tradeError && (
+              <p className="wallet-trade-error">{tradeError}</p>
             )}
           </div>
 

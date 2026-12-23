@@ -183,13 +183,18 @@ def evaluate_entry(
             and proposed_risk_usdt > equity * config.risk_per_trade:
         codes.append("RISK_PER_TRADE")
         reasons.append(
-            f"Ризик угоди перевищує ліміт {_pct_text(config.risk_per_trade)} від капіталу."
+            f"Ризик угоди становить {format(proposed_risk_usdt, 'f')} USDT і перевищує ліміт "
+            f"{_pct_text(config.risk_per_trade)} від капіталу ({format(equity * config.risk_per_trade, 'f')} USDT). "
+            "Зменшіть суму або підніміть стоп-лос ближче до ціни купівлі."
         )
 
     if proposed_notional_usdt is not None and equity > 0 \
             and proposed_notional_usdt > equity * config.max_leverage:
         codes.append("LEVERAGE_LIMIT")
-        reasons.append("Розмір входу перевищує допустиме для Spot paper плече 1x від капіталу.")
+        reasons.append(
+            f"Розмір входу {format(proposed_notional_usdt, 'f')} USDT перевищує капітал "
+            f"({format(equity, 'f')} USDT) при допустимому для Spot paper плечі 1x."
+        )
 
     return RiskDecision(allowed=not codes, codes=tuple(codes), reasons=tuple(reasons))
 

@@ -209,3 +209,13 @@ describe('market dashboard review regressions', () => {
     expect(css).toContain('ease 3s');
   });
 });
+
+describe('topbar system summary (0.1.23)', () => {
+  it('shows compact RAM/CPU text in the top panel next to the crumb', async () => {
+    await renderApp();
+    const compact = container.querySelector('.system-compact');
+    expect(compact?.textContent).toContain('RAM 1 із 16 ГБ');
+    expect(compact?.textContent).toContain('CPU 1%');
+    expect(container.querySelector('.system-compact-rows')?.textContent).toContain('Binance API');
+  });
+});
