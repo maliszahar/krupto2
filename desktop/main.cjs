@@ -4,7 +4,7 @@ const { randomBytes } = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const net = require('node:net');
-const { isAllowedApiRoute, isAllowedNavigation, restartDelayMs, buildDevelopmentCsp, readinessRequestSignature, verifyBackendReadiness, formatLocalApiError } = require('./security.cjs');
+const { isAllowedApiRoute, isAllowedWalletPostBody, isAllowedNavigation, restartDelayMs, buildDevelopmentCsp, readinessRequestSignature, verifyBackendReadiness, formatLocalApiError } = require('./security.cjs');
 const { requestLocalBackend } = require('./local-backend.cjs');
 const { registerSingleInstance } = require('./single-instance.cjs');
 const { waitForBoundPort } = require('./process-ready.cjs');
@@ -299,13 +299,10 @@ async function callLocalBackend(event, route, options = {}) {
 ipcMain.handle('market:get', async (event, route) => callLocalBackend(event, route));
 
 ipcMain.handle('wallet:post', async (event, route, body) => {
-  if (!isAllowedApiRoute(route, 'POST')) throw new Error('Цей запит не дозволений.');
-  const keys = body && typeof body === 'object' && !Array.isArray(body) ? Object.keys(body) : [];
-  const amount = keys.length === 1 && keys[0] === 'amount_usdt' ? body.amount_usdt : null;
-  if (typeof amount !== 'string' || amount.length > 40 || !/^\d+(\.\d+)?$/.test(amount)) {
-    throw new Error('Сума має бути додатним числом у USDT, наприклад 1000 або 500.50.');
+  if (!isAllowedApiRoute(route, 'POST') || !isAllowedWalletPostBody(route, body)) {
+    throw new Error('Цей запит не дозволений.');
   }
-  return callLocalBackend(event, route, { method: 'POST', body: { amount_usdt: amount } });
+  return callLocalBackend(event, route, { method: 'POST', body });
 });
 
 if (ownsSingleInstanceLock) {

@@ -104,6 +104,12 @@ def test_separate_reserved_account_is_not_subtracted_from_available_cash(
             assert asset == "USDT"
             return Decimal(cash) if account == "ASSET:SPOT:CASH" else Decimal(reserved)
 
+        def balances(self):
+            return {
+                ("ASSET:SPOT:CASH", "USDT"): Decimal(cash),
+                ("ASSET:SPOT:RESERVED", "USDT"): Decimal(reserved),
+            }
+
     wallet = SpotPaperWallet(SeparateAccountsLedger(), tmp_path / "backups")
     snapshot = wallet.snapshot()
     assert snapshot.cash == Decimal(cash)

@@ -13,11 +13,44 @@ const ALLOWED_API_ROUTES = [
   /^\/api\/wallet\/status$/,
 ];
 
-// Єдиний дозволений POST: створення віртуального paper-рахунку (Stage 05 крок 1).
+// Дозволені POST лише для віртуального paper-гаманця (Stage 05):
+// створення рахунку та ручні paper Market купівля/продаж.
 // Жодних інших змінних маршрутів через IPC не пропускаємо.
 const ALLOWED_POST_API_ROUTES = [
   /^\/api\/wallet\/initialize$/,
+  /^\/api\/wallet\/trades\/buy$/,
+  /^\/api\/wallet\/trades\/sell$/,
 ];
+
+const WALLET_SYMBOL_PATTERN = /^(BTCUSDT|ETHUSDT|SOLUSDT|BNBUSDT|XRPUSDT)$/;
+const WALLET_AMOUNT_PATTERN = /^\d+(\.\d+)?$/;
+const WALLET_KEY_PATTERN = /^[A-Za-z0-9:_-]{1,128}$/;
+
+function isWalletAmount(value) {
+  return typeof value === 'string' && value.length <= 40 && WALLET_AMOUNT_PATTERN.test(value);
+}
+
+// Тіло POST має містити точно очікувані поля: зайві ключі відхиляються.
+function isAllowedWalletPostBody(route, body) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return false;
+  const keys = Object.keys(body).sort().join(',');
+  if (route === '/api/wallet/initialize') {
+    return keys === 'amount_usdt' && isWalletAmount(body.amount_usdt);
+  }
+  if (route === '/api/wallet/trades/buy') {
+    return keys === 'amount_usdt,idempotency_key,symbol'
+      && WALLET_SYMBOL_PATTERN.test(body.symbol ?? '')
+      && isWalletAmount(body.amount_usdt)
+      && WALLET_KEY_PATTERN.test(body.idempotency_key ?? '');
+  }
+  if (route === '/api/wallet/trades/sell') {
+    return keys === 'idempotency_key,quantity,symbol'
+      && WALLET_SYMBOL_PATTERN.test(body.symbol ?? '')
+      && isWalletAmount(body.quantity)
+      && WALLET_KEY_PATTERN.test(body.idempotency_key ?? '');
+  }
+  return false;
+}
 
 function isAllowedApiRoute(route, method = 'GET') {
   if (typeof route !== 'string') return false;
@@ -116,4 +149,4 @@ function restartDelayMs(attemptIndex) {
   return Math.min(16000, 1000 * (2 ** attemptIndex));
 }
 
-module.exports = { isAllowedApiRoute, isAllowedPostApiRoute, isAllowedNavigation, restartDelayMs, buildDevelopmentCsp, parseUvicornBoundPort, readinessMatchesSpawnedProcess, readinessRequestSignature, readinessResponseProof, verifyBackendReadiness, formatLocalApiError };
+module.exports = { isAllowedApiRoute, isAllowedPostApiRoute, isAllowedWalletPostBody, isAllowedNavigation, restartDelayMs, buildDevelopmentCsp, parseUvicornBoundPort, readinessMatchesSpawnedProcess, readinessRequestSignature, readinessResponseProof, verifyBackendReadiness, formatLocalApiError };

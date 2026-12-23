@@ -46,12 +46,45 @@ export type SystemStatus = {
   poll_interval_seconds: number;
   stale_after_seconds: number;
 };
+export type WalletPosition = {
+  symbol: string;
+  quantity: string;
+  cost_usdt: string;
+  average_cost_usdt: string | null;
+};
 export type WalletStatus = {
   initialized: boolean;
   quote_asset: string;
   cash_usdt: string;
   reserved_usdt: string;
   available_usdt: string;
+  mode: string;
+  positions: WalletPosition[];
+  trading_fees_paid_usdt: string;
+  realized_gross_pnl_usdt: string;
+  net_trading_result_usdt: string;
+  fee_assumptions: {
+    maker_rate: string;
+    taker_rate: string;
+    bnb_discount: string;
+    source: string;
+    as_of: string;
+    note: string;
+  };
+};
+export type PaperTradeResult = {
+  side: 'BUY' | 'SELL';
+  symbol: string;
+  price: string;
+  quantity: string;
+  gross_notional_usdt: string;
+  fee_usdt: string;
+  fee_rate: string;
+  cash_change_usdt: string;
+  cost_basis_released_usdt: string | null;
+  realized_gross_pnl_usdt: string | null;
+  idempotency_key: string;
+  replayed: boolean;
   mode: string;
 };
 declare global { interface Window { marketApi?: { request: (path: string) => Promise<unknown>; post?: (path: string, body: unknown) => Promise<unknown> } } }
@@ -100,6 +133,10 @@ export const api = {
   candles: (symbol:string, interval:string) => get<CandleSnapshot>(`/api/market/candles/${symbol}?interval=${interval}&limit=90`),
   walletStatus: () => get<WalletStatus>('/api/wallet/status'),
   walletInitialize: (amountUsdt:string) => post<WalletStatus>('/api/wallet/initialize', {amount_usdt: amountUsdt}),
+  walletBuy: (symbol:string, amountUsdt:string, idempotencyKey:string) =>
+    post<PaperTradeResult>('/api/wallet/trades/buy', {symbol, amount_usdt: amountUsdt, idempotency_key: idempotencyKey}),
+  walletSell: (symbol:string, quantity:string, idempotencyKey:string) =>
+    post<PaperTradeResult>('/api/wallet/trades/sell', {symbol, quantity, idempotency_key: idempotencyKey}),
 };
 export function fmt(value: string | number | null | undefined, digits=2) {
   if (value === null || value === undefined || value === '') return '—';

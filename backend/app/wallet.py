@@ -1,28 +1,69 @@
 """Limited, local Spot paper-wallet policy over the append-only ledger.
 
-This foundation supports an explicit simulated opening balance only. It cannot
-connect to an exchange, accept real deposits, withdraw funds, or place orders.
+Supports an explicit simulated opening balance and manual paper Market
+buy/sell executions at caller-supplied prices with caller-supplied fee
+assumptions (Stage 05 step 2). It cannot connect to an exchange, accept real
+deposits, withdraw funds, or place real orders: every trade is a balanced
+ledger posting in virtual funds only.
 """
 from __future__ import annotations
 
+import json
 import os
+import re
 import sys
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from decimal import Decimal
+from decimal import Decimal, ROUND_DOWN, ROUND_HALF_UP, localcontext
 from pathlib import Path
 from threading import RLock
 from uuid import uuid4
 
+from .fee_engine import FeeAsset, FeePolicy, Fill, Liquidity, calculate_fill_fee
 from .ledger import AccountType, Ledger, LedgerError, Posting
 
 
 OPENING_KEY = "paper-wallet:spot:opening:v1"
 OPENING_KIND = "PAPER_OPENING"
+TRADE_BUY_KIND = "PAPER_BUY"
+TRADE_SELL_KIND = "PAPER_SELL"
+TRADE_KINDS = frozenset({TRADE_BUY_KIND, TRADE_SELL_KIND})
+SUPPORTED_TRADE_SYMBOLS = ("BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT")
+_CASH_ACCOUNT = "ASSET:SPOT:CASH"
+_RESERVED_ACCOUNT = "ASSET:SPOT:RESERVED"
+_FEES_ACCOUNT = "EXPENSE:FEES"
+_REALIZED_INCOME_ACCOUNT = "INCOME:REALIZED_PNL"
+_REALIZED_LOSS_ACCOUNT = "EXPENSE:REALIZED_LOSS"
+_QUANTUM_8DP = Decimal("0.00000001")
+_IDEMPOTENCY_KEY_RE = re.compile(r"^[A-Za-z0-9:_-]{1,128}$")
 
 
 class WalletError(ValueError):
     """A paper-wallet action violates the wallet's narrow business policy."""
+
+
+@dataclass(frozen=True, slots=True)
+class PaperPosition:
+    symbol: str
+    quantity: Decimal
+    cost_usdt: Decimal
+    average_cost_usdt: Decimal | None
+
+
+@dataclass(frozen=True, slots=True)
+class PaperTradeResult:
+    side: str  # "BUY" or "SELL"
+    symbol: str
+    price: Decimal
+    quantity: Decimal
+    gross_notional_usdt: Decimal
+    fee_usdt: Decimal
+    fee_rate: Decimal
+    cash_change_usdt: Decimal  # negative for BUY (total debit), positive for SELL (net credit)
+    cost_basis_released_usdt: Decimal | None
+    realized_gross_pnl_usdt: Decimal | None
+    idempotency_key: str
+    replayed: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -32,6 +73,9 @@ class SpotWalletSnapshot:
     cash: Decimal
     reserved: Decimal
     available: Decimal
+    positions: tuple[PaperPosition, ...] = ()
+    trading_fees_paid_usdt: Decimal = Decimal("0")
+    realized_gross_pnl_usdt: Decimal = Decimal("0")
 
 
 class SpotPaperWallet:
@@ -54,13 +98,31 @@ class SpotPaperWallet:
                 raise WalletError(f"Баланс уже записано, але snapshot не створено: {exc}") from exc
             raise WalletError(f"Не вдалося створити snapshot; зміни не записано: {exc}") from exc
 
+    @staticmethod
+    def _require_known_journal(entries) -> bool:
+        """Return whether the opening entry exists; block unknown journal shapes."""
+        opening = [entry for entry in entries if entry.idempotency_key == OPENING_KEY]
+        if not entries:
+            return False
+        if len(opening) != 1 or opening[0].kind != OPENING_KIND or entries[0].idempotency_key != OPENING_KEY:
+            raise WalletError("Журнал містить невідомі записи; wallet snapshot заблоковано.")
+        for entry in entries[1:]:
+            if entry.kind not in TRADE_KINDS:
+                raise WalletError("Журнал містить невідомі записи; wallet snapshot заблоковано.")
+        return True
+
     def initialize(self, virtual_usdt: Decimal) -> SpotWalletSnapshot:
         if not isinstance(virtual_usdt, Decimal) or not virtual_usdt.is_finite() or virtual_usdt <= 0:
             raise WalletError("Початковий paper-баланс має бути додатним скінченним Decimal.")
         with self._lock:
             entries = self._ledger.entries()
             opening_exists = any(entry.idempotency_key == OPENING_KEY for entry in entries)
-            if entries and (len(entries) != 1 or not opening_exists or entries[0].kind != OPENING_KIND):
+            if entries and not (len(entries) == 1 and opening_exists and entries[0].kind == OPENING_KIND):
+                if opening_exists:
+                    raise WalletError(
+                        "Журнал уже містить записи після початкової операції paper-гаманця; "
+                        "повторна ініціалізація заборонена."
+                    )
                 raise WalletError("Журнал уже містить записи поза початковою операцією paper-гаманця.")
             if not opening_exists:
                 self._create_snapshot()
@@ -80,24 +142,225 @@ class SpotPaperWallet:
                 self._create_snapshot(after_write=True)
             return self.snapshot()
 
+    def _positions_from_balances(self, balances) -> tuple[PaperPosition, ...]:
+        positions: list[PaperPosition] = []
+        for symbol in SUPPORTED_TRADE_SYMBOLS:
+            quantity = balances.get((f"ASSET:SPOT:{symbol}", symbol), Decimal("0"))
+            cost = balances.get((f"ASSET:COST:{symbol}", "USDT"), Decimal("0"))
+            settlement = balances.get((f"SETTLEMENT:SPOT:{symbol}", symbol), Decimal("0"))
+            if quantity < 0 or cost < 0:
+                raise WalletError("Баланс позиції не може бути від'ємним.")
+            if settlement != quantity:
+                raise WalletError("Журнал позиції не сходиться з розрахунковим рахунком; snapshot заблоковано.")
+            if quantity == 0:
+                if cost != 0:
+                    raise WalletError("Журнал позиції не сходиться: кількість нульова, а собівартість ненульова.")
+                continue
+            with localcontext() as context:
+                context.prec = 50
+                average_cost = cost / quantity
+            positions.append(PaperPosition(symbol, quantity, cost, average_cost))
+        return tuple(positions)
+
     def snapshot(self) -> SpotWalletSnapshot:
         with self._lock:
             entries = self._ledger.entries()
-            opening_exists = any(entry.idempotency_key == OPENING_KEY for entry in entries)
-            if entries and (len(entries) != 1 or not opening_exists or entries[0].kind != OPENING_KIND):
-                raise WalletError("Журнал містить невідомі записи; wallet snapshot заблоковано.")
+            opening_exists = self._require_known_journal(entries)
             audit = self._ledger.audit()
             if not audit.balanced:
                 raise WalletError("Перевірку цілісності paper-журналу не пройдено.")
-            cash = self._ledger.balance("ASSET:SPOT:CASH", "USDT")
-            reserved = self._ledger.balance("ASSET:SPOT:RESERVED", "USDT")
+            balances = self._ledger.balances()
+            cash = balances.get((_CASH_ACCOUNT, "USDT"), Decimal("0"))
+            reserved = balances.get((_RESERVED_ACCOUNT, "USDT"), Decimal("0"))
             if cash < 0 or reserved < 0:
                 raise WalletError("Баланс cash/reserved не може бути від'ємним.")
+            positions = self._positions_from_balances(balances)
+            fees_paid = balances.get((_FEES_ACCOUNT, "USDT"), Decimal("0"))
+            realized_income = balances.get((_REALIZED_INCOME_ACCOUNT, "USDT"), Decimal("0"))
+            realized_loss = balances.get((_REALIZED_LOSS_ACCOUNT, "USDT"), Decimal("0"))
+            if fees_paid < 0 or realized_loss < 0:
+                raise WalletError("Баланс витрат не може бути від'ємним.")
             # CASH and RESERVED are separate ledger asset accounts. A reserve transfer
             # has already removed funds from CASH, so subtracting RESERVED again
             # would double-count the hold and can incorrectly reject valid balances.
             available = cash
-            return SpotWalletSnapshot(opening_exists, "USDT", cash, reserved, available)
+            with localcontext() as context:
+                context.prec = 50
+                realized_gross = realized_income - realized_loss
+            return SpotWalletSnapshot(
+                opening_exists, "USDT", cash, reserved, available,
+                positions=positions,
+                trading_fees_paid_usdt=fees_paid,
+                realized_gross_pnl_usdt=realized_gross,
+            )
+
+
+    # --- Ручні paper Market угоди (Stage 05 крок 2) ---
+    # Проводки журналу балансуються окремо по кожному активу (вимога Ledger):
+    # USDT-частина проходить через cash/cost/expenses/income, кількість монети —
+    # через ASSET:SPOT:<SYM> із дзеркальним SETTLEMENT:SPOT:<SYM> (LIABILITY),
+    # чий баланс завжди дорівнює поточній кількості. Комісія цієї версії
+    # списується в USDT (QUOTE); BNB-комісія — окремий наступний підкрок.
+
+    @staticmethod
+    def _validate_trade_inputs(symbol, price, idempotency_key) -> tuple[str, Decimal, str]:
+        if symbol not in SUPPORTED_TRADE_SYMBOLS:
+            raise WalletError(f"Непідтримуваний символ для paper-угод: {symbol!r}.")
+        if not isinstance(price, Decimal) or not price.is_finite() or price <= 0:
+            raise WalletError("Ціна виконання має бути додатним скінченним Decimal.")
+        if not isinstance(idempotency_key, str) or not _IDEMPOTENCY_KEY_RE.fullmatch(idempotency_key):
+            raise WalletError("Некоректний ключ ідемпотентності угоди.")
+        return symbol, price, idempotency_key
+
+    @staticmethod
+    def _require_positive_decimal(value, label: str) -> Decimal:
+        if not isinstance(value, Decimal) or not value.is_finite() or value <= 0:
+            raise WalletError(f"{label} має бути додатним скінченним Decimal.")
+        return value
+
+    def _replay_trade(self, trade_key: str, expected_kind: str) -> PaperTradeResult | None:
+        for entry in self._ledger.entries():
+            if entry.idempotency_key != trade_key:
+                continue
+            if entry.kind != expected_kind:
+                raise WalletError("Ключ ідемпотентності вже використано для іншої операції.")
+            try:
+                memo = json.loads(entry.memo)
+                return PaperTradeResult(
+                    side=memo["side"], symbol=memo["symbol"], price=Decimal(memo["price"]),
+                    quantity=Decimal(memo["quantity"]), gross_notional_usdt=Decimal(memo["gross"]),
+                    fee_usdt=Decimal(memo["fee"]), fee_rate=Decimal(memo["fee_rate"]),
+                    cash_change_usdt=Decimal(memo["cash_change"]),
+                    cost_basis_released_usdt=Decimal(memo["basis"]) if memo["basis"] is not None else None,
+                    realized_gross_pnl_usdt=Decimal(memo["realized"]) if memo["realized"] is not None else None,
+                    idempotency_key=memo["key"], replayed=True,
+                )
+            except (KeyError, TypeError, ValueError, ArithmeticError) as exc:
+                raise WalletError("Запис попередньої угоди пошкоджено; повторне виконання заблоковано.") from exc
+        return None
+
+    @staticmethod
+    def _trade_memo(result: PaperTradeResult) -> str:
+        return json.dumps({
+            "v": 1, "side": result.side, "symbol": result.symbol,
+            "price": format(result.price, "f"), "quantity": format(result.quantity, "f"),
+            "gross": format(result.gross_notional_usdt, "f"), "fee": format(result.fee_usdt, "f"),
+            "fee_rate": format(result.fee_rate, "f"), "cash_change": format(result.cash_change_usdt, "f"),
+            "basis": format(result.cost_basis_released_usdt, "f") if result.cost_basis_released_usdt is not None else None,
+            "realized": format(result.realized_gross_pnl_usdt, "f") if result.realized_gross_pnl_usdt is not None else None,
+            "key": result.idempotency_key,
+        }, separators=(",", ":"), sort_keys=True)
+
+    def _post_trade(self, kind: str, trade_key: str, postings, result: PaperTradeResult) -> PaperTradeResult:
+        self._create_snapshot()
+        try:
+            self._ledger.post(trade_key, kind, postings, memo=self._trade_memo(result))
+        except LedgerError as exc:
+            raise WalletError(str(exc)) from exc
+        self._create_snapshot(after_write=True)
+        return result
+
+    def buy_market(self, symbol: str, amount_usdt: Decimal, price: Decimal,
+                   fee_policy: FeePolicy, idempotency_key: str) -> PaperTradeResult:
+        """Spend up to ``amount_usdt`` (fee included) at an explicit ask price."""
+        symbol, price, idempotency_key = self._validate_trade_inputs(symbol, price, idempotency_key)
+        amount_usdt = self._require_positive_decimal(amount_usdt, "Сума купівлі")
+        trade_key = f"paper-trade:{idempotency_key}"
+        with self._lock:
+            replayed = self._replay_trade(trade_key, TRADE_BUY_KIND)
+            if replayed is not None:
+                return replayed
+            entries = self._ledger.entries()
+            if not self._require_known_journal(entries):
+                raise WalletError("Віртуальний рахунок ще не створено; спочатку задайте початковий баланс.")
+            cash = self._ledger.balance(_CASH_ACCOUNT, "USDT")
+            if amount_usdt > cash:
+                raise WalletError("Недостатньо віртуальних USDT на рахунку для цієї купівлі.")
+            rate = fee_policy.rate_for(Liquidity.TAKER)
+            with localcontext() as context:
+                context.prec = 50
+                target_notional = amount_usdt / (Decimal("1") + rate)
+                quantity = (target_notional / price).quantize(_QUANTUM_8DP, rounding=ROUND_DOWN)
+            if quantity <= 0:
+                raise WalletError("Сума купівлі надто мала для цієї ціни.")
+            fill = Fill(quantity, price, Liquidity.TAKER, fee_asset=FeeAsset.QUOTE)
+            fee = calculate_fill_fee(fill, fee_policy)
+            notional = fee.quote_notional
+            total = notional + fee.fee_quote_equivalent
+            if total > cash:  # defensive: quantization can only lower the debit
+                raise WalletError("Недостатньо віртуальних USDT на рахунку для цієї купівлі.")
+            postings = [
+                Posting(f"ASSET:COST:{symbol}", AccountType.ASSET, "USDT", debit=notional),
+                Posting(f"ASSET:SPOT:{symbol}", AccountType.ASSET, symbol, debit=quantity),
+                Posting(f"SETTLEMENT:SPOT:{symbol}", AccountType.LIABILITY, symbol, credit=quantity),
+                Posting(_CASH_ACCOUNT, AccountType.ASSET, "USDT", credit=total),
+            ]
+            if fee.fee_quote_equivalent > 0:
+                postings.insert(1, Posting(_FEES_ACCOUNT, AccountType.EXPENSE, "USDT", debit=fee.fee_quote_equivalent))
+            result = PaperTradeResult(
+                side="BUY", symbol=symbol, price=price, quantity=quantity,
+                gross_notional_usdt=notional, fee_usdt=fee.fee_quote_equivalent,
+                fee_rate=fee.applied_rate, cash_change_usdt=-total,
+                cost_basis_released_usdt=None, realized_gross_pnl_usdt=None,
+                idempotency_key=idempotency_key,
+            )
+            return self._post_trade(TRADE_BUY_KIND, trade_key, postings, result)
+
+    def sell_market(self, symbol: str, quantity: Decimal, price: Decimal,
+                    fee_policy: FeePolicy, idempotency_key: str) -> PaperTradeResult:
+        """Sell an exact held ``quantity`` at an explicit bid price."""
+        symbol, price, idempotency_key = self._validate_trade_inputs(symbol, price, idempotency_key)
+        quantity = self._require_positive_decimal(quantity, "Кількість для продажу")
+        trade_key = f"paper-trade:{idempotency_key}"
+        with self._lock:
+            replayed = self._replay_trade(trade_key, TRADE_SELL_KIND)
+            if replayed is not None:
+                return replayed
+            entries = self._ledger.entries()
+            if not self._require_known_journal(entries):
+                raise WalletError("Віртуальний рахунок ще не створено; спочатку задайте початковий баланс.")
+            holdings = self._ledger.balance(f"ASSET:SPOT:{symbol}", symbol)
+            if quantity > holdings:
+                raise WalletError("Недостатньо криптовалюти цієї монети на рахунку для продажу.")
+            cost_total = self._ledger.balance(f"ASSET:COST:{symbol}", "USDT")
+            fill = Fill(quantity, price, Liquidity.TAKER, fee_asset=FeeAsset.QUOTE)
+            fee = calculate_fill_fee(fill, fee_policy)
+            gross = fee.quote_notional
+            fee_usdt = fee.fee_quote_equivalent
+            if quantity == holdings:
+                basis = cost_total  # release everything: no rounding dust remains
+            else:
+                with localcontext() as context:
+                    context.prec = 50
+                    basis = (cost_total * quantity / holdings).quantize(_QUANTUM_8DP, rounding=ROUND_HALF_UP)
+                if basis > cost_total:
+                    basis = cost_total
+            with localcontext() as context:
+                context.prec = 50
+                realized_gross = gross - basis
+            net_cash = gross - fee_usdt
+            postings = []
+            if net_cash > 0:
+                postings.append(Posting(_CASH_ACCOUNT, AccountType.ASSET, "USDT", debit=net_cash))
+            if fee_usdt > 0:
+                postings.append(Posting(_FEES_ACCOUNT, AccountType.EXPENSE, "USDT", debit=fee_usdt))
+            if basis > 0:
+                postings.append(Posting(f"ASSET:COST:{symbol}", AccountType.ASSET, "USDT", credit=basis))
+            if realized_gross > 0:
+                postings.append(Posting(_REALIZED_INCOME_ACCOUNT, AccountType.INCOME, "USDT", credit=realized_gross))
+            elif realized_gross < 0:
+                postings.append(Posting(_REALIZED_LOSS_ACCOUNT, AccountType.EXPENSE, "USDT", debit=-realized_gross))
+            postings.append(Posting(f"ASSET:SPOT:{symbol}", AccountType.ASSET, symbol, credit=quantity))
+            postings.append(Posting(f"SETTLEMENT:SPOT:{symbol}", AccountType.LIABILITY, symbol, debit=quantity))
+            if len(postings) < 2:
+                raise WalletError("Не вдалося сформувати проводки продажу.")
+            result = PaperTradeResult(
+                side="SELL", symbol=symbol, price=price, quantity=quantity,
+                gross_notional_usdt=gross, fee_usdt=fee_usdt, fee_rate=fee.applied_rate,
+                cash_change_usdt=net_cash, cost_basis_released_usdt=basis,
+                realized_gross_pnl_usdt=realized_gross, idempotency_key=idempotency_key,
+            )
+            return self._post_trade(TRADE_SELL_KIND, trade_key, postings, result)
 
 
 APP_DATA_DIRECTORY_NAME = "Crypto AI Scalper Pro 2 Z"

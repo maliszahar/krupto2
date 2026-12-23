@@ -1,0 +1,138 @@
+"""Manual paper Market buy/sell (Stage 05 step 2) with independent expectations.
+
+Expected balances below are fixed numbers worked out from the documented
+formulas (spend includes the fee; average-cost basis release), not copied
+from wallet internals. Fee policy: conditional taker rate 0.1%, fee in USDT -
+a simulation assumption, not a Binance tariff claim.
+"""
+from decimal import Decimal
+
+import pytest
+
+from backend.app.fee_engine import FeePolicy
+from backend.app.ledger import Ledger
+from backend.app.wallet import SpotPaperWallet, WalletError
+
+POLICY = FeePolicy(Decimal("0.001"), Decimal("0.001"), Decimal("0"), "conditional test fixture", "2026-12-23")
+D = Decimal
+
+
+def _wallet(tmp_path, opening="10000"):
+    ledger = Ledger(tmp_path / f"trade-{opening}.sqlite3")
+    wallet = SpotPaperWallet(ledger, tmp_path / "backups")
+    wallet.initialize(D(opening))
+    return ledger, wallet
+
+
+def test_buy_spends_amount_including_fee_and_records_position(tmp_path):
+    ledger, wallet = _wallet(tmp_path)
+    result = wallet.buy_market("BTCUSDT", D("1000"), D("100000"), POLICY, "buy-1")
+
+    # 1000 / 1.001 = 999.000999... -> qty 0.00999000 (8dp down); notional 999, fee 0.999.
+    assert result.quantity == D("0.00999")
+    assert result.gross_notional_usdt == D("999")
+    assert result.fee_usdt == D("0.999")
+    assert result.cash_change_usdt == D("-999.999")
+    assert result.replayed is False
+
+    snapshot = wallet.snapshot()
+    assert snapshot.cash == D("9000.001")
+    assert snapshot.trading_fees_paid_usdt == D("0.999")
+    assert len(snapshot.positions) == 1
+    position = snapshot.positions[0]
+    assert position.symbol == "BTCUSDT"
+    assert position.quantity == D("0.00999")
+    assert position.cost_usdt == D("999")
+    assert position.average_cost_usdt == D("100000")
+    assert ledger.balance("ASSET:SPOT:BTCUSDT", "BTCUSDT") == D("0.00999")
+    assert ledger.balance("SETTLEMENT:SPOT:BTCUSDT", "BTCUSDT") == D("0.00999")
+    assert ledger.audit().balanced is True
+    ledger.close()
+
+
+def test_partial_sell_releases_average_cost_and_full_sell_leaves_no_dust(tmp_path):
+    ledger, wallet = _wallet(tmp_path)
+    wallet.buy_market("BTCUSDT", D("1000"), D("100000"), POLICY, "buy-1")
+
+    # Sell 0.00499 @ 110000: gross 548.9, fee 0.5489, net 548.3511.
+    # Basis released: 999 * 0.00499/0.00999 = 499 exactly; realized gross = 49.9.
+    sold = wallet.sell_market("BTCUSDT", D("0.00499"), D("110000"), POLICY, "sell-1")
+    assert sold.gross_notional_usdt == D("548.9")
+    assert sold.fee_usdt == D("0.5489")
+    assert sold.cost_basis_released_usdt == D("499")
+    assert sold.realized_gross_pnl_usdt == D("49.9")
+
+    snapshot = wallet.snapshot()
+    assert snapshot.cash == D("9548.3521")
+    assert snapshot.trading_fees_paid_usdt == D("1.5479")
+    assert snapshot.realized_gross_pnl_usdt == D("49.9")
+    assert snapshot.positions[0].quantity == D("0.005")
+    assert snapshot.positions[0].cost_usdt == D("500")
+
+    # Sell the rest at a loss: gross 0.005*90000=450, fee 0.45, basis 500 -> -50 gross.
+    rest = wallet.sell_market("BTCUSDT", D("0.005"), D("90000"), POLICY, "sell-2")
+    assert rest.cost_basis_released_usdt == D("500")
+    assert rest.realized_gross_pnl_usdt == D("-50")
+
+    snapshot = wallet.snapshot()
+    assert snapshot.positions == ()
+    assert snapshot.cash == D("9997.9021")  # 9548.3521 + 449.55
+    assert snapshot.realized_gross_pnl_usdt == D("-0.1")  # 49.9 - 50
+    assert snapshot.trading_fees_paid_usdt == D("1.9979")
+    # Cash reconciles: opening - fees - realized loss.
+    assert snapshot.cash == D("10000") - snapshot.trading_fees_paid_usdt + snapshot.realized_gross_pnl_usdt
+    assert ledger.balance("ASSET:COST:BTCUSDT", "USDT") == D("0")
+    assert ledger.audit().balanced is True
+    ledger.close()
+
+
+def test_trade_replay_with_same_key_returns_original_execution(tmp_path):
+    ledger, wallet = _wallet(tmp_path)
+    first = wallet.buy_market("BTCUSDT", D("1000"), D("100000"), POLICY, "same-key")
+    cash_after_first = wallet.snapshot().cash
+    entries_after_first = len(ledger.entries())
+
+    replayed = wallet.buy_market("BTCUSDT", D("1000"), D("200000"), POLICY, "same-key")
+    assert replayed.replayed is True
+    assert replayed.price == D("100000")  # original execution stands, new price ignored
+    assert replayed.quantity == first.quantity
+    assert wallet.snapshot().cash == cash_after_first
+    assert len(ledger.entries()) == entries_after_first
+
+    with pytest.raises(WalletError, match="іншої операції"):
+        wallet.sell_market("BTCUSDT", D("0.001"), D("100000"), POLICY, "same-key")
+    ledger.close()
+
+
+def test_insufficient_funds_and_holdings_reject_without_journal_entries(tmp_path):
+    ledger, wallet = _wallet(tmp_path, "500")
+    opening_entries = len(ledger.entries())
+
+    with pytest.raises(WalletError, match="Недостатньо віртуальних USDT"):
+        wallet.buy_market("BTCUSDT", D("501"), D("100000"), POLICY, "too-big")
+    with pytest.raises(WalletError, match="Недостатньо криптовалюти"):
+        wallet.sell_market("ETHUSDT", D("1"), D("3000"), POLICY, "no-holding")
+
+    assert len(ledger.entries()) == opening_entries
+    assert wallet.snapshot().cash == D("500")
+    assert ledger.audit().balanced is True
+    ledger.close()
+
+
+def test_trades_require_initialized_wallet_and_valid_inputs(tmp_path):
+    ledger = Ledger(tmp_path / "uninitialized.sqlite3")
+    wallet = SpotPaperWallet(ledger, tmp_path / "backups")
+    with pytest.raises(WalletError, match="ще не створено"):
+        wallet.buy_market("BTCUSDT", D("100"), D("100000"), POLICY, "early")
+
+    wallet.initialize(D("1000"))
+    with pytest.raises(WalletError, match="Непідтримуваний символ"):
+        wallet.buy_market("DOGEUSDT", D("100"), D("1"), POLICY, "bad-symbol")
+    with pytest.raises(WalletError, match="ключ ідемпотентності"):
+        wallet.buy_market("BTCUSDT", D("100"), D("100000"), POLICY, "bad key!")
+    with pytest.raises(WalletError):
+        wallet.buy_market("BTCUSDT", D("100"), 100000.0, POLICY, "float-price")  # type: ignore[arg-type]
+    with pytest.raises(WalletError):
+        wallet.sell_market("BTCUSDT", D("0"), D("100000"), POLICY, "zero-qty")
+    assert len(ledger.entries()) == 1
+    ledger.close()

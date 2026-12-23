@@ -11,7 +11,7 @@ import { createServer } from 'vite';
 import { buildDevCommands, buildViteServerOptions, getLocalDevUrl } from '../scripts/dev-config.mjs';
 
 const require = createRequire(import.meta.url);
-const { isAllowedApiRoute, isAllowedPostApiRoute, isAllowedNavigation, restartDelayMs, buildDevelopmentCsp, parseUvicornBoundPort, readinessMatchesSpawnedProcess, readinessRequestSignature, readinessResponseProof, verifyBackendReadiness, formatLocalApiError } = require('../desktop/security.cjs');
+const { isAllowedApiRoute, isAllowedPostApiRoute, isAllowedWalletPostBody, isAllowedNavigation, restartDelayMs, buildDevelopmentCsp, parseUvicornBoundPort, readinessMatchesSpawnedProcess, readinessRequestSignature, readinessResponseProof, verifyBackendReadiness, formatLocalApiError } = require('../desktop/security.cjs');
 const { requestLocalBackend } = require('../desktop/local-backend.cjs');
 const { registerSingleInstance } = require('../desktop/single-instance.cjs');
 const { waitForBoundPort } = require('../desktop/process-ready.cjs');
@@ -140,16 +140,32 @@ test('only documented read-only market API routes pass the Electron allowlist', 
   assert.equal(isAllowedApiRoute('/api/wallet/status'), true);
 });
 
-test('the only POST allowed through Electron IPC is virtual wallet initialization', () => {
+test('the only POSTs allowed through Electron IPC are virtual wallet routes', () => {
   assert.equal(isAllowedPostApiRoute('/api/wallet/initialize'), true);
+  assert.equal(isAllowedPostApiRoute('/api/wallet/trades/buy'), true);
+  assert.equal(isAllowedPostApiRoute('/api/wallet/trades/sell'), true);
   assert.equal(isAllowedApiRoute('/api/wallet/initialize', 'POST'), true);
-  // Same path with the wrong method, and every other POST, stays blocked.
+  // Same paths with the wrong method, and every other POST, stay blocked.
   assert.equal(isAllowedApiRoute('/api/wallet/initialize'), false);
+  assert.equal(isAllowedApiRoute('/api/wallet/trades/buy'), false);
   assert.equal(isAllowedPostApiRoute('/api/wallet/status'), false);
   assert.equal(isAllowedPostApiRoute('/api/market/prices'), false);
   assert.equal(isAllowedPostApiRoute('/api/orders'), false);
   assert.equal(isAllowedApiRoute('/api/wallet/initialize?amount=1000', 'POST'), false);
   assert.equal(isAllowedApiRoute('/api/wallet/initialize', 'DELETE'), false);
+});
+
+test('wallet POST bodies must contain exactly the expected fields', () => {
+  assert.equal(isAllowedWalletPostBody('/api/wallet/initialize', { amount_usdt: '1000' }), true);
+  assert.equal(isAllowedWalletPostBody('/api/wallet/trades/buy', { symbol: 'BTCUSDT', amount_usdt: '100', idempotency_key: 'k-1' }), true);
+  assert.equal(isAllowedWalletPostBody('/api/wallet/trades/sell', { symbol: 'ETHUSDT', quantity: '0.5', idempotency_key: 'k-2' }), true);
+  assert.equal(isAllowedWalletPostBody('/api/wallet/trades/buy', { symbol: 'DOGEUSDT', amount_usdt: '100', idempotency_key: 'k-1' }), false);
+  assert.equal(isAllowedWalletPostBody('/api/wallet/trades/buy', { symbol: 'BTCUSDT', amount_usdt: '100', idempotency_key: 'k-1', admin: true }), false);
+  assert.equal(isAllowedWalletPostBody('/api/wallet/trades/sell', { symbol: 'BTCUSDT', quantity: '1e3', idempotency_key: 'k-1' }), false);
+  assert.equal(isAllowedWalletPostBody('/api/wallet/trades/sell', { symbol: 'BTCUSDT', quantity: '0.5', idempotency_key: 'bad key' }), false);
+  assert.equal(isAllowedWalletPostBody('/api/wallet/initialize', { amount_usdt: 1000 }), false);
+  assert.equal(isAllowedWalletPostBody('/api/orders', { amount_usdt: '1000' }), false);
+  assert.equal(isAllowedWalletPostBody('/api/wallet/trades/buy', null), false);
 });
 
 test('local API errors show actionable validation messages instead of generic server details', () => {

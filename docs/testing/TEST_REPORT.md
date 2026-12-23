@@ -112,3 +112,17 @@ Stage 03 має **TESTED isolated ledger core**, але не інтегрова�
 - `python3 scripts/check_requirements.py --update` у цій сесії не змінював статуси: WALLET-001/FEE-001 лишаються IN_PROGRESS.
 
 Не перевірено: Electron GUI/IPC runtime на Windows (зміни в `main.cjs`/`preload.cjs` покрито лише Node allowlist-тестами та typecheck/build), Windows userData ACL, live Binance, купівля/продаж (етап 05 крок 2 ще не реалізовано), installer, GPU. Реальний акаунт Binance не підключався і не підключається (§56).
+
+## Прогін 2026-12-23 (версія 0.1.17, Linux sandbox сесії розробки)
+
+Самоперевірка агента (не незалежний аудит). Stage 05 крок 2: ручні paper Market купівля/продаж.
+
+Фактично виконано:
+
+- `.venv/bin/python -m pytest backend/tests -q` — **152 passed** (додано 5 тестів wallet-трейдингу з незалежними фіксованими сумами: купівля 1000 USDT @100000 → qty 0.00999, комісія 0.999; частковий продаж за середньою собівартістю; повний продаж без пилу; ідемпотентний replay; відмови без записів — та 4 API-тести зі свіжою/кешованою ціною Binance).
+- `npm test` — Vitest **21 passed**, Node **26 passed** (новий тест валідації полів POST wallet-тіл у Main).
+- `npm run typecheck` — OK; `npm run build` — OK.
+- Живий smoke-run backend (тимчасовий порт і data dir): initialize 1000 OK; спроба купівлі в sandbox без Binance → **503 «Не вдалося отримати свіжу перевірену ціну Binance»**, статус після цього: cash 1000, позицій немає (жодного запису в журнал). Тестовий процес зупинено.
+- Урахування під час розробки: знайдено й виправлено баг раннього виклику угоди до обробки помилок (тест `test_buy_before_account_creation_is_conflict_not_500`).
+
+Не перевірено: реальне виконання купівлі/продажу за живою ціною Binance (sandbox без мережі до Binance), Electron GUI/IPC runtime на Windows (покрито Node-тестами allowlist/тіла), Windows userData ACL, installer, GPU, Limit/partial fills, BNB-оплата комісій. Stage 05 лишається IN_PROGRESS.

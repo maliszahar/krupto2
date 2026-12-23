@@ -7,6 +7,7 @@ import os
 import re
 import threading
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 from typing import AsyncIterator
 
@@ -31,7 +32,8 @@ from .market import (
     SYMBOLS,
     UnsupportedSymbolError,
 )
-from .wallet import SpotPaperWallet, SpotWalletSnapshot, WalletError, open_spot_paper_wallet
+from .fee_engine import FeePolicy
+from .wallet import PaperTradeResult, SpotPaperWallet, SpotWalletSnapshot, WalletError, open_spot_paper_wallet
 
 service = MarketService()
 ALLOWED_ORIGINS = {"http://localhost:5173", "http://127.0.0.1:5173", "file://"}
@@ -88,7 +90,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         await service.client.close()
 
 
-app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.1.16", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.1.17", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=list(ALLOWED_ORIGINS),
@@ -117,13 +119,80 @@ class WalletInitializeRequest(BaseModel):
     amount_usdt: str
 
 
+class WalletBuyRequest(BaseModel):
+    symbol: str
+    amount_usdt: str
+    idempotency_key: str
+
+
+class WalletSellRequest(BaseModel):
+    symbol: str
+    quantity: str
+    idempotency_key: str
+
+
+def _simulation_fee_policy() -> FeePolicy:
+    """Conditional Stage 05 assumptions from Master Specification §17.
+
+    These are editable simulation parameters, NOT verified Binance tariffs.
+    BNB-paid fees and venue rounding arrive in later substeps.
+    """
+    return FeePolicy(
+        maker_rate=Decimal("0.001"),
+        taker_rate=Decimal("0.001"),
+        bnb_discount=Decimal("0"),
+        assumption_source="Master Specification V3.0 §17 conditional Spot defaults (simulation assumptions, not Binance tariffs)",
+        as_of=datetime.now(timezone.utc).date().isoformat(),
+    )
+
+
 def _wallet_payload(snapshot: SpotWalletSnapshot) -> dict:
+    policy = _simulation_fee_policy()
+    net_result = snapshot.realized_gross_pnl_usdt - snapshot.trading_fees_paid_usdt
     return {
         "initialized": snapshot.initialized,
         "quote_asset": snapshot.quote_asset,
         "cash_usdt": format(snapshot.cash, "f"),
         "reserved_usdt": format(snapshot.reserved, "f"),
         "available_usdt": format(snapshot.available, "f"),
+        "mode": "PAPER_ONLY",
+        "positions": [
+            {
+                "symbol": position.symbol,
+                "quantity": format(position.quantity, "f"),
+                "cost_usdt": format(position.cost_usdt, "f"),
+                "average_cost_usdt": format(position.average_cost_usdt, "f") if position.average_cost_usdt is not None else None,
+            }
+            for position in snapshot.positions
+        ],
+        "trading_fees_paid_usdt": format(snapshot.trading_fees_paid_usdt, "f"),
+        "realized_gross_pnl_usdt": format(snapshot.realized_gross_pnl_usdt, "f"),
+        "net_trading_result_usdt": format(net_result, "f"),
+        "fee_assumptions": {
+            "maker_rate": format(policy.maker_rate, "f"),
+            "taker_rate": format(policy.taker_rate, "f"),
+            "bnb_discount": format(policy.bnb_discount, "f"),
+            "source": policy.assumption_source,
+            "as_of": policy.as_of,
+            "note": "Умовні параметри симуляції за §17 специфікації; це не перевірені тарифи Binance.",
+        },
+    }
+
+
+def _trade_payload(result: PaperTradeResult) -> dict:
+    return {
+        "side": result.side,
+        "symbol": result.symbol,
+        "price": format(result.price, "f"),
+        "quantity": format(result.quantity, "f"),
+        "gross_notional_usdt": format(result.gross_notional_usdt, "f"),
+        "fee_usdt": format(result.fee_usdt, "f"),
+        "fee_rate": format(result.fee_rate, "f"),
+        "cash_change_usdt": format(result.cash_change_usdt, "f"),
+        "cost_basis_released_usdt": format(result.cost_basis_released_usdt, "f") if result.cost_basis_released_usdt is not None else None,
+        "realized_gross_pnl_usdt": format(result.realized_gross_pnl_usdt, "f") if result.realized_gross_pnl_usdt is not None else None,
+        "idempotency_key": result.idempotency_key,
+        "replayed": result.replayed,
         "mode": "PAPER_ONLY",
     }
 
@@ -155,7 +224,7 @@ async def local_session_guard(request: Request, call_next):
 
 @app.get("/api/health")
 async def health():
-    return {"status": "ok", "app": "Crypto AI Scalper Pro  2 Z", "version": "0.1.16", "trading_mode": "PAPER_ONLY"}
+    return {"status": "ok", "app": "Crypto AI Scalper Pro  2 Z", "version": "0.1.17", "trading_mode": "PAPER_ONLY"}
 
 
 @app.get("/api/system/readiness")
@@ -319,3 +388,99 @@ async def wallet_initialize(payload: WalletInitializeRequest):
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except OSError as exc:
         raise HTTPException(status_code=503, detail="Не вдалося записати локальний журнал віртуального гаманця.") from exc
+
+
+_TRADE_AMOUNT_PATTERN = re.compile(r"^\d+(\.\d+)?$")
+_TRADE_KEY_PATTERN = re.compile(r"^[A-Za-z0-9:_-]{1,128}$")
+
+
+def _parse_trade_amount(text: object, label: str) -> Decimal:
+    amount_text = text.strip() if isinstance(text, str) else ""
+    if len(amount_text) > 40 or not _TRADE_AMOUNT_PATTERN.fullmatch(amount_text):
+        raise HTTPException(status_code=422, detail=f"{label} має бути додатним числом, наприклад 100 або 0.05.")
+    try:
+        amount = Decimal(amount_text)
+    except InvalidOperation as exc:
+        raise HTTPException(status_code=422, detail=f"{label} має бути додатним числом, наприклад 100 або 0.05.") from exc
+    if not amount.is_finite() or amount <= 0:
+        raise HTTPException(status_code=422, detail=f"{label} має бути додатним числом, наприклад 100 або 0.05.")
+    return amount
+
+
+def _parse_trade_key(text: object) -> str:
+    if not isinstance(text, str) or not _TRADE_KEY_PATTERN.fullmatch(text):
+        raise HTTPException(status_code=422, detail="Некоректний ключ ідемпотентності угоди.")
+    return text
+
+
+async def _fresh_execution_price(symbol: str, side: str) -> Decimal:
+    """Execution price from a just-received Binance answer only.
+
+    CACHED/STALE answers are never used for a (paper) execution: without a
+    fresh public price the trade is rejected honestly.
+    """
+    try:
+        ticker = await service.ticker(symbol)
+    except UnsupportedSymbolError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except BinanceRateLimitError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail=str(exc),
+            headers={"Retry-After": str(exc.retry_after_seconds)},
+        ) from exc
+    except (InstrumentNotTradingError, StaleMarketDataError) as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except (httpx.HTTPError, BinanceAPIError, KeyError) as exc:
+        raise HTTPException(status_code=503, detail="Не вдалося отримати свіжу перевірену ціну Binance для виконання.") from exc
+    if ticker.get("status") != "TIME_UNVERIFIED":
+        raise HTTPException(
+            status_code=503,
+            detail="Немає свіжої ціни Binance. Застарілі дані не використовуються для угод; спробуйте ще раз.",
+        )
+    field = "ask" if side == "BUY" else "bid"
+    try:
+        price = Decimal(str(ticker[field]))
+        bid = Decimal(str(ticker["bid"]))
+        ask = Decimal(str(ticker["ask"]))
+    except (InvalidOperation, KeyError, ValueError) as exc:
+        raise HTTPException(status_code=503, detail="Binance повернув некоректні ціни bid/ask.") from exc
+    if not (price.is_finite() and bid.is_finite() and ask.is_finite()) or price <= 0 or bid <= 0 or ask < bid:
+        raise HTTPException(status_code=503, detail="Binance повернув некоректні ціни bid/ask.")
+    return price
+
+
+def _run_wallet_trade(trade_callable) -> dict:
+    try:
+        return _trade_payload(trade_callable())
+    except WalletError as exc:
+        message = str(exc)
+        if "Непідтримуваний символ" in message:
+            raise HTTPException(status_code=400, detail=message) from exc
+        raise HTTPException(status_code=409, detail=message) from exc
+    except OSError as exc:
+        raise HTTPException(status_code=503, detail="Не вдалося записати локальний журнал віртуального гаманця.") from exc
+
+
+@app.post("/api/wallet/trades/buy")
+async def wallet_buy(payload: WalletBuyRequest):
+    symbol = payload.symbol.strip().upper()
+    if symbol not in SYMBOLS:
+        raise HTTPException(status_code=400, detail=f"Непідтримуваний символ: {payload.symbol!r}.")
+    amount = _parse_trade_amount(payload.amount_usdt, "Сума купівлі")
+    key = _parse_trade_key(payload.idempotency_key)
+    price = await _fresh_execution_price(symbol, "BUY")
+    wallet = _get_wallet()
+    return _run_wallet_trade(lambda: wallet.buy_market(symbol, amount, price, _simulation_fee_policy(), key))
+
+
+@app.post("/api/wallet/trades/sell")
+async def wallet_sell(payload: WalletSellRequest):
+    symbol = payload.symbol.strip().upper()
+    if symbol not in SYMBOLS:
+        raise HTTPException(status_code=400, detail=f"Непідтримуваний символ: {payload.symbol!r}.")
+    quantity = _parse_trade_amount(payload.quantity, "Кількість для продажу")
+    key = _parse_trade_key(payload.idempotency_key)
+    price = await _fresh_execution_price(symbol, "SELL")
+    wallet = _get_wallet()
+    return _run_wallet_trade(lambda: wallet.sell_market(symbol, quantity, price, _simulation_fee_policy(), key))

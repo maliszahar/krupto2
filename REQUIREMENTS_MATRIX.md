@@ -17,11 +17,11 @@
 | DATA-001 | P0 / 02 | Показати received-with-unknown-event-time/stale/unavailable | TESTED | API/UI відокремлюють локальний receive time від невідомого event time; live integration UNVERIFIED |
 | DATA-002 | P0 / 02 | UTC timestamps і Kyiv display | IMPLEMENTED | API ISO UTC; UI Kyiv clock |
 | SYS-003 | P0 / 01 | Показувати системні ресурси без вигаданого GPU | IMPLEMENTED | psutil; GPU показує «не перевірено» |
-| TEST-001 | P0 / 01–03 | API, security, market і ledger tests | TESTED | Linux sandbox 2026-12-23 (0.1.16): backend/tests 143 passed (Golden 01–09 + wallet API); Vitest 21 + Node 25 passed; typecheck/build passed; див. TEST_REPORT.md |
+| TEST-001 | P0 / 01–03 | API, security, market і ledger tests | TESTED | Linux sandbox 2026-12-23 (0.1.17): backend/tests 152 passed (Golden 01–09 + wallet API/trading); Vitest 21 + Node 26 passed; typecheck/build passed; див. TEST_REPORT.md |
 | WIN-001 | P0 / 01 | Подвійне натискання SETUP/START/DIAGNOSTICS на Windows | IMPLEMENTED | scripts/*.bat; фізично на Windows не перевірено |
 | LEDGER-001 | P0 / 03 | Double-entry Decimal ledger з exact balances і rebuild | TESTED | Fraction-oracle regressions cover signed balances under precision 8/28; 27 ledger tests pass; Windows target UNVERIFIED |
-| FEE-001 | P0 / 04 | Spot/Futures maker/taker і BNB | IN_PROGRESS | `backend/app/fee_engine.py` + `backend/tests/test_golden_fee_cases.py`: Golden Cases 01–09 (розділ 18 Master Specification V3.0) проходять у sandbox; Futures engine/funding відсутні, тарифи лише умовні |
-| WALLET-001 | P0 / 05 | Spot virtual wallet та журнал ордерів | IN_PROGRESS | 0.1.16: `backend/app/wallet.py` + persistent userData ledger + `GET /api/wallet/status`, `POST /api/wallet/initialize` + UI сторінка гаманця; snapshots до/після. Paper orders/fills/positions/fees/PnL lifecycle ще відсутні |
+| FEE-001 | P0 / 04 | Spot/Futures maker/taker і BNB | IN_PROGRESS | Fee Engine підключено до paper Market угод гаманця (0.1.17, комісія в USDT за умовними §17 параметрами); Golden Cases 01–09 проходять; оплата в BNB, Futures/funding і перевірені тарифи відсутні |
+| WALLET-001 | P0 / 05 | Spot virtual wallet та журнал ордерів | IN_PROGRESS | 0.1.17: manual paper Market buy/sell за свіжою ціною Binance, позиції/fees/realized PnL проводками Ledger, ідемпотентність угод; Limit/partial fills, BNB fee payment, top-up/reset і Windows acceptance відсутні |
 | RISK-001 | P0 / 06 | Незалежні gates і emergency stop | NOT_STARTED | — |
 | DATA-003 | P0 / 07 | Historical point-in-time dataset validation | NOT_STARTED | — |
 | BACKTEST-001 | P0 / 08 | Event-driven paper/backtest спільне ядро | NOT_STARTED | — |
