@@ -4,7 +4,7 @@ const { randomBytes } = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const net = require('node:net');
-const { isAllowedApiRoute, isAllowedWalletPostBody, isAllowedNavigation, restartDelayMs, buildDevelopmentCsp, readinessRequestSignature, verifyBackendReadiness, formatLocalApiError } = require('./security.cjs');
+const { isAllowedApiRoute, isAllowedWalletPostBody, isAllowedRiskPostBody, isAllowedNavigation, restartDelayMs, buildDevelopmentCsp, readinessRequestSignature, verifyBackendReadiness, formatLocalApiError } = require('./security.cjs');
 const { requestLocalBackend } = require('./local-backend.cjs');
 const { registerSingleInstance } = require('./single-instance.cjs');
 const { waitForBoundPort } = require('./process-ready.cjs');
@@ -299,7 +299,10 @@ async function callLocalBackend(event, route, options = {}) {
 ipcMain.handle('market:get', async (event, route) => callLocalBackend(event, route));
 
 ipcMain.handle('wallet:post', async (event, route, body) => {
-  if (!isAllowedApiRoute(route, 'POST') || !isAllowedWalletPostBody(route, body)) {
+  const bodyAllowed = typeof route === 'string' && route.startsWith('/api/risk/')
+    ? isAllowedRiskPostBody(route, body)
+    : isAllowedWalletPostBody(route, body);
+  if (!isAllowedApiRoute(route, 'POST') || !bodyAllowed) {
     throw new Error('Цей запит не дозволений.');
   }
   return callLocalBackend(event, route, { method: 'POST', body });

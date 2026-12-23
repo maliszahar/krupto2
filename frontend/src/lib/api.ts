@@ -87,6 +87,35 @@ export type PaperTradeResult = {
   replayed: boolean;
   mode: string;
 };
+export type RiskStatus = {
+  initialized: boolean;
+  equity_usdt: string | null;
+  equity_basis: string;
+  config: {
+    risk_per_trade_pct: string;
+    daily_loss_limit_pct: string;
+    max_drawdown_pct: string;
+    max_positions: number;
+    max_leverage: string;
+  };
+  day_date: string | null;
+  day_start_adjusted_equity_usdt: string | null;
+  adjusted_high_water_mark_usdt: string | null;
+  external_net_total_usdt: string;
+  daily_loss_fraction: string | null;
+  drawdown_fraction: string | null;
+  open_positions_count: number;
+  entries_stopped: boolean;
+  observation_mode: boolean;
+  new_entry_allowed_preview: boolean | null;
+  per_trade_risk_basis: string;
+  mode: string;
+};
+export type RiskCloseAllResult = {
+  closed: PaperTradeResult[];
+  failed: { symbol: string; detail: string }[];
+  mode: string;
+};
 declare global { interface Window { marketApi?: { request: (path: string) => Promise<unknown>; post?: (path: string, body: unknown) => Promise<unknown> } } }
 
 export function formatApiError(status: number, body: unknown): string {
@@ -137,6 +166,10 @@ export const api = {
     post<PaperTradeResult>('/api/wallet/trades/buy', {symbol, amount_usdt: amountUsdt, idempotency_key: idempotencyKey}),
   walletSell: (symbol:string, quantity:string, idempotencyKey:string) =>
     post<PaperTradeResult>('/api/wallet/trades/sell', {symbol, quantity, idempotency_key: idempotencyKey}),
+  riskStatus: () => get<RiskStatus>('/api/risk/status'),
+  riskSettings: (riskPerTradePct:string, dailyLossLimitPct:string, maxDrawdownPct:string, maxPositions:number) =>
+    post<RiskStatus>('/api/risk/settings', {risk_per_trade_pct: riskPerTradePct, daily_loss_limit_pct: dailyLossLimitPct, max_drawdown_pct: maxDrawdownPct, max_positions: maxPositions}),
+  riskEmergency: async <T>(action:string) => post<T>('/api/risk/emergency', {action}),
 };
 export function fmt(value: string | number | null | undefined, digits=2) {
   if (value === null || value === undefined || value === '') return '—';

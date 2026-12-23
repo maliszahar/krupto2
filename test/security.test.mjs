@@ -11,7 +11,7 @@ import { createServer } from 'vite';
 import { buildDevCommands, buildViteServerOptions, getLocalDevUrl } from '../scripts/dev-config.mjs';
 
 const require = createRequire(import.meta.url);
-const { isAllowedApiRoute, isAllowedPostApiRoute, isAllowedWalletPostBody, isAllowedNavigation, restartDelayMs, buildDevelopmentCsp, parseUvicornBoundPort, readinessMatchesSpawnedProcess, readinessRequestSignature, readinessResponseProof, verifyBackendReadiness, formatLocalApiError } = require('../desktop/security.cjs');
+const { isAllowedApiRoute, isAllowedPostApiRoute, isAllowedWalletPostBody, isAllowedRiskPostBody, isAllowedNavigation, restartDelayMs, buildDevelopmentCsp, parseUvicornBoundPort, readinessMatchesSpawnedProcess, readinessRequestSignature, readinessResponseProof, verifyBackendReadiness, formatLocalApiError } = require('../desktop/security.cjs');
 const { requestLocalBackend } = require('../desktop/local-backend.cjs');
 const { registerSingleInstance } = require('../desktop/single-instance.cjs');
 const { waitForBoundPort } = require('../desktop/process-ready.cjs');
@@ -166,6 +166,31 @@ test('wallet POST bodies must contain exactly the expected fields', () => {
   assert.equal(isAllowedWalletPostBody('/api/wallet/initialize', { amount_usdt: 1000 }), false);
   assert.equal(isAllowedWalletPostBody('/api/orders', { amount_usdt: '1000' }), false);
   assert.equal(isAllowedWalletPostBody('/api/wallet/trades/buy', null), false);
+});
+
+test('risk routes (Stage 06) are the only additional POSTs through Electron IPC', () => {
+  assert.equal(isAllowedApiRoute('/api/risk/status'), true);
+  assert.equal(isAllowedPostApiRoute('/api/risk/settings'), true);
+  assert.equal(isAllowedPostApiRoute('/api/risk/emergency'), true);
+  assert.equal(isAllowedPostApiRoute('/api/risk/status'), false);
+  assert.equal(isAllowedApiRoute('/api/risk/settings'), false);
+  assert.equal(isAllowedPostApiRoute('/api/risk/orders'), false);
+});
+
+test('risk POST bodies must contain exactly the expected fields', () => {
+  const settings = { risk_per_trade_pct: '0.005', daily_loss_limit_pct: '0.02', max_drawdown_pct: '0.10', max_positions: 3 };
+  assert.equal(isAllowedRiskPostBody('/api/risk/settings', settings), true);
+  assert.equal(isAllowedRiskPostBody('/api/risk/settings', { ...settings, max_positions: 0 }), false);
+  assert.equal(isAllowedRiskPostBody('/api/risk/settings', { ...settings, max_positions: 21 }), false);
+  assert.equal(isAllowedRiskPostBody('/api/risk/settings', { ...settings, max_positions: 2.5 }), false);
+  assert.equal(isAllowedRiskPostBody('/api/risk/settings', { ...settings, risk_per_trade_pct: '1e-2' }), false);
+  assert.equal(isAllowedRiskPostBody('/api/risk/settings', { ...settings, admin: true }), false);
+  assert.equal(isAllowedRiskPostBody('/api/risk/emergency', { action: 'STOP_ENTRIES' }), true);
+  assert.equal(isAllowedRiskPostBody('/api/risk/emergency', { action: 'CLOSE_ALL' }), true);
+  assert.equal(isAllowedRiskPostBody('/api/risk/emergency', { action: 'NUKE' }), false);
+  assert.equal(isAllowedRiskPostBody('/api/risk/emergency', { action: 'stop_entries' }), false);
+  assert.equal(isAllowedRiskPostBody('/api/risk/emergency', { action: 'STOP_ENTRIES', force: true }), false);
+  assert.equal(isAllowedRiskPostBody('/api/risk/emergency', null), false);
 });
 
 test('local API errors show actionable validation messages instead of generic server details', () => {

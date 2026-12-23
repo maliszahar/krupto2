@@ -1,0 +1,229 @@
+"""Stage 06 step 1: independent risk gate math and boundaries.
+
+Expected values are hand-computed from the §22 defaults:
+risk/trade 0.5%, daily loss 2%, max drawdown 10%, 3 positions, 1x.
+No network, no floats: Decimal everywhere.
+"""
+from datetime import datetime, timezone
+from decimal import Decimal
+
+import pytest
+
+from backend.app.risk import (
+    RiskConfig,
+    RiskError,
+    RiskState,
+    RiskStore,
+    daily_loss_fraction,
+    drawdown_fraction,
+    evaluate_entry,
+    evaluate_exit,
+    kyiv_today,
+)
+
+NOW = datetime(2026, 1, 15, 12, 0, tzinfo=timezone.utc)       # Kyiv 14:00, Jan 15
+NEXT_DAY = datetime(2026, 1, 16, 12, 0, tzinfo=timezone.utc)  # Kyiv Jan 16
+
+
+def _state(**overrides) -> RiskState:
+    base = RiskState(
+        day_date="2026-01-15",
+        day_start_adjusted_equity=Decimal("10000"),
+        adjusted_high_water_mark=Decimal("10000"),
+        external_net_total=Decimal("0"),
+    )
+    for key, value in overrides.items():
+        setattr(base, key, value)
+    return base
+
+
+def _entry(state: RiskState, equity: str, **kwargs):
+    kwargs.setdefault("open_position_count", 0)
+    kwargs.setdefault("is_new_position", True)
+    return evaluate_entry(RiskConfig(), state, equity=Decimal(equity), **kwargs)
+
+
+# --- daily loss boundary (limit 2% of 10000 = 200) ---
+
+def test_daily_loss_exactly_at_limit_blocks_entry():
+    decision = _entry(_state(), "9800")  # loss exactly 200 = 2%
+    assert not decision.allowed
+    assert "DAILY_LOSS_LIMIT" in decision.codes
+
+
+def test_daily_loss_just_below_limit_allows_entry():
+    decision = _entry(_state(), "9800.01")  # loss 199.99 < 2%
+    assert decision.allowed, decision.reasons
+
+
+def test_daily_loss_fraction_math():
+    assert daily_loss_fraction(_state(), Decimal("9700")) == Decimal("0.03")
+    assert daily_loss_fraction(_state(), Decimal("10100")) == Decimal("0")
+    assert daily_loss_fraction(RiskState(), Decimal("100")) is None
+
+
+# --- drawdown boundary (limit 10% of HWM 10000 = 1000) ---
+
+def test_drawdown_exactly_at_limit_blocks_entry():
+    # Якір дня = 9000, щоб денний ліміт 2% не спрацьовував раніше просадки.
+    decision = _entry(_state(day_start_adjusted_equity=Decimal("9000")), "9000")
+    assert not decision.allowed
+    assert "MAX_DRAWDOWN" in decision.codes
+
+
+def test_drawdown_just_below_limit_allows_entry():
+    decision = _entry(_state(day_start_adjusted_equity=Decimal("9000")), "9000.01")
+    assert decision.allowed, decision.reasons
+
+
+def test_drawdown_fraction_math():
+    assert drawdown_fraction(_state(), Decimal("8500")) == Decimal("0.15")
+    assert drawdown_fraction(_state(), Decimal("12000")) == Decimal("0")
+    assert drawdown_fraction(RiskState(), Decimal("100")) is None
+
+
+# --- external flows must not masquerade as profit or hide losses ---
+
+def test_deposit_does_not_hide_drawdown(tmp_path):
+    store = RiskStore(tmp_path / "risk.json")
+    store.initialize_anchors(Decimal("10000"), now=NOW)
+    store.record_external_flow(Decimal("2000"))  # top-up, not trading profit
+    state = store.refresh(Decimal("11000"), now=NOW)  # adjusted equity still 9000
+    assert drawdown_fraction(state, Decimal("11000")) == Decimal("0.10")
+    assert daily_loss_fraction(state, Decimal("11000")) == Decimal("0.10")
+    decision = evaluate_entry(
+        RiskConfig(), state, equity=Decimal("11000"),
+        open_position_count=0, is_new_position=True,
+    )
+    assert not decision.allowed
+
+
+def test_deposit_not_counted_as_daily_profit(tmp_path):
+    store = RiskStore(tmp_path / "risk.json")
+    store.initialize_anchors(Decimal("10000"), now=NOW)
+    store.record_external_flow(Decimal("2000"))
+    state = store.refresh(Decimal("11900"), now=NOW)  # adjusted 9900 => -1% day
+    assert daily_loss_fraction(state, Decimal("11900")) == Decimal("0.01")
+    assert drawdown_fraction(state, Decimal("11900")) == Decimal("0.01")
+
+
+# --- max positions ---
+
+def test_third_new_position_allowed_fourth_blocked():
+    assert _entry(_state(), "10000", open_position_count=2).allowed
+    decision = _entry(_state(), "10000", open_position_count=3)
+    assert not decision.allowed
+    assert "MAX_POSITIONS" in decision.codes
+
+
+def test_adding_to_existing_position_not_blocked_by_count():
+    decision = _entry(_state(), "10000", open_position_count=3, is_new_position=False)
+    assert decision.allowed, decision.reasons
+
+
+# --- per-trade stop-loss risk (0.5% of 10000 = 50) ---
+
+def test_per_trade_risk_at_limit_allowed_above_blocked():
+    assert _entry(_state(), "10000", proposed_risk_usdt=Decimal("50")).allowed
+    decision = _entry(_state(), "10000", proposed_risk_usdt=Decimal("50.01"))
+    assert not decision.allowed
+    assert "RISK_PER_TRADE" in decision.codes
+
+
+def test_per_trade_risk_dormant_without_stop():
+    # Manual Stage 05 trades have no stop yet: proposed_risk=None must not block.
+    assert _entry(_state(), "10000", proposed_risk_usdt=None).allowed
+
+
+# --- leverage 1x ---
+
+def test_notional_above_equity_blocked_by_leverage():
+    decision = _entry(_state(), "10000", proposed_notional_usdt=Decimal("10000.01"))
+    assert not decision.allowed
+    assert "LEVERAGE_LIMIT" in decision.codes
+
+
+# --- emergency switches gate entries, exits always allowed ---
+
+def test_entries_stopped_switch_blocks_only_entries():
+    state = _state(entries_stopped=True)
+    decision = _entry(state, "10000")
+    assert not decision.allowed
+    assert "ENTRIES_STOPPED" in decision.codes
+    assert evaluate_exit().allowed
+
+
+def test_observation_mode_blocks_entries_not_exits():
+    state = _state(observation_mode=True)
+    decision = _entry(state, "10000")
+    assert not decision.allowed
+    assert "OBSERVATION_MODE" in decision.codes
+    assert evaluate_exit().allowed
+
+
+# --- config validation ---
+
+@pytest.mark.parametrize("overrides", [
+    {"risk_per_trade": Decimal("0")},
+    {"risk_per_trade": Decimal("0.11")},
+    {"daily_loss_limit": Decimal("0.51")},
+    {"max_drawdown": Decimal("0.91")},
+    {"max_positions": 0},
+    {"max_positions": 21},
+    {"max_leverage": Decimal("2")},
+])
+def test_invalid_config_rejected(overrides):
+    with pytest.raises(RiskError):
+        RiskConfig(**overrides)
+
+
+def test_default_config_matches_spec_section_22():
+    config = RiskConfig()
+    assert config.risk_per_trade == Decimal("0.005")
+    assert config.daily_loss_limit == Decimal("0.02")
+    assert config.max_drawdown == Decimal("0.10")
+    assert config.max_positions == 3
+    assert config.max_leverage == Decimal("1")
+
+
+# --- store: persistence, day rollover, corruption ---
+
+def test_store_roundtrip_and_day_rollover(tmp_path):
+    store = RiskStore(tmp_path / "risk.json")
+    store.initialize_anchors(Decimal("10000"), now=NOW)
+    store.set_switches(entries_stopped=True)
+    state = store.refresh(Decimal("9900"), now=NOW)
+    assert state.day_start_adjusted_equity == Decimal("10000")
+    assert state.entries_stopped is True
+
+    reloaded = RiskStore(tmp_path / "risk.json")
+    config, loaded = reloaded.get()
+    assert config.max_positions == 3
+    assert loaded.day_start_adjusted_equity == Decimal("10000")
+    assert loaded.adjusted_high_water_mark == Decimal("10000")
+
+    rolled = reloaded.refresh(Decimal("9900"), now=NEXT_DAY)
+    assert rolled.day_date == "2026-01-16"
+    assert rolled.day_start_adjusted_equity == Decimal("9900")
+    # Після нового дня денний збиток починається з нуля, але HWM лишається.
+    assert daily_loss_fraction(rolled, Decimal("9900")) == Decimal("0")
+
+
+def test_high_water_mark_rises_but_never_falls(tmp_path):
+    store = RiskStore(tmp_path / "risk.json")
+    store.initialize_anchors(Decimal("10000"), now=NOW)
+    assert store.refresh(Decimal("12000"), now=NOW).adjusted_high_water_mark == Decimal("12000")
+    assert store.refresh(Decimal("11000"), now=NOW).adjusted_high_water_mark == Decimal("12000")
+
+
+def test_corrupt_store_file_raises_instead_of_silent_reset(tmp_path):
+    path = tmp_path / "risk.json"
+    path.write_text("{not json", encoding="utf-8")
+    with pytest.raises(RiskError):
+        RiskStore(path).get()
+
+
+def test_kyiv_today_uses_kyiv_calendar_date():
+    # 22:30 UTC у січні = 00:30 наступного дня за Києвом (UTC+2).
+    assert kyiv_today(datetime(2026, 1, 15, 22, 30, tzinfo=timezone.utc)).isoformat() == "2026-01-16"
+    assert kyiv_today(datetime(2026, 1, 15, 21, 59, tzinfo=timezone.utc)).isoformat() == "2026-01-15"

@@ -239,6 +239,19 @@ class SpotPaperWallet:
                 raise WalletError("Запис попередньої угоди пошкоджено; повторне виконання заблоковано.") from exc
         return None
 
+    def lookup_trade(self, trade_key: str, expected_kind: str) -> PaperTradeResult | None:
+        """Read-only replay lookup (Stage 06: risk gate must not block a replay).
+
+        An idempotent replay of an already-executed trade is not a new
+        entry, so the risk gate checks this before blocking anything.
+        A key used for the other side still raises WalletError here.
+        """
+        if expected_kind not in TRADE_KINDS:
+            raise WalletError(f"Невідомий вид операції: {expected_kind!r}.")
+        with self._lock:
+            # Ledger keys carry the wallet's "paper-trade:" prefix (see buy/sell).
+            return self._replay_trade(f"paper-trade:{trade_key}", expected_kind)
+
     @staticmethod
     def _trade_memo(result: PaperTradeResult) -> str:
         return json.dumps({

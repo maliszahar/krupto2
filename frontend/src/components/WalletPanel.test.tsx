@@ -15,6 +15,9 @@ vi.mock('../lib/api', async importOriginal => {
       walletBuy: vi.fn(),
       walletSell: vi.fn(),
       prices: vi.fn(),
+      riskStatus: vi.fn(),
+      riskSettings: vi.fn(),
+      riskEmergency: vi.fn(),
     },
   };
 });
@@ -33,6 +36,20 @@ const statusWithBnbPosition = {
   },
 };
 
+const riskFixture = {
+  initialized: true, equity_usdt: '9999.9001', equity_basis: 'COST',
+  config: {
+    risk_per_trade_pct: '0.005', daily_loss_limit_pct: '0.02',
+    max_drawdown_pct: '0.10', max_positions: 3, max_leverage: '1',
+  },
+  day_date: '2026-12-23', day_start_adjusted_equity_usdt: '10000',
+  adjusted_high_water_mark_usdt: '10000', external_net_total_usdt: '0',
+  daily_loss_fraction: '0.00000999', drawdown_fraction: '0.00000999',
+  open_positions_count: 1, entries_stopped: false, observation_mode: false,
+  new_entry_allowed_preview: true, per_trade_risk_basis: 'STOP_LOSS_NOT_SET_YET',
+  mode: 'PAPER_ONLY',
+};
+
 let container: HTMLDivElement;
 let root: Root;
 
@@ -45,6 +62,9 @@ beforeEach(() => {
     quotes: [], status: 'DISCONNECTED', symbols_total: 5, quotes_received: 0,
     quotes_cached: 0, quotes_stale: 0, last_cycle_success: false, event_time_verified: false,
   } as never);
+  mockedApi.riskStatus.mockResolvedValue(riskFixture as never);
+  mockedApi.riskEmergency.mockImplementation(async (action: string) =>
+    (action === 'STOP_ENTRIES' ? { ...riskFixture, entries_stopped: true } : riskFixture) as never);
   mockedApi.walletSell.mockResolvedValue({
     side: 'SELL', symbol: 'BNBUSDT', price: '453.10', quantity: '0.22057871',
     gross_notional_usdt: '99.9442', fee_usdt: '0.0999', fee_rate: '0.001',
@@ -75,5 +95,22 @@ describe('WalletPanel sell-all', () => {
     expect(typeof key).toBe('string');
     expect(key.length).toBeGreaterThan(0);
     expect(container.textContent).toContain('Продано 0.22057871 BNBUSDT');
+  });
+});
+
+describe('WalletPanel risk section (Stage 06 step 1)', () => {
+  it('shows risk limits and stop-entries button calls the emergency API', async () => {
+    await act(async () => { root.render(<WalletPanel />); });
+    expect(container.textContent).toContain('Керування ризиками');
+    expect(container.textContent).toContain('Входи дозволено');
+
+    const stopButton = [...container.querySelectorAll<HTMLButtonElement>('button')]
+      .find(button => button.textContent === 'Зупинити входи');
+    expect(stopButton).toBeTruthy();
+    await act(async () => { stopButton!.click(); });
+
+    expect(mockedApi.riskEmergency).toHaveBeenCalledWith('STOP_ENTRIES');
+    expect(container.textContent).toContain('Нові входи зупинено');
+    expect(container.textContent).toContain('Входи зупинено');
   });
 });

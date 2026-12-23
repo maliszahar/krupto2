@@ -10,6 +10,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 from typing import AsyncIterator
+from uuid import uuid4
 
 import httpx
 import psutil
@@ -33,7 +34,15 @@ from .market import (
     UnsupportedSymbolError,
 )
 from .fee_engine import FeePolicy
-from .wallet import PaperTradeResult, SpotPaperWallet, SpotWalletSnapshot, WalletError, open_spot_paper_wallet
+from .risk import RiskConfig, RiskError, RiskStore, daily_loss_fraction, drawdown_fraction, evaluate_entry
+from .wallet import (
+    PaperTradeResult,
+    SpotPaperWallet,
+    SpotWalletSnapshot,
+    WalletError,
+    default_data_dir,
+    open_spot_paper_wallet,
+)
 
 service = MarketService()
 ALLOWED_ORIGINS = {"http://localhost:5173", "http://127.0.0.1:5173", "file://"}
@@ -90,7 +99,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         await service.client.close()
 
 
-app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.1.20", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.1.21", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=list(ALLOWED_ORIGINS),
@@ -113,6 +122,22 @@ def _get_wallet() -> SpotPaperWallet:
             if _wallet is None:
                 _wallet = open_spot_paper_wallet()
     return _wallet
+
+
+# --- Модуль ризиків (Stage 06, крок 1) ---
+# Незалежний шлюз: читає знімок гаманця, але ніколи не пише в Ledger.
+# Налаштування та якорі зберігаються в risk.json поруч із даними гаманця.
+_risk_store: RiskStore | None = None
+_risk_lock = threading.Lock()
+
+
+def _get_risk_store() -> RiskStore:
+    global _risk_store
+    if _risk_store is None:
+        with _risk_lock:
+            if _risk_store is None:
+                _risk_store = RiskStore(default_data_dir() / "risk.json")
+    return _risk_store
 
 
 class WalletInitializeRequest(BaseModel):
@@ -224,7 +249,7 @@ async def local_session_guard(request: Request, call_next):
 
 @app.get("/api/health")
 async def health():
-    return {"status": "ok", "app": "Crypto AI Scalper Pro  2 Z", "version": "0.1.20", "trading_mode": "PAPER_ONLY"}
+    return {"status": "ok", "app": "Crypto AI Scalper Pro  2 Z", "version": "0.1.21", "trading_mode": "PAPER_ONLY"}
 
 
 @app.get("/api/system/readiness")
@@ -381,13 +406,24 @@ async def wallet_initialize(payload: WalletInitializeRequest):
             detail="Сума має бути додатним числом у USDT, наприклад 1000 або 500.50.",
         )
     try:
-        return _wallet_payload(_get_wallet().initialize(amount))
+        snapshot = _get_wallet().initialize(amount)
     except WalletError as exc:
         # Повторна ініціалізація іншою сумою або заблокований журнал: не
         # змінюємо баланс мовчки, чесно повідомляємо конфлікт.
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except OSError as exc:
         raise HTTPException(status_code=503, detail="Не вдалося записати локальний журнал віртуального гаманця.") from exc
+    try:
+        # Якорі ризику (початок дня та історичний максимум) стартують
+        # від початкового віртуального капіталу.
+        _get_risk_store().initialize_anchors(amount)
+    except (RiskError, OSError) as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="Віртуальний рахунок створено, але не вдалося зберегти якорі модуля ризиків. "
+                   "Перевірте файл risk.json у каталозі даних програми.",
+        ) from exc
+    return _wallet_payload(snapshot)
 
 
 _TRADE_AMOUNT_PATTERN = re.compile(r"^\d+(\.\d+)?$")
@@ -462,6 +498,165 @@ def _run_wallet_trade(trade_callable) -> dict:
         raise HTTPException(status_code=503, detail="Не вдалося записати локальний журнал віртуального гаманця.") from exc
 
 
+async def _current_equity(snapshot: SpotWalletSnapshot) -> tuple[Decimal, str]:
+    """Equity = cash + positions; fresh Binance bid when available, else cost.
+
+    The basis is reported honestly ("MARKET"/"COST"/"MIXED"/"CASH") so the
+    UI never presents a cost-based valuation as a live market value. A
+    pricing failure falls back to cost for that position only.
+    """
+    equity = snapshot.cash
+    used_market = False
+    used_cost = False
+    for position in snapshot.positions:
+        market_price: Decimal | None = None
+        try:
+            ticker = await service.ticker(position.symbol)
+            if ticker.get("status") == "TIME_UNVERIFIED":
+                bid = Decimal(str(ticker["bid"]))
+                if bid.is_finite() and bid > 0:
+                    market_price = bid
+        except Exception:
+            market_price = None  # оцінка ризику не повинна падати через ринок
+        if market_price is not None:
+            equity += position.quantity * market_price
+            used_market = True
+        else:
+            equity += position.cost_usdt
+            used_cost = True
+    if used_market and used_cost:
+        basis = "MIXED"
+    elif used_market:
+        basis = "MARKET"
+    elif used_cost:
+        basis = "COST"
+    else:
+        basis = "CASH"
+    return equity, basis
+
+
+async def _enforce_risk_gate(symbol: str, amount_usdt: Decimal, idempotency_key: str) -> None:
+    """Block a NEW paper entry when Stage 06 limits are breached (403).
+
+    Protective exits never call this. An idempotent replay of an already
+    executed buy is not a new entry and passes through to the wallet,
+    which returns the original result without moving money again.
+    Per-trade stop-loss risk stays dormant (None) until the SL/TP substep.
+    """
+    wallet = _get_wallet()
+    try:
+        snapshot = wallet.snapshot()
+    except WalletError:
+        return  # справжню помилку журналу покаже виконання угоди нижче
+    if not snapshot.initialized:
+        return  # wallet.buy_market поверне коректний 409 для незакритої ініціалізації
+    try:
+        if wallet.lookup_trade(idempotency_key, "PAPER_BUY") is not None:
+            return
+    except WalletError:
+        return  # ключ іншої операції: wallet поверне коректний 409
+    store = _get_risk_store()
+    try:
+        config, _state = store.get()
+    except (RiskError, OSError) as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="Модуль ризиків недоступний: не вдалося прочитати налаштування ризиків (risk.json).",
+        ) from exc
+    equity, _basis = await _current_equity(snapshot)
+    try:
+        state = store.refresh(equity)
+    except (RiskError, OSError) as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="Модуль ризиків недоступний: не вдалося оновити стан ризиків (risk.json).",
+        ) from exc
+    is_new_position = all(position.symbol != symbol for position in snapshot.positions)
+    decision = evaluate_entry(
+        config,
+        state,
+        equity=equity,
+        open_position_count=len(snapshot.positions),
+        is_new_position=is_new_position,
+        proposed_notional_usdt=amount_usdt,
+    )
+    if not decision.allowed:
+        raise HTTPException(
+            status_code=403,
+            detail="Модуль ризиків блокує новий вхід: " + " ".join(decision.reasons),
+        )
+
+
+async def _risk_status_payload() -> dict:
+    store = _get_risk_store()
+    try:
+        config, state = store.get()
+    except (RiskError, OSError) as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="Не вдалося прочитати налаштування ризиків (risk.json).",
+        ) from exc
+    try:
+        snapshot = _get_wallet().snapshot()
+    except (WalletError, OSError) as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    equity_text: str | None = None
+    equity_basis = "NOT_INITIALIZED"
+    daily_text: str | None = None
+    drawdown_text: str | None = None
+    entry_preview: bool | None = None
+    if snapshot.initialized:
+        equity, equity_basis = await _current_equity(snapshot)
+        try:
+            state = store.refresh(equity)
+        except (RiskError, OSError) as exc:
+            raise HTTPException(
+                status_code=503,
+                detail="Не вдалося оновити стан ризиків (risk.json).",
+            ) from exc
+        equity_text = format(equity, "f")
+        daily = daily_loss_fraction(state, equity)
+        drawdown = drawdown_fraction(state, equity)
+        daily_text = format(daily, "f") if daily is not None else None
+        drawdown_text = format(drawdown, "f") if drawdown is not None else None
+        entry_preview = evaluate_entry(
+            config,
+            state,
+            equity=equity,
+            open_position_count=len(snapshot.positions),
+            is_new_position=True,
+        ).allowed
+
+    return {
+        "initialized": snapshot.initialized,
+        "equity_usdt": equity_text,
+        "equity_basis": equity_basis,
+        "config": {
+            "risk_per_trade_pct": format(config.risk_per_trade, "f"),
+            "daily_loss_limit_pct": format(config.daily_loss_limit, "f"),
+            "max_drawdown_pct": format(config.max_drawdown, "f"),
+            "max_positions": config.max_positions,
+            "max_leverage": format(config.max_leverage, "f"),
+        },
+        "day_date": state.day_date,
+        "day_start_adjusted_equity_usdt": (
+            format(state.day_start_adjusted_equity, "f")
+            if state.day_start_adjusted_equity is not None else None
+        ),
+        "adjusted_high_water_mark_usdt": format(state.adjusted_high_water_mark, "f"),
+        "external_net_total_usdt": format(state.external_net_total, "f"),
+        "daily_loss_fraction": daily_text,
+        "drawdown_fraction": drawdown_text,
+        "open_positions_count": len(snapshot.positions),
+        "entries_stopped": state.entries_stopped,
+        "observation_mode": state.observation_mode,
+        "new_entry_allowed_preview": entry_preview,
+        "per_trade_risk_basis": "STOP_LOSS_NOT_SET_YET",
+        "mode": "PAPER_ONLY",
+    }
+
+
 @app.post("/api/wallet/trades/buy")
 async def wallet_buy(payload: WalletBuyRequest):
     symbol = payload.symbol.strip().upper()
@@ -470,6 +665,9 @@ async def wallet_buy(payload: WalletBuyRequest):
     amount = _parse_trade_amount(payload.amount_usdt, "Сума купівлі")
     key = _parse_trade_key(payload.idempotency_key)
     price = await _fresh_execution_price(symbol, "BUY")
+    # Stage 06: модуль ризиків може заблокувати НОВИЙ вхід (403).
+    # Продажі цим шлюзом не проходять — захисні виходи доступні завжди.
+    await _enforce_risk_gate(symbol, amount, key)
     wallet = _get_wallet()
     return _run_wallet_trade(lambda: wallet.buy_market(symbol, amount, price, _simulation_fee_policy(), key))
 
@@ -484,3 +682,103 @@ async def wallet_sell(payload: WalletSellRequest):
     price = await _fresh_execution_price(symbol, "SELL")
     wallet = _get_wallet()
     return _run_wallet_trade(lambda: wallet.sell_market(symbol, quantity, price, _simulation_fee_policy(), key))
+
+
+# --- API модуля ризиків (Stage 06, крок 1) ---
+
+class RiskSettingsRequest(BaseModel):
+    risk_per_trade_pct: str
+    daily_loss_limit_pct: str
+    max_drawdown_pct: str
+    max_positions: int
+
+
+class RiskEmergencyRequest(BaseModel):
+    action: str
+
+
+_RISK_EMERGENCY_ACTIONS = frozenset({
+    "STOP_ENTRIES", "RESUME_ENTRIES", "OBSERVATION_ON", "OBSERVATION_OFF", "CLOSE_ALL",
+})
+
+
+@app.get("/api/risk/status")
+async def risk_status():
+    return await _risk_status_payload()
+
+
+@app.post("/api/risk/settings")
+async def risk_settings(payload: RiskSettingsRequest):
+    risk_per_trade = _parse_trade_amount(payload.risk_per_trade_pct, "Ризик на угоду")
+    daily_limit = _parse_trade_amount(payload.daily_loss_limit_pct, "Денний ліміт збитку")
+    max_drawdown = _parse_trade_amount(payload.max_drawdown_pct, "Максимальна просадка")
+    if isinstance(payload.max_positions, bool) or not isinstance(payload.max_positions, int) \
+            or not 1 <= payload.max_positions <= 20:
+        raise HTTPException(status_code=422, detail="Максимум одночасних позицій має бути цілим числом від 1 до 20.")
+    try:
+        config = RiskConfig(
+            risk_per_trade=risk_per_trade,
+            daily_loss_limit=daily_limit,
+            max_drawdown=max_drawdown,
+            max_positions=payload.max_positions,
+            max_leverage=Decimal("1"),
+        )
+    except RiskError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    try:
+        _get_risk_store().set_config(config)
+    except (RiskError, OSError) as exc:
+        raise HTTPException(status_code=503, detail="Не вдалося зберегти налаштування ризиків (risk.json).") from exc
+    return await _risk_status_payload()
+
+
+@app.post("/api/risk/emergency")
+async def risk_emergency(payload: RiskEmergencyRequest):
+    action = payload.action.strip().upper() if isinstance(payload.action, str) else ""
+    if action not in _RISK_EMERGENCY_ACTIONS:
+        raise HTTPException(
+            status_code=422,
+            detail="Невідома аварійна дія. Доступно: STOP_ENTRIES, RESUME_ENTRIES, OBSERVATION_ON, OBSERVATION_OFF, CLOSE_ALL.",
+        )
+    store = _get_risk_store()
+    try:
+        if action == "STOP_ENTRIES":
+            store.set_switches(entries_stopped=True)
+        elif action == "RESUME_ENTRIES":
+            store.set_switches(entries_stopped=False)
+        elif action == "OBSERVATION_ON":
+            store.set_switches(observation_mode=True)
+        elif action == "OBSERVATION_OFF":
+            store.set_switches(observation_mode=False)
+    except (RiskError, OSError) as exc:
+        raise HTTPException(status_code=503, detail="Не вдалося зберегти стан перемикачів ризику (risk.json).") from exc
+    if action != "CLOSE_ALL":
+        return await _risk_status_payload()
+
+    # CLOSE_ALL — це вихід, тому шлюз ризиків його не блокує ніколи.
+    # Кожна позиція закривається за свіжим Bid; невдачі чесно повертаються
+    # у списку failed, а не маскуються під успіх.
+    wallet = _get_wallet()
+    try:
+        snapshot = wallet.snapshot()
+    except (WalletError, OSError) as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    closed: list[dict] = []
+    failed: list[dict] = []
+    for position in snapshot.positions:
+        try:
+            price = await _fresh_execution_price(position.symbol, "SELL")
+        except HTTPException as exc:
+            failed.append({"symbol": position.symbol, "detail": str(exc.detail)})
+            continue
+        try:
+            result = wallet.sell_market(
+                position.symbol, position.quantity, price,
+                _simulation_fee_policy(), f"close-all-{uuid4().hex}",
+            )
+            closed.append(_trade_payload(result))
+        except WalletError as exc:
+            failed.append({"symbol": position.symbol, "detail": str(exc)})
+        except OSError:
+            failed.append({"symbol": position.symbol, "detail": "Не вдалося записати локальний журнал віртуального гаманця."})
+    return {"closed": closed, "failed": failed, "mode": "PAPER_ONLY"}

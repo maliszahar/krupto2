@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertCircle, CheckCircle2, RefreshCw, ShieldCheck, Wallet } from 'lucide-react';
-import { api, fmt, type Price, type WalletStatus } from '../lib/api';
+import { api, fmt, type Price, type RiskCloseAllResult, type RiskStatus, type WalletStatus } from '../lib/api';
 
 const AMOUNT_PATTERN = /^\d+(\.\d+)?$/;
 const PRESETS = ['100', '500', '1000'];
@@ -8,6 +8,20 @@ const TRADE_SYMBOLS = ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'XRPUSDT'];
 
 function errorText(cause: unknown, fallback: string): string {
   return cause instanceof Error && cause.message.trim() ? cause.message : fallback;
+}
+
+function pctText(fraction: string | null): string {
+  if (!fraction) return '—';
+  const value = Number(fraction);
+  return Number.isFinite(value) ? `${(value * 100).toFixed(2)}%` : '—';
+}
+
+function equityBasisText(basis: string): string {
+  if (basis === 'MARKET') return 'оцінено за свіжими ринковими цінами';
+  if (basis === 'COST') return 'оцінено за собівартістю (немає свіжих цін)';
+  if (basis === 'MIXED') return 'частково за ринком, частково за собівартістю';
+  if (basis === 'CASH') return 'лише кошти на рахунку';
+  return '—';
 }
 
 export function WalletPanel() {
@@ -25,18 +39,45 @@ export function WalletPanel() {
   // Ключ ідемпотентності живе до успішної угоди: повторний клік після
   // втрати відповіді не створить другу угоду. Після успіху ключ міняється.
   const tradeKeyRef = useRef<string>(crypto.randomUUID());
+  const [risk, setRisk] = useState<RiskStatus | null>(null);
+  const [riskError, setRiskError] = useState<string | null>(null);
+  const [riskBusy, setRiskBusy] = useState(false);
+  const [riskNote, setRiskNote] = useState<string | null>(null);
+  const [confirmCloseAll, setConfirmCloseAll] = useState(false);
+  const [riskPct, setRiskPct] = useState('0.005');
+  const [dailyPct, setDailyPct] = useState('0.02');
+  const [drawdownPct, setDrawdownPct] = useState('0.10');
+  const [maxPos, setMaxPos] = useState('3');
+
+  const applyRisk = useCallback((data: RiskStatus) => {
+    setRisk(data);
+    setRiskError(null);
+    setRiskPct(data.config.risk_per_trade_pct);
+    setDailyPct(data.config.daily_loss_limit_pct);
+    setDrawdownPct(data.config.max_drawdown_pct);
+    setMaxPos(String(data.config.max_positions));
+  }, []);
+
+  const loadRisk = useCallback(async () => {
+    try {
+      applyRisk(await api.riskStatus());
+    } catch (cause) {
+      setRiskError(errorText(cause, 'Не вдалося прочитати стан ризиків.'));
+    }
+  }, [applyRisk]);
 
   const load = useCallback(async () => {
     setLoading(true);
     try {
       setStatus(await api.walletStatus());
       setError(null);
+      void loadRisk();
     } catch (cause) {
       setError(errorText(cause, 'Не вдалося прочитати віртуальний гаманець. Запустіть програму через START.bat.'));
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [loadRisk]);
 
   useEffect(() => { void load(); }, [load]);
 
@@ -74,6 +115,7 @@ export function WalletPanel() {
       );
       setStatus(await api.walletStatus());
       void loadPrices();
+      void loadRisk();
     } catch (cause) {
       setError(errorText(cause, 'Не вдалося виконати віртуальну угоду.'));
     } finally {
@@ -97,10 +139,63 @@ export function WalletPanel() {
       );
       setStatus(await api.walletStatus());
       void loadPrices();
+      void loadRisk();
     } catch (cause) {
       setError(errorText(cause, 'Не вдалося продати позицію.'));
     } finally {
       setTradeBusy(false);
+    }
+  };
+
+  const runRiskAction = async (action: string, note: string) => {
+    setRiskBusy(true);
+    setRiskNote(null);
+    try {
+      applyRisk(await api.riskEmergency<RiskStatus>(action));
+      setRiskNote(note);
+    } catch (cause) {
+      setRiskNote(errorText(cause, 'Дія не виконана.'));
+    } finally {
+      setRiskBusy(false);
+    }
+  };
+
+  const closeAllPositions = async () => {
+    setRiskBusy(true);
+    setRiskNote(null);
+    try {
+      const data = await api.riskEmergency<RiskCloseAllResult>('CLOSE_ALL');
+      const failedText = data.failed.length > 0
+        ? ` Не вдалося закрити: ${data.failed.map(item => `${item.symbol} — ${item.detail}`).join('; ')}`
+        : '';
+      setRiskNote(`Закрито позицій: ${data.closed.length}.${failedText}`);
+      setConfirmCloseAll(false);
+      setStatus(await api.walletStatus());
+      void loadRisk();
+    } catch (cause) {
+      setRiskNote(errorText(cause, 'Не вдалося закрити всі позиції.'));
+    } finally {
+      setRiskBusy(false);
+    }
+  };
+
+  const saveRiskSettings = async () => {
+    const positionsValue = Number(maxPos);
+    if (!AMOUNT_PATTERN.test(riskPct.trim()) || !AMOUNT_PATTERN.test(dailyPct.trim())
+      || !AMOUNT_PATTERN.test(drawdownPct.trim()) || !/^\d+$/.test(maxPos.trim())
+      || !(positionsValue >= 1 && positionsValue <= 20)) {
+      setRiskNote('Перевірте ліміти: частки — додатні числа (0.005 = 0.5%), кількість позицій — ціле від 1 до 20.');
+      return;
+    }
+    setRiskBusy(true);
+    setRiskNote(null);
+    try {
+      applyRisk(await api.riskSettings(riskPct.trim(), dailyPct.trim(), drawdownPct.trim(), positionsValue));
+      setRiskNote('Ліміти ризиків збережено.');
+    } catch (cause) {
+      setRiskNote(errorText(cause, 'Не вдалося зберегти ліміти.'));
+    } finally {
+      setRiskBusy(false);
     }
   };
 
@@ -114,6 +209,7 @@ export function WalletPanel() {
     setError(null);
     try {
       setStatus(await api.walletInitialize(value));
+      void loadRisk();
     } catch (cause) {
       setError(errorText(cause, 'Не вдалося створити віртуальний рахунок.'));
     } finally {
@@ -290,6 +386,115 @@ export function WalletPanel() {
               <p className="wallet-result"><CheckCircle2 size={14} /> {tradeResult}</p>
             )}
           </div>
+
+          {riskError && (
+            <p className="wallet-note">Модуль ризиків недоступний: {riskError} Нові купівлі можуть бути заблоковані, поки це не виправлено.</p>
+          )}
+          {risk && (
+            <div className="wallet-risk">
+              <h3><ShieldCheck size={14} /> Керування ризиками</h3>
+              <p className="wallet-note">
+                Модуль може блокувати НОВІ купівлі при порушенні лімітів. Продаж і закриття
+                позицій доступні завжди — захисні виходи не блокуються.
+              </p>
+              <div className="wallet-risk-rows">
+                <div>
+                  <span>Капітал</span>
+                  <b>{risk.equity_usdt ? `${fmt(risk.equity_usdt, 2)} USDT` : '—'}</b>
+                  <small>{equityBasisText(risk.equity_basis)}</small>
+                </div>
+                <div>
+                  <span>Збиток сьогодні</span>
+                  <b>{pctText(risk.daily_loss_fraction)} / {pctText(risk.config.daily_loss_limit_pct)}</b>
+                  <small>денний ліміт збитку</small>
+                </div>
+                <div>
+                  <span>Просадка від максимуму</span>
+                  <b>{pctText(risk.drawdown_fraction)} / {pctText(risk.config.max_drawdown_pct)}</b>
+                  <small>історичний максимум {risk.adjusted_high_water_mark_usdt ? `${fmt(risk.adjusted_high_water_mark_usdt, 2)} USDT` : '—'}</small>
+                </div>
+                <div>
+                  <span>Відкриті позиції</span>
+                  <b>{risk.open_positions_count} / {risk.config.max_positions}</b>
+                  <small>нові монети понад ліміт не відкриваються</small>
+                </div>
+              </div>
+              <div className="wallet-risk-pills">
+                <span className={risk.entries_stopped ? 'wallet-risk-pill blocked' : 'wallet-risk-pill'}>
+                  {risk.entries_stopped ? 'Входи зупинено' : 'Входи дозволено'}
+                </span>
+                {risk.observation_mode && <span className="wallet-risk-pill blocked">Режим спостереження увімкнено</span>}
+                {risk.new_entry_allowed_preview === false && (
+                  <span className="wallet-risk-pill blocked">Зараз ліміти блокують нові купівлі</span>
+                )}
+              </div>
+              <div className="wallet-risk-actions">
+                <button
+                  type="button"
+                  disabled={riskBusy}
+                  onClick={() => void runRiskAction(
+                    risk.entries_stopped ? 'RESUME_ENTRIES' : 'STOP_ENTRIES',
+                    risk.entries_stopped ? 'Входи відновлено.' : 'Нові входи зупинено. Продаж лишається доступним.',
+                  )}
+                >
+                  {risk.entries_stopped ? 'Відновити входи' : 'Зупинити входи'}
+                </button>
+                <button
+                  type="button"
+                  disabled={riskBusy}
+                  onClick={() => void runRiskAction(
+                    risk.observation_mode ? 'OBSERVATION_OFF' : 'OBSERVATION_ON',
+                    risk.observation_mode ? 'Режим спостереження вимкнено.' : 'Режим спостереження увімкнено: нові входи заборонено.',
+                  )}
+                >
+                  {risk.observation_mode ? 'Вимкнути режим спостереження' : 'Режим спостереження'}
+                </button>
+                {!confirmCloseAll && (
+                  <button
+                    type="button"
+                    className="wallet-risk-closeall"
+                    disabled={riskBusy || status.positions.length === 0}
+                    onClick={() => setConfirmCloseAll(true)}
+                  >
+                    Закрити всі позиції
+                  </button>
+                )}
+                {confirmCloseAll && (
+                  <>
+                    <span>Продати ВСІ відкриті позиції за ринковою ціною?</span>
+                    <button type="button" className="wallet-risk-closeall" disabled={riskBusy} onClick={() => void closeAllPositions()}>
+                      Так, закрити все
+                    </button>
+                    <button type="button" disabled={riskBusy} onClick={() => setConfirmCloseAll(false)}>Скасувати</button>
+                  </>
+                )}
+              </div>
+              <div className="wallet-risk-settings">
+                <label>
+                  <span>Ризик на угоду (частка)</span>
+                  <input type="text" inputMode="decimal" value={riskPct} onChange={event => setRiskPct(event.target.value)} aria-label="Ризик на угоду, частка капіталу" />
+                </label>
+                <label>
+                  <span>Денний ліміт збитку (частка)</span>
+                  <input type="text" inputMode="decimal" value={dailyPct} onChange={event => setDailyPct(event.target.value)} aria-label="Денний ліміт збитку, частка капіталу" />
+                </label>
+                <label>
+                  <span>Максимальна просадка (частка)</span>
+                  <input type="text" inputMode="decimal" value={drawdownPct} onChange={event => setDrawdownPct(event.target.value)} aria-label="Максимальна просадка, частка капіталу" />
+                </label>
+                <label>
+                  <span>Макс. одночасних позицій</span>
+                  <input type="text" inputMode="numeric" value={maxPos} onChange={event => setMaxPos(event.target.value)} aria-label="Максимум одночасних позицій" />
+                </label>
+                <button type="button" disabled={riskBusy} onClick={() => void saveRiskSettings()}>Зберегти ліміти</button>
+              </div>
+              <p className="wallet-note">
+                Частки: 0.005 = 0.5%, 0.02 = 2%, 0.10 = 10%. Ризик на угоду за стоп-лосом запрацює
+                у наступному підкроці (SL/TP); зараз діють денний ліміт, просадка та кількість позицій.
+              </p>
+              {riskNote && <p className="wallet-result">{riskNote}</p>}
+            </div>
+          )}
 
           <p className="wallet-note">
             Баланс і позиції відновлюються з фінансового журналу при кожному запуску; перед

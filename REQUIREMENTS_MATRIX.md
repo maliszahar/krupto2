@@ -22,7 +22,7 @@
 | LEDGER-001 | P0 / 03 | Double-entry Decimal ledger з exact balances і rebuild | TESTED | Fraction-oracle regressions cover signed balances under precision 8/28; 27 ledger tests pass; Windows target UNVERIFIED |
 | FEE-001 | P0 / 04 | Spot/Futures maker/taker і BNB | IN_PROGRESS | Fee Engine підключено до paper Market угод гаманця (0.1.17, комісія в USDT за умовними §17 параметрами); Golden Cases 01–09 проходять; оплата в BNB, Futures/funding і перевірені тарифи відсутні |
 | WALLET-001 | P0 / 05 | Spot virtual wallet та журнал ордерів | IN_PROGRESS | 0.1.17: manual paper Market buy/sell за свіжою ціною Binance, позиції/fees/realized PnL проводками Ledger, ідемпотентність угод; Limit/partial fills, BNB fee payment, top-up/reset і Windows acceptance відсутні |
-| RISK-001 | P0 / 06 | Незалежні gates і emergency stop | NOT_STARTED | — |
+| RISK-001 | P0 / 06 | Незалежні gates і emergency stop | TESTED | `backend/app/risk.py` окремий модуль без доступу до Ledger; STOP_ENTRIES/RESUME/OBSERVATION перемикачі в risk.json; API+IPC allowlist з точною перевіркою тіл; Python API тести (0.1.21). Windows UNVERIFIED |
 | DATA-003 | P0 / 07 | Historical point-in-time dataset validation | NOT_STARTED | — |
 | BACKTEST-001 | P0 / 08 | Event-driven paper/backtest спільне ядро | NOT_STARTED | — |
 | PRED-001 | P0 / 10 | Append-only прогнозний журнал та triple barrier | NOT_STARTED | — |
@@ -56,8 +56,8 @@
 | FEE-003 | P0 / 04 | Funding/BNB discount та подвійне списання не змішуються | IN_PROGRESS | BNB discount modeled on per-fill fee; funding and official no-double-charge vectors pending |
 | EXEC-001 | P0 / 05,08 | Формальні стани ордера, неможливі переходи заблоковані | NOT_STARTED | — |
 | EXEC-002 | P0 / 05,08 | Partial fills, queue/market impact та безпечне скасування | NOT_STARTED | — |
-| RISK-002 | P0 / 06 | Нові входи зупиняються за лімітами; виходи доступні | NOT_STARTED | — |
-| RISK-003 | P0 / 06 | Daily loss, HWM drawdown, external flow adjustment | NOT_STARTED | — |
+| RISK-002 | P0 / 06 | Нові входи зупиняються за лімітами; виходи доступні | TESTED | Купівля при порушенні → 403 із причинами; продаж і CLOSE_ALL не гейтяться; ідемпотентний replay не блокується; тести `test_risk_api.py` + `test_risk.py` (0.1.21). Windows UNVERIFIED |
+| RISK-003 | P0 / 06 | Daily loss, HWM drawdown, external flow adjustment | TESTED | Скоригований капітал (equity − external net) для денного якоря (Europe/Kyiv) і HWM; межові тести рівно на лімітах 2%/10% та зовнішніх рухів; у гаманці зовнішніх рухів після відкриття ще немає (механіка готова і протестована). Windows UNVERIFIED |
 | RISK-004 | P0 / 06 | Кореляція, відкриті ордери, ліквідність, stale/latency gates | NOT_STARTED | — |
 | DATA-004 | P0 / 07 | Chunked history, контроль диска/checksum/пропусків | NOT_STARTED | — |
 | DATA-005 | P0 / 07 | Online/offline однакові ознаки та доступність даних | NOT_STARTED | — |
@@ -118,5 +118,5 @@
 Підсумок нижче генерується та перевіряється `scripts/check_requirements.py`; не редагуйте його вручну.
 
 <!-- generated-requirements-summary:start -->
-**Згенеровано перевіркою:** 101 унікальних ID. IMPLEMENTED 16; TESTED 20; IN_PROGRESS 6; NOT_STARTED 35; DEFERRED 20; BLOCKED 2; VERIFIED 2.
+**Згенеровано перевіркою:** 101 унікальних ID. IMPLEMENTED 16; TESTED 23; IN_PROGRESS 6; NOT_STARTED 32; DEFERRED 20; BLOCKED 2; VERIFIED 2.
 <!-- generated-requirements-summary:end -->

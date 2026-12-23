@@ -11,16 +11,42 @@ const ALLOWED_API_ROUTES = [
   /^\/api\/market\/prices\/(BTCUSDT|ETHUSDT|SOLUSDT|BNBUSDT|XRPUSDT)$/,
   /^\/api\/market\/candles\/(BTCUSDT|ETHUSDT|SOLUSDT|BNBUSDT|XRPUSDT)\?interval=(1m|3m|5m|15m|30m|1h|2h|4h|1d)&limit=([1-9]\d|[1-4]\d{2}|500)$/,
   /^\/api\/wallet\/status$/,
+  /^\/api\/risk\/status$/,
 ];
 
 // Дозволені POST лише для віртуального paper-гаманця (Stage 05):
-// створення рахунку та ручні paper Market купівля/продаж.
+// створення рахунку та ручні paper Market купівля/продаж; та модуля
+// ризиків (Stage 06): налаштування лімітів і аварійні перемикачі.
 // Жодних інших змінних маршрутів через IPC не пропускаємо.
 const ALLOWED_POST_API_ROUTES = [
   /^\/api\/wallet\/initialize$/,
   /^\/api\/wallet\/trades\/buy$/,
   /^\/api\/wallet\/trades\/sell$/,
+  /^\/api\/risk\/settings$/,
+  /^\/api\/risk\/emergency$/,
 ];
+
+const RISK_EMERGENCY_ACTIONS = new Set([
+  'STOP_ENTRIES', 'RESUME_ENTRIES', 'OBSERVATION_ON', 'OBSERVATION_OFF', 'CLOSE_ALL',
+]);
+
+// Тіло POST модуля ризиків має містити точно очікувані поля.
+function isAllowedRiskPostBody(route, body) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return false;
+  const keys = Object.keys(body).sort().join(',');
+  if (route === '/api/risk/settings') {
+    return keys === 'daily_loss_limit_pct,max_drawdown_pct,max_positions,risk_per_trade_pct'
+      && isWalletAmount(body.risk_per_trade_pct)
+      && isWalletAmount(body.daily_loss_limit_pct)
+      && isWalletAmount(body.max_drawdown_pct)
+      && Number.isInteger(body.max_positions)
+      && body.max_positions >= 1 && body.max_positions <= 20;
+  }
+  if (route === '/api/risk/emergency') {
+    return keys === 'action' && RISK_EMERGENCY_ACTIONS.has(body.action);
+  }
+  return false;
+}
 
 const WALLET_SYMBOL_PATTERN = /^(BTCUSDT|ETHUSDT|SOLUSDT|BNBUSDT|XRPUSDT)$/;
 const WALLET_AMOUNT_PATTERN = /^\d+(\.\d+)?$/;
@@ -149,4 +175,4 @@ function restartDelayMs(attemptIndex) {
   return Math.min(16000, 1000 * (2 ** attemptIndex));
 }
 
-module.exports = { isAllowedApiRoute, isAllowedPostApiRoute, isAllowedWalletPostBody, isAllowedNavigation, restartDelayMs, buildDevelopmentCsp, parseUvicornBoundPort, readinessMatchesSpawnedProcess, readinessRequestSignature, readinessResponseProof, verifyBackendReadiness, formatLocalApiError };
+module.exports = { isAllowedApiRoute, isAllowedPostApiRoute, isAllowedWalletPostBody, isAllowedRiskPostBody, isAllowedNavigation, restartDelayMs, buildDevelopmentCsp, parseUvicornBoundPort, readinessMatchesSpawnedProcess, readinessRequestSignature, readinessResponseProof, verifyBackendReadiness, formatLocalApiError };

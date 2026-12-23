@@ -1,0 +1,216 @@
+"""Stage 06 step 1 API: risk gate blocks NEW entries, never exits.
+
+Market service is faked with fresh tickers (same pattern as
+test_wallet_trading_api); the risk store lives in the tmp data dir.
+"""
+import asyncio
+from decimal import Decimal
+
+import pytest
+from httpx import ASGITransport, AsyncClient
+
+from backend.app import main as main_module
+from backend.app.main import app
+
+AUTH = {"x-session-token": "test-secret"}
+FRESH = {
+    "symbol": "BTCUSDT", "status": "TIME_UNVERIFIED", "local_receive_age_seconds": 0.0,
+    "bid": "99900", "ask": "100000",
+}
+
+
+@pytest.fixture()
+def risk_client(tmp_path, monkeypatch):
+    monkeypatch.setenv("SESSION_TOKEN", "test-secret")
+    monkeypatch.setenv("CRYPTO_AI_SCALPER_DATA_DIR", str(tmp_path / "user-data"))
+    monkeypatch.setattr(main_module, "_wallet", None)
+    monkeypatch.setattr(main_module, "_risk_store", None)
+    state = {"ticker": dict(FRESH)}
+
+    async def fake_ticker(symbol):
+        return {**state["ticker"], "symbol": symbol}
+
+    monkeypatch.setattr(main_module.service, "ticker", fake_ticker)
+
+    async def run(actions):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            results = []
+            for method, route, kwargs in actions:
+                results.append(await client.request(method, route, **kwargs))
+            return results
+
+    yield state, lambda actions: asyncio.run(run(actions))
+    monkeypatch.setattr(main_module, "_wallet", None)
+    monkeypatch.setattr(main_module, "_risk_store", None)
+
+
+def _init(amount="10000"):
+    return ("POST", "/api/wallet/initialize", {"headers": AUTH, "json": {"amount_usdt": amount}})
+
+
+def _buy(symbol="BTCUSDT", amount="1000", key="buy-1"):
+    return ("POST", "/api/wallet/trades/buy", {"headers": AUTH, "json": {
+        "symbol": symbol, "amount_usdt": amount, "idempotency_key": key}})
+
+
+def _sell(quantity="0.00999", key="sell-1", symbol="BTCUSDT"):
+    return ("POST", "/api/wallet/trades/sell", {"headers": AUTH, "json": {
+        "symbol": symbol, "quantity": quantity, "idempotency_key": key}})
+
+
+def _emergency(action):
+    return ("POST", "/api/risk/emergency", {"headers": AUTH, "json": {"action": action}})
+
+
+def _settings(**overrides):
+    body = {
+        "risk_per_trade_pct": "0.005",
+        "daily_loss_limit_pct": "0.02",
+        "max_drawdown_pct": "0.10",
+        "max_positions": 3,
+    }
+    body.update(overrides)
+    return ("POST", "/api/risk/settings", {"headers": AUTH, "json": body})
+
+
+def test_risk_status_defaults_before_and_after_init(risk_client):
+    _state, call = risk_client
+    before, _created, after = call([
+        ("GET", "/api/risk/status", {"headers": AUTH}),
+        _init(),
+        ("GET", "/api/risk/status", {"headers": AUTH}),
+    ])
+    assert before.status_code == 200, before.text
+    before_body = before.json()
+    assert before_body["initialized"] is False
+    assert before_body["equity_usdt"] is None
+    assert before_body["config"]["risk_per_trade_pct"] == "0.005"
+    assert before_body["config"]["daily_loss_limit_pct"] == "0.02"
+    assert before_body["config"]["max_drawdown_pct"] == "0.10"
+    assert before_body["config"]["max_positions"] == 3
+    assert before_body["per_trade_risk_basis"] == "STOP_LOSS_NOT_SET_YET"
+
+    after_body = after.json()
+    assert after_body["initialized"] is True
+    assert Decimal(after_body["equity_usdt"]) == Decimal("10000")
+    assert after_body["equity_basis"] == "CASH"
+    assert Decimal(after_body["day_start_adjusted_equity_usdt"]) == Decimal("10000")
+    assert Decimal(after_body["adjusted_high_water_mark_usdt"]) == Decimal("10000")
+    assert after_body["new_entry_allowed_preview"] is True
+
+
+def test_stop_entries_blocks_buy_but_sell_still_works(risk_client):
+    _state, call = risk_client
+    _created, bought, _stopped, blocked_buy, sold = call([
+        _init(),
+        _buy(),
+        _emergency("STOP_ENTRIES"),
+        _buy(key="buy-2"),
+        _sell(),
+    ])
+    assert bought.status_code == 200, bought.text
+    assert blocked_buy.status_code == 403, blocked_buy.text
+    assert "Модуль ризиків блокує новий вхід" in blocked_buy.json()["detail"]
+    assert "зупинено аварійним перемикачем" in blocked_buy.json()["detail"]
+    # Захисний вихід не блокується жодним лімітом.
+    assert sold.status_code == 200, sold.text
+
+
+def test_observation_mode_blocks_buy_resume_reenables(risk_client):
+    _state, call = risk_client
+    _created, _obs, blocked, _resumed, bought = call([
+        _init(),
+        _emergency("OBSERVATION_ON"),
+        _buy(key="buy-obs"),
+        _emergency("OBSERVATION_OFF"),
+        _buy(key="buy-after-obs"),
+    ])
+    assert blocked.status_code == 403, blocked.text
+    assert "режим спостереження" in blocked.json()["detail"]
+    assert bought.status_code == 200, bought.text
+
+
+def test_idempotent_replay_is_not_a_new_entry(risk_client):
+    _state, call = risk_client
+    _created, bought, _stopped, replayed = call([
+        _init(),
+        _buy(key="buy-replay"),
+        _emergency("STOP_ENTRIES"),
+        _buy(key="buy-replay"),
+    ])
+    assert bought.status_code == 200, bought.text
+    # Повтор із тим самим ключем не є новим входом: шлюз пропускає,
+    # wallet повертає оригінальний результат без руху коштів.
+    assert replayed.status_code == 200, replayed.text
+    assert replayed.json()["replayed"] is True
+    assert Decimal(replayed.json()["quantity"]) == Decimal(bought.json()["quantity"])
+
+
+def test_daily_loss_limit_breach_blocks_new_buy(risk_client):
+    state, call = risk_client
+    call([_init(), _buy()])
+    # Тимчасово вузький денний ліміт 0.5%, потім збитковий продаж.
+    (settings_response,) = call([_settings(daily_loss_limit_pct="0.005")])
+    assert settings_response.status_code == 200, settings_response.text
+    state["ticker"] = {**state["ticker"], "bid": "90000", "ask": "90100"}
+    _sold, blocked = call([_sell(), _buy(amount="100", key="buy-after-loss")])
+    assert _sold.status_code == 200, _sold.text
+    # Реалізований збиток ~100.8 USDT > 0.5% від 10000.
+    assert blocked.status_code == 403, blocked.text
+    assert "Денний ліміт збитку" in blocked.json()["detail"]
+
+
+def test_max_positions_blocks_fourth_new_symbol(risk_client):
+    _state, call = risk_client
+    actions = [_init()]
+    for index, symbol in enumerate(["BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT"]):
+        actions.append(_buy(symbol=symbol, amount="100", key=f"buy-{index}"))
+    results = call(actions)
+    assert [r.status_code for r in results[1:4]] == [200, 200, 200], [r.text for r in results]
+    assert results[4].status_code == 403, results[4].text
+    assert "максимум одночасних позицій" in results[4].json()["detail"]
+
+
+def test_close_all_sells_every_position(risk_client):
+    _state, call = risk_client
+    _created, _b1, _b2, closed = call([
+        _init(),
+        _buy(key="buy-btc"),
+        _buy(symbol="ETHUSDT", key="buy-eth"),
+        _emergency("CLOSE_ALL"),
+    ])
+    assert closed.status_code == 200, closed.text
+    body = closed.json()
+    assert body["failed"] == []
+    assert {item["symbol"] for item in body["closed"]} == {"BTCUSDT", "ETHUSDT"}
+    (status,) = call([("GET", "/api/wallet/status", {"headers": AUTH})])
+    assert status.json()["positions"] == []
+
+
+def test_close_all_reports_stale_symbol_without_faking_success(risk_client):
+    state, call = risk_client
+    call([_init(), _buy()])
+    state["ticker"] = {**state["ticker"], "status": "CACHED", "local_receive_age_seconds": 3.0}
+    (closed,) = call([_emergency("CLOSE_ALL")])
+    assert closed.status_code == 200, closed.text
+    body = closed.json()
+    assert body["closed"] == []
+    assert len(body["failed"]) == 1
+    assert body["failed"][0]["symbol"] == "BTCUSDT"
+    (status,) = call([("GET", "/api/wallet/status", {"headers": AUTH})])
+    assert status.json()["positions"], "позиція не повинна зникнути без виконання"
+
+
+def test_settings_validation_and_unknown_emergency_action(risk_client):
+    _state, call = risk_client
+    call([_init()])
+    zero_positions, huge_risk, zero_pct, unknown_action = call([
+        _settings(max_positions=0),
+        _settings(risk_per_trade_pct="0.5"),
+        _settings(daily_loss_limit_pct="0"),
+        _emergency("NUKE"),
+    ])
+    assert zero_positions.status_code == 422
+    assert huge_risk.status_code == 422
+    assert zero_pct.status_code == 422
+    assert unknown_action.status_code == 422
