@@ -6,6 +6,7 @@ import hmac
 import os
 import re
 import subprocess
+import sys
 import threading
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
@@ -101,7 +102,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         await service.client.close()
 
 
-app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.1.24", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.1.25", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=list(ALLOWED_ORIGINS),
@@ -268,7 +269,7 @@ async def local_session_guard(request: Request, call_next):
 
 @app.get("/api/health")
 async def health():
-    return {"status": "ok", "app": "Crypto AI Scalper Pro  2 Z", "version": "0.1.24", "trading_mode": "PAPER_ONLY"}
+    return {"status": "ok", "app": "Crypto AI Scalper Pro  2 Z", "version": "0.1.25", "trading_mode": "PAPER_ONLY"}
 
 
 @app.get("/api/system/readiness")
@@ -299,12 +300,25 @@ def _gpu_metrics() -> dict:
     telemetry (never financial data).
     """
     empty = {"gpu": "Не перевірено", "gpu_percent": None, "vram_percent": None}
+    query = ["--query-gpu=name,utilization.gpu,memory.used,memory.total",
+             "--format=csv,noheader,nounits"]
     try:
         result = subprocess.run(
-            ["nvidia-smi", "--query-gpu=name,utilization.gpu,memory.used,memory.total",
-             "--format=csv,noheader,nounits"],
+            ["nvidia-smi", *query],
             capture_output=True, text=True, timeout=3, check=False,
         )
+    except FileNotFoundError:
+        # Windows: nvidia-smi usually lives in System32 even when the
+        # backend process PATH does not include it.
+        if not sys.platform.startswith("win"):
+            return empty
+        try:
+            result = subprocess.run(
+                [r"C:\Windows\System32\nvidia-smi.exe", *query],
+                capture_output=True, text=True, timeout=3, check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return empty
     except (OSError, subprocess.TimeoutExpired):
         return empty
     if result.returncode != 0 or not result.stdout.strip():

@@ -221,8 +221,10 @@ describe('topbar system summary (0.1.23)', () => {
     expect(widget?.textContent).toContain('42%');  // gpu_percent
     expect(widget?.textContent).toContain('58%');  // vram_percent
     expect(widget?.textContent).toContain('92%');  // HDD (125-10)/125
-    expect(widget?.textContent).toContain('BINANCE');
+    expect(widget?.textContent).toContain('BINANCE API');
     expect(container.querySelector('.glow-dot')).not.toBeNull();
+    // Окрему текстову пігулку підключення праворуч прибрано за проханням користувача (0.1.25).
+    expect(container.querySelector('.top-right .connection')).toBeNull();
     expect(container.querySelector('.system-compact-rows')?.textContent).toContain('Binance API');
   });
 });
