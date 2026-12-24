@@ -17,6 +17,7 @@ const ALLOWED_API_ROUTES = [
   new RegExp(`^/api/market/candles/${USDT_SYMBOL_SOURCE}\\?interval=(1m|3m|5m|15m|30m|1h|2h|4h|1d)&limit=([1-9]\\d|[1-4]\\d{2}|500)$`),
   /^\/api\/market\/universe$/,
   /^\/api\/wallet\/status$/,
+  /^\/api\/wallet\/trades$/,
   /^\/api\/risk\/status$/,
   /^\/api\/protective\/status$/,
   /^\/api\/history\/status$/,

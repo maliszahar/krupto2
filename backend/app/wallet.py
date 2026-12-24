@@ -12,7 +12,7 @@ import json
 import os
 import re
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from decimal import Decimal, ROUND_DOWN, ROUND_HALF_UP, localcontext
 from pathlib import Path
@@ -67,6 +67,30 @@ class PaperTradeResult:
     realized_gross_pnl_usdt: Decimal | None
     idempotency_key: str
     replayed: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class TradeRecord:
+    """One executed paper trade from the journal, for the history UI.
+
+    ``realized_net_pnl_usdt`` is the gross realized result minus the sell
+    fee (what actually stays in cash); ``realized_pnl_pct`` is that net
+    result in percent of the released cost basis (entry price level).
+    """
+
+    side: str
+    symbol: str
+    price: Decimal
+    quantity: Decimal
+    gross_notional_usdt: Decimal
+    fee_usdt: Decimal
+    cash_change_usdt: Decimal
+    cost_basis_released_usdt: Decimal | None
+    realized_gross_pnl_usdt: Decimal | None
+    realized_net_pnl_usdt: Decimal | None
+    realized_pnl_pct: Decimal | None
+    created_at: str
+    idempotency_key: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -233,6 +257,19 @@ class SpotPaperWallet:
             raise WalletError(f"{label} має бути додатним скінченним Decimal.")
         return value
 
+    @staticmethod
+    def _parse_trade_memo(memo_text: str) -> PaperTradeResult:
+        memo = json.loads(memo_text)
+        return PaperTradeResult(
+            side=memo["side"], symbol=memo["symbol"], price=Decimal(memo["price"]),
+            quantity=Decimal(memo["quantity"]), gross_notional_usdt=Decimal(memo["gross"]),
+            fee_usdt=Decimal(memo["fee"]), fee_rate=Decimal(memo["fee_rate"]),
+            cash_change_usdt=Decimal(memo["cash_change"]),
+            cost_basis_released_usdt=Decimal(memo["basis"]) if memo["basis"] is not None else None,
+            realized_gross_pnl_usdt=Decimal(memo["realized"]) if memo["realized"] is not None else None,
+            idempotency_key=memo["key"], replayed=False,
+        )
+
     def _replay_trade(self, trade_key: str, expected_kind: str) -> PaperTradeResult | None:
         for entry in self._ledger.entries():
             if entry.idempotency_key != trade_key:
@@ -240,19 +277,52 @@ class SpotPaperWallet:
             if entry.kind != expected_kind:
                 raise WalletError("Ключ ідемпотентності вже використано для іншої операції.")
             try:
-                memo = json.loads(entry.memo)
-                return PaperTradeResult(
-                    side=memo["side"], symbol=memo["symbol"], price=Decimal(memo["price"]),
-                    quantity=Decimal(memo["quantity"]), gross_notional_usdt=Decimal(memo["gross"]),
-                    fee_usdt=Decimal(memo["fee"]), fee_rate=Decimal(memo["fee_rate"]),
-                    cash_change_usdt=Decimal(memo["cash_change"]),
-                    cost_basis_released_usdt=Decimal(memo["basis"]) if memo["basis"] is not None else None,
-                    realized_gross_pnl_usdt=Decimal(memo["realized"]) if memo["realized"] is not None else None,
-                    idempotency_key=memo["key"], replayed=True,
-                )
+                return replace(self._parse_trade_memo(entry.memo), replayed=True)
             except (KeyError, TypeError, ValueError, ArithmeticError) as exc:
                 raise WalletError("Запис попередньої угоди пошкоджено; повторне виконання заблоковано.") from exc
         return None
+
+    @staticmethod
+    def _net_realized(result: PaperTradeResult) -> tuple[Decimal | None, Decimal | None]:
+        basis = result.cost_basis_released_usdt
+        gross = result.realized_gross_pnl_usdt
+        if gross is None or basis is None or basis <= 0:
+            return None, None
+        net = gross - result.fee_usdt
+        with localcontext() as context:
+            context.prec = 50
+            pct = net / basis * Decimal("100")
+        return net, pct
+
+    def trade_history(self) -> tuple[TradeRecord, ...]:
+        """All executed paper trades from the journal, newest first.
+
+        Read-only: reconstructs each trade from its stored memo (the same
+        parser as idempotent replay) and attaches the journal timestamp.
+        An uninitialized/empty journal yields an empty tuple.
+        """
+        with self._lock:
+            entries = self._ledger.entries()
+            if not entries:
+                return ()
+            self._require_known_journal(entries)
+            records: list[TradeRecord] = []
+            for entry in entries[1:]:
+                try:
+                    result = self._parse_trade_memo(entry.memo)
+                except (KeyError, TypeError, ValueError, ArithmeticError) as exc:
+                    raise WalletError("Запис попередньої угоди пошкоджено; історію заблоковано.") from exc
+                net, pct = self._net_realized(result)
+                records.append(TradeRecord(
+                    side=result.side, symbol=result.symbol, price=result.price,
+                    quantity=result.quantity, gross_notional_usdt=result.gross_notional_usdt,
+                    fee_usdt=result.fee_usdt, cash_change_usdt=result.cash_change_usdt,
+                    cost_basis_released_usdt=result.cost_basis_released_usdt,
+                    realized_gross_pnl_usdt=result.realized_gross_pnl_usdt,
+                    realized_net_pnl_usdt=net, realized_pnl_pct=pct,
+                    created_at=entry.created_at, idempotency_key=result.idempotency_key,
+                ))
+            return tuple(reversed(records))
 
     def lookup_trade(self, trade_key: str, expected_kind: str) -> PaperTradeResult | None:
         """Read-only replay lookup (Stage 06: risk gate must not block a replay).

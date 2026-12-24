@@ -124,3 +124,31 @@ def test_buy_before_account_creation_is_conflict_not_500(trading_client):
             "symbol": "BTCUSDT", "amount_usdt": "100", "idempotency_key": "early-1"}}),
     ])
     assert response.status_code == 409
+
+
+def test_trade_history_endpoint_lists_trades_newest_first(trading_client):
+    _state, call = trading_client
+    unauthorized, _created, bought, _status, sold, history = call([
+        ("GET", "/api/wallet/trades", {}),
+        _init(),
+        ("POST", "/api/wallet/trades/buy", {"headers": AUTH, "json": {
+            "symbol": "BTCUSDT", "amount_usdt": "1000", "idempotency_key": "hist-buy"}}),
+        ("GET", "/api/wallet/status", {"headers": AUTH}),
+        ("POST", "/api/wallet/trades/sell", {"headers": AUTH, "json": {
+            "symbol": "BTCUSDT", "quantity": "0.005", "idempotency_key": "hist-sell"}}),
+        ("GET", "/api/wallet/trades", {"headers": AUTH}),
+    ])
+    assert unauthorized.status_code == 401
+    assert bought.status_code == 200 and sold.status_code == 200
+    assert history.status_code == 200, history.text
+    body = history.json()
+    assert body["mode"] == "PAPER_ONLY"
+    assert body["count"] == 2
+    sell, buy = body["trades"]
+    assert sell["side"] == "SELL" and buy["side"] == "BUY"
+    # Продаж за bid 99900 нижче середньої ціни купівлі 100000 → мінус і у USDT, і у %.
+    assert Decimal(sell["realized_net_pnl_usdt"]) < 0
+    assert Decimal(sell["realized_pnl_pct"]) < 0
+    assert sell["created_at"]
+    assert buy["realized_net_pnl_usdt"] is None
+    assert buy["realized_pnl_pct"] is None

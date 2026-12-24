@@ -156,6 +156,9 @@ test('the only POSTs allowed through Electron IPC are virtual wallet routes', ()
   assert.equal(isAllowedApiRoute('/api/wallet/initialize'), false);
   assert.equal(isAllowedApiRoute('/api/wallet/trades/buy'), false);
   assert.equal(isAllowedPostApiRoute('/api/wallet/status'), false);
+  // Історія угод (0.1.28): лише читання GET, POST заборонено.
+  assert.equal(isAllowedApiRoute('/api/wallet/trades'), true);
+  assert.equal(isAllowedPostApiRoute('/api/wallet/trades'), false);
   assert.equal(isAllowedPostApiRoute('/api/market/prices'), false);
   assert.equal(isAllowedPostApiRoute('/api/orders'), false);
   assert.equal(isAllowedApiRoute('/api/wallet/initialize?amount=1000', 'POST'), false);

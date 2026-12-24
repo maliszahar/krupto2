@@ -156,6 +156,27 @@ export function WalletPanel({symbols}: {symbols?: string[]} = {}) {
 
   useEffect(() => { void loadPrices(); }, [loadPrices]);
 
+  const attemptedSinglesRef = useRef<Set<string>>(new Set());
+  // Позиції поза п’ятьма основними монетами: ціна одним запитом /prices/{symbol}.
+  useEffect(() => {
+    const missing = (status?.positions ?? [])
+      .map(position => position.symbol)
+      .filter(symbol => !prices[symbol]?.price && !attemptedSinglesRef.current.has(symbol));
+    if (missing.length === 0) return;
+    missing.forEach(symbol => attemptedSinglesRef.current.add(symbol));
+    let cancelled = false;
+    void (async () => {
+      const fetched: Record<string, Price> = {};
+      for (const symbol of missing) {
+        try { fetched[symbol] = await api.price(symbol); } catch { /* немає свіжої ціни — покажемо чесне «немає даних» */ }
+      }
+      if (!cancelled && Object.keys(fetched).length > 0) {
+        setPrices(previous => ({...previous, ...fetched}));
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [status?.positions, prices]);
+
   const executeTrade = async () => {
     const value = normalizeAmount(tradeAmount);
     if (!AMOUNT_PATTERN.test(value) || !(Number(value) > 0)) {
@@ -338,6 +359,17 @@ export function WalletPanel({symbols}: {symbols?: string[]} = {}) {
 
   const selectedPosition = status?.positions.find(position => position.symbol === tradeSymbol);
   const orderFor = (symbol: string) => orders.find(order => order.symbol === symbol);
+  // Нереалізований результат позиції за останньою ціною: USDT і % від собівартості.
+  const positionPnl = (position: WalletStatus['positions'][number]) => {
+    const raw = prices[position.symbol]?.price;
+    if (!raw) return null;
+    const current = Number(raw);
+    const quantity = Number(position.quantity);
+    const cost = Number(position.cost_usdt);
+    if (!Number.isFinite(current) || !Number.isFinite(quantity) || !Number.isFinite(cost) || cost <= 0) return null;
+    const usdt = quantity * current - cost;
+    return { current, usdt, pct: (usdt / cost) * 100 };
+  };
 
   return (
     <section className="panel wallet-panel" aria-label="Віртуальний гаманець">
@@ -436,11 +468,21 @@ export function WalletPanel({symbols}: {symbols?: string[]} = {}) {
               <h3>Відкриті позиції</h3>
               {status.positions.map(position => {
                 const order = orderFor(position.symbol);
+                const pnl = positionPnl(position);
                 return (
                   <div key={position.symbol} className="wallet-position">
                     <b>{position.symbol}</b>
                     <span>{fmt(position.quantity, 8)} · середня ціна купівлі {position.average_cost_usdt ? `${fmt(position.average_cost_usdt, 2)} USDT` : '—'}</span>
                     <span>собівартість ≈ {fmt(position.cost_usdt, 2)} USDT</span>
+                    {pnl ? (
+                      <span className={pnl.pct > 0 ? 'up' : pnl.pct < 0 ? 'down' : ''}>
+                        {'зараз ≈ '}{fmt(pnl.current, pnl.current < 1 ? 5 : 2)}{' USDT · '}
+                        {pnl.usdt > 0 ? '+' : pnl.usdt < 0 ? '-' : ''}{fmt(Math.abs(pnl.usdt), 2)}{' USDT ('}
+                        {pnl.pct > 0 ? '+' : pnl.pct < 0 ? '-' : ''}{fmt(Math.abs(pnl.pct), 2)}{'%)'}
+                      </span>
+                    ) : (
+                      <span>поточна ціна: немає свіжих даних</span>
+                    )}
                     <span>
                       {order
                         ? `стоп ${order.stop_loss_price ? fmt(order.stop_loss_price, 2) : '—'} · тейк ${order.take_profit_price ? fmt(order.take_profit_price, 2) : '—'}`

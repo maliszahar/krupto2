@@ -82,6 +82,26 @@ export type WalletStatus = {
     note: string;
   };
 };
+export type TradeRecord = {
+  side: 'BUY' | 'SELL';
+  symbol: string;
+  price: string;
+  quantity: string;
+  gross_notional_usdt: string;
+  fee_usdt: string;
+  cash_change_usdt: string;
+  cost_basis_released_usdt: string | null;
+  realized_gross_pnl_usdt: string | null;
+  realized_net_pnl_usdt: string | null;
+  realized_pnl_pct: string | null;
+  created_at: string;
+  idempotency_key: string;
+};
+export type TradeHistory = {
+  trades: TradeRecord[];
+  count: number;
+  mode: string;
+};
 export type PaperTradeResult = {
   side: 'BUY' | 'SELL';
   symbol: string;
@@ -224,6 +244,7 @@ export const api = {
   prices: () => get<PriceSnapshot>('/api/market/prices'),
   candles: (symbol:string, interval:string) => get<CandleSnapshot>(`/api/market/candles/${symbol}?interval=${interval}&limit=90`),
   walletStatus: () => get<WalletStatus>('/api/wallet/status'),
+  walletTrades: () => get<TradeHistory>('/api/wallet/trades'),
   walletInitialize: (amountUsdt:string) => post<WalletStatus>('/api/wallet/initialize', {amount_usdt: amountUsdt}),
   walletBuy: (symbol:string, amountUsdt:string, idempotencyKey:string, stopLossPrice?:string, takeProfitPrice?:string) =>
     post<PaperTradeResult>('/api/wallet/trades/buy', {

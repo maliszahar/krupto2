@@ -153,3 +153,40 @@ def test_non_featured_usdt_pair_trades_and_appears_in_snapshot(tmp_path):
     assert sold.side == "SELL"
     assert wallet.snapshot().positions == ()
     ledger.close()
+
+
+def test_trade_history_newest_first_with_net_result_and_percent(tmp_path):
+    # Історія для UI: кожна угода з журналу; продаж — чистий результат
+    # (після комісії) і відсоток від собівартості. Числа рахуються вручну:
+    # купівля 1000 @100000 → qty 0.00999, собівартість 999, комісія 0.999;
+    # продаж 0.00499 @110000 → gross 548.9, комісія 0.5489, база 499,
+    # валовий результат 49.9, чистий 49.3511 = рівно 9.89% від бази.
+    ledger, wallet = _wallet(tmp_path)
+    assert wallet.trade_history() == ()
+    wallet.buy_market("BTCUSDT", D("1000"), D("100000"), POLICY, "hist-buy")
+    wallet.sell_market("BTCUSDT", D("0.00499"), D("110000"), POLICY, "hist-sell")
+
+    history = wallet.trade_history()
+    assert [record.side for record in history] == ["SELL", "BUY"]  # найновіші першими
+    sell = history[0]
+    assert sell.symbol == "BTCUSDT"
+    assert sell.price == D("110000")
+    assert sell.quantity == D("0.00499")
+    assert sell.fee_usdt == D("0.5489")
+    assert sell.cost_basis_released_usdt == D("499")
+    assert sell.realized_gross_pnl_usdt == D("49.9")
+    assert sell.realized_net_pnl_usdt == D("49.3511")
+    assert sell.realized_pnl_pct == D("9.89")
+    assert sell.created_at
+    buy = history[1]
+    assert buy.realized_gross_pnl_usdt is None
+    assert buy.realized_net_pnl_usdt is None
+    assert buy.realized_pnl_pct is None
+    ledger.close()
+
+
+def test_trade_history_empty_for_uninitialized_wallet(tmp_path):
+    ledger = Ledger(tmp_path / "fresh.sqlite3")
+    wallet = SpotPaperWallet(ledger, tmp_path / "backups")
+    assert wallet.trade_history() == ()
+    ledger.close()

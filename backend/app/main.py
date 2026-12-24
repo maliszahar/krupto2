@@ -43,6 +43,7 @@ from .protective import ProtectiveError, ProtectiveOrder, ProtectiveStore, new_o
 from .risk import RiskConfig, RiskError, RiskStore, daily_loss_fraction, drawdown_fraction, evaluate_entry
 from .wallet import (
     PaperTradeResult,
+    TradeRecord,
     SpotPaperWallet,
     SpotWalletSnapshot,
     WalletError,
@@ -105,7 +106,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         await service.client.close()
 
 
-app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.1.27", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.1.28", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=list(ALLOWED_ORIGINS),
@@ -259,6 +260,25 @@ def _trade_payload(result: PaperTradeResult) -> dict:
     }
 
 
+def _trade_record_payload(record: TradeRecord) -> dict:
+    fmt = lambda value: format(value, "f") if value is not None else None
+    return {
+        "side": record.side,
+        "symbol": record.symbol,
+        "price": format(record.price, "f"),
+        "quantity": format(record.quantity, "f"),
+        "gross_notional_usdt": format(record.gross_notional_usdt, "f"),
+        "fee_usdt": format(record.fee_usdt, "f"),
+        "cash_change_usdt": format(record.cash_change_usdt, "f"),
+        "cost_basis_released_usdt": fmt(record.cost_basis_released_usdt),
+        "realized_gross_pnl_usdt": fmt(record.realized_gross_pnl_usdt),
+        "realized_net_pnl_usdt": fmt(record.realized_net_pnl_usdt),
+        "realized_pnl_pct": fmt(record.realized_pnl_pct),
+        "created_at": record.created_at,
+        "idempotency_key": record.idempotency_key,
+    }
+
+
 @app.middleware("http")
 async def local_session_guard(request: Request, call_next):
     # Use the exact ASGI path consumed by Starlette's router; request.url.path is
@@ -286,7 +306,7 @@ async def local_session_guard(request: Request, call_next):
 
 @app.get("/api/health")
 async def health():
-    return {"status": "ok", "app": "Crypto AI Scalper Pro  2 Z", "version": "0.1.27", "trading_mode": "PAPER_ONLY"}
+    return {"status": "ok", "app": "Crypto AI Scalper Pro  2 Z", "version": "0.1.28", "trading_mode": "PAPER_ONLY"}
 
 
 @app.get("/api/system/readiness")
@@ -480,6 +500,19 @@ async def candles(symbol: str, interval: str = Query("1m"), limit: int = Query(1
 
 
 _WALLET_AMOUNT_PATTERN = re.compile(r"^\d+(\.\d+)?$")
+
+
+@app.get("/api/wallet/trades")
+async def wallet_trades():
+    """Executed paper trades from the journal, newest first (history UI)."""
+    try:
+        records = _get_wallet().trade_history()
+    except WalletError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except OSError as exc:
+        raise HTTPException(status_code=503, detail="Не вдалося відкрити локальний журнал віртуального гаманця.") from exc
+    return {"trades": [_trade_record_payload(record) for record in records],
+            "count": len(records), "mode": "PAPER_ONLY"}
 
 
 @app.get("/api/wallet/status")
