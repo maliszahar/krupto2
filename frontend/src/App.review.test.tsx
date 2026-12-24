@@ -672,3 +672,57 @@ describe('App data preparation guide stale parquet (0.1.55)', () => {
     expect(baselineBtn.disabled).toBe(true);
   });
 });
+
+describe('App automatic data pipeline (0.1.56)', () => {
+  function seedEmptyState() {
+    localStorage.setItem('crypto-ai-scalper.workspace.v1', JSON.stringify({
+      symbol: 'BTCUSDT', interval: '1m', sidebarOpen: true, page: 'Панель керування',
+    }));
+    mockedApi.historyStatus.mockResolvedValue({
+      entries: [], total_candles: 0, total_bytes: 0, disk_limit_bytes: 536870912,
+      all_checksums_ok: true, supported_intervals: ['1m'], last_error: null,
+    } as never);
+    mockedApi.historyParquetStatus.mockResolvedValue({
+      entries: [], total_rows: 0, total_bytes: 0, files: 0, stale_files: 0,
+      all_checksums_ok: true, last_error: null,
+    } as never);
+    mockedApi.historyDatasetStatus.mockResolvedValue({datasets: [], count: 0} as never);
+  }
+
+  it('runs history → parquet → dataset → baselines by itself', async () => {
+    seedEmptyState();
+    mockedApi.historyBackfill.mockResolvedValue({
+      interval: '1m', results: [{symbol: 'BTCUSDT', added: 1500, duplicates: 0, conflicts: 0, skipped_forming: 0, reached_latest: true, last_open_time_ms: 3}], failed: [], source: 'test',
+    } as never);
+    mockedApi.historyParquetExport.mockResolvedValue({
+      interval: '1m', results: [{rows: 1500}], failed: [], skipped: [], source: 'test',
+    } as never);
+    await renderApp();
+
+    const autoButton = container.querySelector<HTMLButtonElement>('.data-guide-auto')!;
+    expect(autoButton.textContent).toContain('Зробити все автоматично (1m)');
+    await act(async () => { autoButton.click(); });
+
+    expect(mockedApi.historyBackfill).toHaveBeenCalledTimes(5);
+    expect(mockedApi.historyParquetExport).toHaveBeenCalledWith('ALL', '1m');
+    expect(mockedApi.historyDatasetBuild).toHaveBeenCalledWith('ALL', '1m');
+    expect(mockedApi.historyBaselines).toHaveBeenCalledWith('BTCUSDT', '1m', 5);
+    expect(mockedApi.historyBaselines).toHaveBeenCalledWith('BTCUSDT', '1m', 5, 5);
+    expect(container.textContent).toContain('Автоматика завершила всі кроки');
+    expect(container.textContent).toContain('momentum 60.05%');
+    expect(container.textContent).toContain('logistic 61.64%');
+  });
+
+  it('stops with manual guidance when the first step fails', async () => {
+    seedEmptyState();
+    mockedApi.historyBackfill.mockRejectedValue(new Error('мережа недоступна'));
+    await renderApp();
+
+    const autoButton = container.querySelector<HTMLButtonElement>('.data-guide-auto')!;
+    await act(async () => { autoButton.click(); });
+
+    expect(container.textContent).toContain('Автоматика зупинилася');
+    expect(container.textContent).toContain('мережа недоступна');
+    expect(mockedApi.historyParquetExport).not.toHaveBeenCalled();
+  });
+});

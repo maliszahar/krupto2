@@ -58,3 +58,6 @@
 .data-guide-now{border:1px solid #1f6f43;background:#14532d;color:#b8f5cd;border-radius:8px;padding:5px 12px;font-size:12px;font-weight:700;cursor:pointer}
 .data-guide-now:hover:not(:disabled){background:#166534}
 .data-guide-now:disabled{opacity:.5;cursor:not-allowed}
+.data-guide-auto{align-self:flex-start;border:1px solid #1f6f43;background:#14532d;color:#d9ffe6;border-radius:9px;padding:7px 14px;font-size:12px;font-weight:700;cursor:pointer;margin:2px 0 4px}
+.data-guide-auto:hover:not(:disabled){background:#166534}
+.data-guide-auto:disabled{opacity:.55;cursor:not-allowed}

@@ -63,6 +63,11 @@
 - .data-guide-btn на кожному кроці + .data-guide-now (велика зелена кнопка guideNextAction); stale прибрано з пріоритету next-action (після Parquet одразу датасет); бейзлайн-кнопки підказки disabled до готовності датасету.
 - Vitest: клік Now запускає експорт; stale-сценарій → Now=датасет, бейзлайн disabled; старі тести кнопок уточнено (шукають головні кнопки панелі, не підказки).
 
+## 0.1.56 — Automatic data pipeline (one button)
+
+- runAutoPipeline у App.tsx: кроки за поодинокими snapshot-станами підказки (guideCandles/guideParquetEntries/guideDatasetReady), ноти прогресу в historyNote «крок N/4»; помилка кроку → «Автоматика зупинилася: …» із ручною підказкою. Кнопка .data-guide-auto, disabled при busy.
+- Vitest: повний ланцюжок замокан (backfill×5 → export → build → baselines×2, фінальна нота з momentum/logistic); фейл кроку 1 → зупинка без експорту.
+
 ## Важливі обмеження
 
 - Тільки відкриті Spot REST endpoints; event time для ціни/Bid/Ask не підтверджений.
