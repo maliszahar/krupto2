@@ -126,8 +126,11 @@ def test_trades_require_initialized_wallet_and_valid_inputs(tmp_path):
         wallet.buy_market("BTCUSDT", D("100"), D("100000"), POLICY, "early")
 
     wallet.initialize(D("1000"))
+    # DOGEUSDT тепер валідна USDT-пара (універс Stage 07); невалідний формат відхиляється:
     with pytest.raises(WalletError, match="Непідтримуваний символ"):
-        wallet.buy_market("DOGEUSDT", D("100"), D("1"), POLICY, "bad-symbol")
+        wallet.buy_market("DOGE", D("100"), D("1"), POLICY, "bad-symbol")
+    with pytest.raises(WalletError, match="Непідтримуваний символ"):
+        wallet.buy_market("USDTUSDT", D("100"), D("1"), POLICY, "bad-symbol-2")
     with pytest.raises(WalletError, match="ключ ідемпотентності"):
         wallet.buy_market("BTCUSDT", D("100"), D("100000"), POLICY, "bad key!")
     with pytest.raises(WalletError):
@@ -135,4 +138,18 @@ def test_trades_require_initialized_wallet_and_valid_inputs(tmp_path):
     with pytest.raises(WalletError):
         wallet.sell_market("BTCUSDT", D("0"), D("100000"), POLICY, "zero-qty")
     assert len(ledger.entries()) == 1
+    ledger.close()
+
+
+def test_non_featured_usdt_pair_trades_and_appears_in_snapshot(tmp_path):
+    # Stage 07 universe: будь-яка USDT-пара торгується і з'являється в позиціях.
+    ledger, wallet = _wallet(tmp_path)
+    result = wallet.buy_market("PEPEUSDT", D("100"), D("0.00001"), POLICY, "pepe-buy")
+    assert result.side == "BUY"
+    snapshot = wallet.snapshot()
+    symbols = [position.symbol for position in snapshot.positions]
+    assert symbols == ["PEPEUSDT"]
+    sold = wallet.sell_market("PEPEUSDT", result.quantity, D("0.000011"), POLICY, "pepe-sell")
+    assert sold.side == "SELL"
+    assert wallet.snapshot().positions == ()
     ledger.close()

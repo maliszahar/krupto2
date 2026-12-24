@@ -105,7 +105,7 @@ def test_trade_validation_and_auth(trading_client):
         ("POST", "/api/wallet/trades/buy", {"json": {
             "symbol": "BTCUSDT", "amount_usdt": "100", "idempotency_key": "k1"}}),
         ("POST", "/api/wallet/trades/buy", {"headers": AUTH, "json": {
-            "symbol": "DOGEUSDT", "amount_usdt": "100", "idempotency_key": "k2"}}),
+            "symbol": "DOGE", "amount_usdt": "100", "idempotency_key": "k2"}}),
         ("POST", "/api/wallet/trades/sell", {"headers": AUTH, "json": {
             "symbol": "BTCUSDT", "quantity": "abc", "idempotency_key": "k3"}}),
         ("POST", "/api/wallet/trades/sell", {"headers": AUTH, "json": {

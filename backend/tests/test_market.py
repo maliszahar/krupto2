@@ -55,9 +55,15 @@ def test_ticker_spread_decimal_and_unknown_event_time():
 
 
 def test_unsupported_symbol_is_rejected():
+    # Stage 07 universe: будь-яка USDT-пара у форматі (SCAMUSDT) валідна,
+    # але невалідний формат (без суфікса USDT / USDTUSDT) відхиляється клієнтом.
     async def run():
-        with pytest.raises(ValueError, match="лише BTC"):
-            await BinancePublicClient(FakeHttp()).get_ticker("SCAMUSDT")
+        for bad in ("SCAM", "USDTUSDT", "BTC-USD", "btcusdt"):
+            with pytest.raises(ValueError, match="форматі"):
+                await BinancePublicClient(FakeHttp()).get_ticker(bad)
+        # Валідний формат проходить валідацію (далі FakeHttp відповідає).
+        value = await BinancePublicClient(FakeHttp()).get_ticker("SCAMUSDT")
+        assert value["symbol"] == "SCAMUSDT"
     asyncio.run(run())
 
 
@@ -860,5 +866,77 @@ def test_candle_endpoint_obeys_one_budget_across_delayed_exchange_calls(
                 assert requested_paths == ["/api/v3/time"]
             else:
                 assert requested_paths == ["/api/v3/time", "/api/v3/klines"]
+
+    asyncio.run(run())
+
+
+class _ExchangeInfoHttp(FakeHttp):
+    def __init__(self, rows):
+        super().__init__()
+        self.rows = rows
+
+    async def get(self, path, params=None, timeout=None):
+        if path.endswith("/api/v3/exchangeInfo"):
+            self.calls.append((path, params or {}))
+            return FakeResponse({"symbols": self.rows})
+        return await super().get(path, params, timeout)
+
+
+def _exchange_row(symbol, base, quote="USDT", status="TRADING", spot=True):
+    return {"symbol": symbol, "baseAsset": base, "quoteAsset": quote,
+            "status": status, "isSpotTradingAllowed": spot}
+
+
+def test_universe_discovers_all_trading_usdt_pairs_and_excludes_leverage():
+    # Включно зі щойно випущеними (місяць тому) монетами; леверидж-токени UP/DOWN — ні.
+    rows = [
+        _exchange_row("BTCUSDT", "BTC"),
+        _exchange_row("NEWCOINUSDT", "NEWCOIN"),
+        _exchange_row("BTCUPUSDT", "BTCUP"),
+        _exchange_row("ETHDOWNUSDT", "ETHDOWN"),
+        _exchange_row("HALTUSDT", "HALT", status="BREAK"),
+        _exchange_row("USDPAIR", "USDPAIR", quote="USD"),
+        _exchange_row("NONSPOTUSDT", "NONSPOT", spot=False),
+    ]
+
+    async def run():
+        client = BinancePublicClient(_ExchangeInfoHttp(rows))
+        symbols = await client.get_universe_symbols()
+        assert symbols == ("BTCUSDT", "NEWCOINUSDT")
+
+    asyncio.run(run())
+
+
+def test_service_universe_falls_back_to_featured_five_when_binance_down():
+    class DownClient:
+        async def get_universe_symbols(self):
+            raise BinanceAPIError("down")
+
+    async def run():
+        service = MarketService(DownClient())
+        result = await service.universe()
+        assert result["source"] == "FALLBACK_FEATURED_5"
+        assert result["symbols"] == ["BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT"]
+        assert result["discovered_at"] is None
+
+    asyncio.run(run())
+
+
+def test_service_universe_caches_discovery_for_an_hour():
+    calls = {"count": 0}
+
+    class CountingClient:
+        async def get_universe_symbols(self):
+            calls["count"] += 1
+            return ("BTCUSDT", "NEWCOINUSDT")
+
+    async def run():
+        service = MarketService(CountingClient())
+        first = await service.universe()
+        second = await service.universe()
+        assert first["source"] == second["source"] == "BINANCE_EXCHANGEINFO"
+        assert second["symbols"] == ["BTCUSDT", "NEWCOINUSDT"]
+        assert second["featured"] == ["BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT"]
+        assert calls["count"] == 1  # другий виклик — з кешу
 
     asyncio.run(run())

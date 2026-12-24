@@ -34,6 +34,7 @@ from .market import (
     STALE_AFTER_SECONDS,
     SYMBOLS,
     UnsupportedSymbolError,
+    is_usdt_pair,
 )
 from .fee_engine import FeePolicy
 from .history import INTERVALS_MS as HISTORY_INTERVALS_MS
@@ -104,7 +105,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         await service.client.close()
 
 
-app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.1.26", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.1.27", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=list(ALLOWED_ORIGINS),
@@ -285,7 +286,7 @@ async def local_session_guard(request: Request, call_next):
 
 @app.get("/api/health")
 async def health():
-    return {"status": "ok", "app": "Crypto AI Scalper Pro  2 Z", "version": "0.1.26", "trading_mode": "PAPER_ONLY"}
+    return {"status": "ok", "app": "Crypto AI Scalper Pro  2 Z", "version": "0.1.27", "trading_mode": "PAPER_ONLY"}
 
 
 @app.get("/api/system/readiness")
@@ -395,6 +396,20 @@ async def system_status():
 @app.get("/api/market/symbols")
 async def symbols():
     return {"symbols": list(SYMBOLS), "market": "SPOT", "quote_asset": "USDT", "source": "Binance Spot public REST API"}
+
+
+@app.get("/api/market/universe")
+async def universe():
+    """All TRADING Spot USDT pairs from Binance exchangeInfo (Stage 07).
+
+    Falls back to the featured five when Binance is unreachable — flagged
+    via `source` (BINANCE_EXCHANGEINFO_CACHE / FALLBACK_FEATURED_5).
+    """
+    service = getattr(app.state, "market_service", None)
+    if service is None:
+        return {"symbols": list(SYMBOLS), "count": len(SYMBOLS), "featured": list(SYMBOLS),
+                "source": "FALLBACK_FEATURED_5", "discovered_at": None}
+    return await service.universe()
 
 
 @app.get("/api/market/status")
@@ -764,8 +779,11 @@ async def _risk_status_payload() -> dict:
 @app.post("/api/wallet/trades/buy")
 async def wallet_buy(payload: WalletBuyRequest):
     symbol = payload.symbol.strip().upper()
-    if symbol not in SYMBOLS:
-        raise HTTPException(status_code=400, detail=f"Непідтримуваний символ: {payload.symbol!r}.")
+    if not is_usdt_pair(symbol):
+        raise HTTPException(
+            status_code=400,
+            detail=f"Непідтримуваний символ: {payload.symbol!r}. Потрібна USDT-пара у форматі BTCUSDT.",
+        )
     amount = _parse_trade_amount(payload.amount_usdt, "Сума купівлі")
     key = _parse_trade_key(payload.idempotency_key)
     stop_loss = _parse_optional_price(payload.stop_loss_price, "Стоп-лос")
@@ -813,8 +831,11 @@ async def wallet_buy(payload: WalletBuyRequest):
 @app.post("/api/wallet/trades/sell")
 async def wallet_sell(payload: WalletSellRequest):
     symbol = payload.symbol.strip().upper()
-    if symbol not in SYMBOLS:
-        raise HTTPException(status_code=400, detail=f"Непідтримуваний символ: {payload.symbol!r}.")
+    if not is_usdt_pair(symbol):
+        raise HTTPException(
+            status_code=400,
+            detail=f"Непідтримуваний символ: {payload.symbol!r}. Потрібна USDT-пара у форматі BTCUSDT.",
+        )
     quantity = _parse_trade_amount(payload.quantity, "Кількість для продажу")
     key = _parse_trade_key(payload.idempotency_key)
     price = await _fresh_execution_price(symbol, "SELL")
@@ -1029,8 +1050,11 @@ async def protective_status():
 @app.post("/api/protective/orders")
 async def protective_place(payload: ProtectiveOrderRequest):
     symbol = payload.symbol.strip().upper()
-    if symbol not in SYMBOLS:
-        raise HTTPException(status_code=400, detail=f"Непідтримуваний символ: {payload.symbol!r}.")
+    if not is_usdt_pair(symbol):
+        raise HTTPException(
+            status_code=400,
+            detail=f"Непідтримуваний символ: {payload.symbol!r}. Потрібна USDT-пара у форматі BTCUSDT.",
+        )
     stop_loss = _parse_optional_price(payload.stop_loss_price, "Стоп-лос")
     take_profit = _parse_optional_price(payload.take_profit_price, "Тейк-профіт")
     if stop_loss is None and take_profit is None:
@@ -1089,8 +1113,11 @@ async def protective_place(payload: ProtectiveOrderRequest):
 @app.post("/api/protective/cancel")
 async def protective_cancel(payload: ProtectiveCancelRequest):
     symbol = payload.symbol.strip().upper()
-    if symbol not in SYMBOLS:
-        raise HTTPException(status_code=400, detail=f"Непідтримуваний символ: {payload.symbol!r}.")
+    if not is_usdt_pair(symbol):
+        raise HTTPException(
+            status_code=400,
+            detail=f"Непідтримуваний символ: {payload.symbol!r}. Потрібна USDT-пара у форматі BTCUSDT.",
+        )
     try:
         removed = _get_protective_store().remove(symbol)
     except (ProtectiveError, OSError) as exc:
@@ -1244,15 +1271,27 @@ async def _backfill_symbol(store: HistoryStore, symbol: str, interval: str) -> d
 async def history_backfill(payload: HistoryBackfillRequest):
     symbol = payload.symbol.strip().upper()
     interval = payload.interval.strip()
-    if symbol != "ALL" and symbol not in SYMBOLS:
-        raise HTTPException(status_code=400, detail=f"Непідтримуваний символ: {payload.symbol!r}.")
+    if symbol != "ALL" and not is_usdt_pair(symbol):
+        raise HTTPException(
+            status_code=400,
+            detail=f"Непідтримуваний символ: {payload.symbol!r}. Потрібна USDT-пара у форматі BTCUSDT або ALL.",
+        )
     if interval not in HISTORY_INTERVALS_MS:
         raise HTTPException(
             status_code=422,
-            detail="Інтервал історії підтримується лише 1m, 15m або 1h (Stage 07 крок 1).",
+            detail="Інтервал історії підтримується лише 1m, 3m, 5m, 15m або 1h (Stage 07 крок 1).",
         )
     store = _get_history_store()
-    targets = list(SYMBOLS) if symbol == "ALL" else [symbol]
+    if symbol == "ALL":
+        # Entire discovered USDT universe (cached hourly by MarketService);
+        # falls back to the featured five when Binance is unreachable.
+        service = getattr(app.state, "market_service", None)
+        if service is not None:
+            targets = list((await service.universe())["symbols"])
+        else:
+            targets = list(SYMBOLS)
+    else:
+        targets = [symbol]
     results: list[dict] = []
     failed: list[dict] = []
     for target in targets:

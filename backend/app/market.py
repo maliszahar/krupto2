@@ -12,7 +12,28 @@ from typing import Any
 import httpx
 
 BASE_URL = "https://api.binance.com"
+# Featured five keep the dashboard polling snapshot small; any other
+# USDT pair (Stage 07 universe) is reachable per-symbol on demand.
 SYMBOLS = ("BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT")
+_USDT_PAIR_PATTERN = re.compile(r"^[A-Z0-9]{2,20}USDT$")
+
+
+def is_usdt_pair(symbol: object) -> bool:
+    """Format gate for user-supplied symbols: a spot USDT pair like BTCUSDT.
+
+    Existence/status is proven by Binance itself at fetch time (exchangeInfo
+    universe for discovery, per-symbol endpoints for data); this check only
+    rejects malformed input honestly before any network call.
+    """
+    return isinstance(symbol, str) and bool(_USDT_PAIR_PATTERN.fullmatch(symbol)) and symbol != "USDTUSDT"
+
+
+def validate_usdt_symbol(symbol: str) -> str:
+    if not is_usdt_pair(symbol):
+        raise UnsupportedSymbolError(
+            "Непідтримуваний символ: потрібна USDT-пара у форматі BTCUSDT."
+        )
+    return symbol
 POLL_INTERVAL_SECONDS = 5
 STALE_AFTER_SECONDS = 15
 MAX_TIMESTAMP_MS = 8_640_000_000_000_000
@@ -215,8 +236,7 @@ class BinancePublicClient:
             return server_time_ms, received
 
     async def get_ticker(self, symbol: str) -> dict[str, Any]:
-        if symbol not in SYMBOLS:
-            raise UnsupportedSymbolError("На цьому етапі доступні лише BTC, ETH, SOL, BNB та XRP.")
+        validate_usdt_symbol(symbol)
         ticker_response, book_response, server_time = await asyncio.gather(
             self._get("/api/v3/ticker/24hr", params={"symbol": symbol}),
             self._get("/api/v3/ticker/bookTicker", params={"symbol": symbol, "symbolStatus": "TRADING"}),
@@ -277,8 +297,7 @@ class BinancePublicClient:
         }
 
     async def _get_candle_snapshot(self, symbol: str, interval: str = "1m", limit: int = 100) -> dict[str, Any]:
-        if symbol not in SYMBOLS:
-            raise UnsupportedSymbolError("Невідома монета.")
+        validate_usdt_symbol(symbol)
         interval_ms = INTERVAL_MILLISECONDS.get(interval)
         if interval_ms is None:
             raise UnsupportedSymbolError("Цей таймфрейм ще не підтримується.")
@@ -401,8 +420,7 @@ class BinancePublicClient:
         history store detects and reports them honestly) but keeps the
         same per-row sanity validation and ascending-order requirement.
         """
-        if symbol not in SYMBOLS:
-            raise UnsupportedSymbolError("Невідома монета.")
+        validate_usdt_symbol(symbol)
         interval_ms = INTERVAL_MILLISECONDS.get(interval)
         if interval_ms is None:
             raise UnsupportedSymbolError("Цей таймфрейм ще не підтримується.")
@@ -451,6 +469,34 @@ class BinancePublicClient:
         return result
 
 
+    async def get_universe_symbols(self) -> tuple[str, ...]:
+        """All TRADING Spot USDT pairs from public exchangeInfo (Stage 07).
+
+        Leveraged tokens (base ends with UP/DOWN/BULL/BEAR) are excluded:
+        they are not plain spot pairs our paper wallet models.
+        """
+        response = await self._get("/api/v3/exchangeInfo")
+        payload = _object_payload(response, "exchangeInfo")
+        rows = payload.get("symbols")
+        if not isinstance(rows, list):
+            raise BinanceAPIError("Binance повернув неповний опис інструментів.")
+        symbols: list[str] = []
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            symbol = row.get("symbol")
+            base = str(row.get("baseAsset", ""))
+            if row.get("quoteAsset") != "USDT" or row.get("status") != "TRADING":
+                continue
+            if not row.get("isSpotTradingAllowed", False):
+                continue
+            if base.endswith(("UP", "DOWN", "BULL", "BEAR")):
+                continue
+            if isinstance(symbol, str) and is_usdt_pair(symbol):
+                symbols.append(symbol)
+        return tuple(sorted(symbols))
+
+
 class MarketService:
     def __init__(
         self,
@@ -469,6 +515,7 @@ class MarketService:
         self._last_cycle_success = False
         self._last_cycle_received = 0
         self._last_cycle_received_symbols: set[str] = set()
+        self._universe_cache: tuple[tuple[str, ...], float, str] | None = None
 
     async def ticker(self, symbol: str) -> dict[str, Any]:
         try:
@@ -502,9 +549,38 @@ class MarketService:
     async def fetch_history_page(self, symbol: str, interval: str, start_time_ms: int,
                                  limit: int = 1000) -> list[dict[str, Any]]:
         """History page for Stage 07 backfill; errors propagate to the API layer."""
-        if symbol not in SYMBOLS:
-            raise UnsupportedSymbolError("Невідома монета.")
+        validate_usdt_symbol(symbol)
         return await self.client.get_klines_page(symbol, interval, start_time_ms, limit)
+
+    async def universe(self) -> dict[str, Any]:
+        """Discovered USDT spot universe, cached for an hour.
+
+        Never raises: Binance unavailability falls back to the cached list
+        or, on a cold start, to the featured five — flagged honestly via
+        `source` so the UI never presents the fallback as the full market.
+        """
+        now = time.monotonic()
+        cached = self._universe_cache
+        if cached is not None and now - cached[1] <= 3600:
+            symbols, _fetched, discovered_at = cached
+            return {"symbols": list(symbols), "count": len(symbols), "featured": list(SYMBOLS),
+                    "source": "BINANCE_EXCHANGEINFO", "discovered_at": discovered_at}
+        try:
+            symbols = await self.client.get_universe_symbols()
+            if not symbols:
+                raise BinanceAPIError("Binance повернув порожній список USDT-пар.")
+        except Exception:
+            if cached is not None:
+                old_symbols, _fetched, discovered_at = cached
+                return {"symbols": list(old_symbols), "count": len(old_symbols),
+                        "featured": list(SYMBOLS), "source": "BINANCE_EXCHANGEINFO_CACHE",
+                        "discovered_at": discovered_at}
+            return {"symbols": list(SYMBOLS), "count": len(SYMBOLS), "featured": list(SYMBOLS),
+                    "source": "FALLBACK_FEATURED_5", "discovered_at": None}
+        discovered_at = datetime.now(timezone.utc).isoformat()
+        self._universe_cache = (symbols, now, discovered_at)
+        return {"symbols": list(symbols), "count": len(symbols), "featured": list(SYMBOLS),
+                "source": "BINANCE_EXCHANGEINFO", "discovered_at": discovered_at}
 
     async def snapshot(self) -> dict[str, Any]:
         results = await asyncio.gather(*(self.ticker(symbol) for symbol in SYMBOLS), return_exceptions=True)

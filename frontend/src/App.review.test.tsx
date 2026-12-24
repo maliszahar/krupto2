@@ -15,6 +15,8 @@ vi.mock('./lib/api', async importOriginal => {
       system: vi.fn(),
       historyStatus: vi.fn(),
       historyBackfill: vi.fn(),
+      universe: vi.fn(),
+      price: vi.fn(),
     },
   };
 });
@@ -76,6 +78,15 @@ beforeEach(() => {
     poll_interval_seconds: 5, stale_after_seconds: 30,
   });
   mockedApi.candles.mockResolvedValue(candleSnapshot([candle(1797848160)]));
+  mockedApi.universe.mockResolvedValue({
+    symbols: ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'XRPUSDT', 'PEPEUSDT'],
+    count: 6, featured: ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'XRPUSDT'],
+    source: 'BINANCE_EXCHANGEINFO', discovered_at: '2026-12-23T00:00:00+00:00',
+  });
+  mockedApi.price.mockResolvedValue({
+    symbol: 'PEPEUSDT', price: '0.00001', bid: '0.000009', ask: '0.000011',
+    change_24h_pct: '1.5', quote_volume_24h: '1234', status: 'TIME_UNVERIFIED',
+  });
   mockedApi.historyStatus.mockResolvedValue({
     entries: [{ symbol: 'BTCUSDT', interval: '1m', candles: 1500, first_open_time_ms: 1, last_open_time_ms: 2, gaps_total: 0, gaps: [], conflicts: 0, bytes: 2048, sha256: 'x', checksum_ok: true }],
     total_candles: 1500, total_bytes: 2048, disk_limit_bytes: 536870912,
@@ -248,10 +259,12 @@ describe('history block on dashboard (Stage 07 step 1)', () => {
     expect(container.textContent).toContain('1,500 свічок');
 
     const button = [...container.querySelectorAll<HTMLButtonElement>('button')]
-      .find(item => item.textContent?.includes('Завантажити історію'));
+      .find(item => item.textContent?.includes('Історія основних 5 монет'));
     expect(button).toBeTruthy();
     await act(async () => { button!.click(); });
-    expect(mockedApi.historyBackfill).toHaveBeenCalledWith('ALL', '1m');
-    expect(container.textContent).toContain('Завантажено свічок 1m: +10');
+    // Основні 5 монет збираються по одній (ALL = увесь універс, окрема кнопка).
+    expect(mockedApi.historyBackfill).toHaveBeenCalledWith('BTCUSDT', '1m');
+    expect(mockedApi.historyBackfill).toHaveBeenCalledTimes(5);
+    expect(container.textContent).toContain('Завантажено свічок 1m: +50');
   });
 });

@@ -21,6 +21,7 @@ from uuid import uuid4
 
 from .fee_engine import FeeAsset, FeePolicy, Fill, Liquidity, calculate_fill_fee
 from .ledger import AccountType, Ledger, LedgerError, Posting
+from .market import is_usdt_pair
 
 
 OPENING_KEY = "paper-wallet:spot:opening:v1"
@@ -28,6 +29,8 @@ OPENING_KIND = "PAPER_OPENING"
 TRADE_BUY_KIND = "PAPER_BUY"
 TRADE_SELL_KIND = "PAPER_SELL"
 TRADE_KINDS = frozenset({TRADE_BUY_KIND, TRADE_SELL_KIND})
+# Featured five (dashboard polling). Paper trades accept any USDT pair
+# (Stage 07 universe expansion); positions are derived from the journal.
 SUPPORTED_TRADE_SYMBOLS = ("BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT")
 _CASH_ACCOUNT = "ASSET:SPOT:CASH"
 _RESERVED_ACCOUNT = "ASSET:SPOT:RESERVED"
@@ -144,7 +147,16 @@ class SpotPaperWallet:
 
     def _positions_from_balances(self, balances) -> tuple[PaperPosition, ...]:
         positions: list[PaperPosition] = []
-        for symbol in SUPPORTED_TRADE_SYMBOLS:
+        # Symbols come from the journal itself (ASSET:SPOT:<SYM> /
+        # ASSET:COST:<SYM> accounts), not a hardcoded list — any USDT pair
+        # that was ever traded is reconciled, orphans included.
+        symbols = sorted({
+            account.rsplit(":", 1)[-1]
+            for account, _asset in balances
+            if account.startswith(("ASSET:SPOT:", "ASSET:COST:"))
+            and account not in (_CASH_ACCOUNT, _RESERVED_ACCOUNT)
+        })
+        for symbol in symbols:
             quantity = balances.get((f"ASSET:SPOT:{symbol}", symbol), Decimal("0"))
             cost = balances.get((f"ASSET:COST:{symbol}", "USDT"), Decimal("0"))
             settlement = balances.get((f"SETTLEMENT:SPOT:{symbol}", symbol), Decimal("0"))
@@ -204,8 +216,11 @@ class SpotPaperWallet:
 
     @staticmethod
     def _validate_trade_inputs(symbol, price, idempotency_key) -> tuple[str, Decimal, str]:
-        if symbol not in SUPPORTED_TRADE_SYMBOLS:
-            raise WalletError(f"Непідтримуваний символ для paper-угод: {symbol!r}.")
+        if not is_usdt_pair(symbol):
+            raise WalletError(
+                f"Непідтримуваний символ для paper-угод: {symbol!r}. "
+                "Потрібна USDT-пара у форматі BTCUSDT."
+            )
         if not isinstance(price, Decimal) or not price.is_finite() or price <= 0:
             raise WalletError("Ціна виконання має бути додатним скінченним Decimal.")
         if not isinstance(idempotency_key, str) or not _IDEMPOTENCY_KEY_RE.fullmatch(idempotency_key):

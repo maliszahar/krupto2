@@ -48,8 +48,13 @@ export function parseWorkspaceSettings(
   const value = parsed as Record<string, unknown>;
   const pick = (candidate: unknown, allowed: readonly string[], fallback: string) =>
     typeof candidate === 'string' && allowed.includes(candidate) ? candidate : fallback;
+  const symbolCandidate = value.symbol;
+  const symbol = typeof symbolCandidate === 'string'
+    && /^[A-Z0-9]{2,20}USDT$/.test(symbolCandidate) && symbolCandidate !== 'USDTUSDT'
+    ? symbolCandidate
+    : (validSymbols[0] ?? 'BTCUSDT');
   return {
-    symbol: pick(value.symbol, validSymbols, validSymbols[0] ?? 'BTCUSDT'),
+    symbol,
     interval: pick(value.interval, validIntervals, validIntervals[0] ?? '1m'),
     sidebarOpen: typeof value.sidebarOpen === 'boolean' ? value.sidebarOpen : true,
     page: pick(value.page, validPages.length ? validPages : ['Панель керування'], validPages[0] ?? 'Панель керування'),

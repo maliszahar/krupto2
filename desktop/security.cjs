@@ -2,14 +2,20 @@ const { pathToFileURL } = require('node:url');
 const path = require('node:path');
 const { createHmac, timingSafeEqual } = require('node:crypto');
 
+// Будь-яка USDT-пара у форматі BTCUSDT (Stage 07 universe): формат узгоджено
+// з backend is_usdt_pair() — 2–20 символів A-Z0-9 перед USDT; USDTUSDT окремо
+// відхиляється перевірками у wallet/history тілах та самим backend.
+const USDT_SYMBOL_SOURCE = '[A-Z0-9]{2,20}USDT';
+
 const ALLOWED_API_ROUTES = [
   /^\/api\/health$/,
   /^\/api\/system\/status$/,
   /^\/api\/market\/symbols$/,
   /^\/api\/market\/status$/,
   /^\/api\/market\/prices$/,
-  /^\/api\/market\/prices\/(BTCUSDT|ETHUSDT|SOLUSDT|BNBUSDT|XRPUSDT)$/,
-  /^\/api\/market\/candles\/(BTCUSDT|ETHUSDT|SOLUSDT|BNBUSDT|XRPUSDT)\?interval=(1m|3m|5m|15m|30m|1h|2h|4h|1d)&limit=([1-9]\d|[1-4]\d{2}|500)$/,
+  new RegExp(`^/api/market/prices/${USDT_SYMBOL_SOURCE}$`),
+  new RegExp(`^/api/market/candles/${USDT_SYMBOL_SOURCE}\\?interval=(1m|3m|5m|15m|30m|1h|2h|4h|1d)&limit=([1-9]\\d|[1-4]\\d{2}|500)$`),
+  /^\/api\/market\/universe$/,
   /^\/api\/wallet\/status$/,
   /^\/api\/risk\/status$/,
   /^\/api\/protective\/status$/,
@@ -62,12 +68,12 @@ function isAllowedProtectivePostBody(route, body) {
     const allowedKeys = new Set(['symbol', 'stop_loss_price', 'take_profit_price']);
     if (!keys.includes('symbol') || !keys.every(key => allowedKeys.has(key))) return false;
     if (!('stop_loss_price' in body) && !('take_profit_price' in body)) return false;
-    return WALLET_SYMBOL_PATTERN.test(body.symbol ?? '')
+    return isUsdtPairSymbol(body.symbol)
       && (body.stop_loss_price === undefined || isWalletAmount(body.stop_loss_price))
       && (body.take_profit_price === undefined || isWalletAmount(body.take_profit_price));
   }
   if (route === '/api/protective/cancel') {
-    return keys.length === 1 && keys[0] === 'symbol' && WALLET_SYMBOL_PATTERN.test(body.symbol ?? '');
+    return keys.length === 1 && keys[0] === 'symbol' && isUsdtPairSymbol(body.symbol);
   }
   if (route === '/api/protective/evaluate') {
     return keys.length === 0;
@@ -75,7 +81,11 @@ function isAllowedProtectivePostBody(route, body) {
   return false;
 }
 
-const WALLET_SYMBOL_PATTERN = /^(BTCUSDT|ETHUSDT|SOLUSDT|BNBUSDT|XRPUSDT)$/;
+const WALLET_SYMBOL_PATTERN = new RegExp(`^${USDT_SYMBOL_SOURCE}$`);
+
+function isUsdtPairSymbol(value) {
+  return typeof value === 'string' && value !== 'USDTUSDT' && WALLET_SYMBOL_PATTERN.test(value);
+}
 const WALLET_AMOUNT_PATTERN = /^\d+(\.\d+)?$/;
 const WALLET_KEY_PATTERN = /^[A-Za-z0-9:_-]{1,128}$/;
 
@@ -96,7 +106,7 @@ function isAllowedWalletPostBody(route, body) {
     const presentKeys = Object.keys(body);
     if (!presentKeys.every(key => allowedKeys.has(key))) return false;
     if (!['amount_usdt', 'idempotency_key', 'symbol'].every(key => presentKeys.includes(key))) return false;
-    return WALLET_SYMBOL_PATTERN.test(body.symbol ?? '')
+    return isUsdtPairSymbol(body.symbol)
       && isWalletAmount(body.amount_usdt)
       && WALLET_KEY_PATTERN.test(body.idempotency_key ?? '')
       && (body.stop_loss_price === undefined || isWalletAmount(body.stop_loss_price))
@@ -104,21 +114,22 @@ function isAllowedWalletPostBody(route, body) {
   }
   if (route === '/api/wallet/trades/sell') {
     return keys === 'idempotency_key,quantity,symbol'
-      && WALLET_SYMBOL_PATTERN.test(body.symbol ?? '')
+      && isUsdtPairSymbol(body.symbol)
       && isWalletAmount(body.quantity)
       && WALLET_KEY_PATTERN.test(body.idempotency_key ?? '');
   }
   return false;
 }
 
-// Тіло POST добору історії (Stage 07): символ або ALL + інтервал 1m/15m/1h.
+// Тіло POST добору історії (Stage 07): символ (будь-яка USDT-пара) або ALL
+// + інтервал 1m/3m/5m/15m/1h.
 function isAllowedHistoryPostBody(route, body) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) return false;
   if (route !== '/api/history/backfill') return false;
   const keys = Object.keys(body).sort().join(',');
   return keys === 'interval,symbol'
-    && /^(ALL|BTCUSDT|ETHUSDT|SOLUSDT|BNBUSDT|XRPUSDT)$/.test(body.symbol ?? '')
-    && /^(1m|15m|1h)$/.test(body.interval ?? '');
+    && (body.symbol === 'ALL' || isUsdtPairSymbol(body.symbol))
+    && /^(1m|3m|5m|15m|1h)$/.test(body.interval ?? '');
 }
 
 function isAllowedApiRoute(route, method = 'GET') {

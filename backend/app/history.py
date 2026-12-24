@@ -33,10 +33,14 @@ from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
-from .market import SYMBOLS
+from .market import SYMBOLS, is_usdt_pair
 
-# Supported history intervals for step 1 (chart-only intervals stay chart-only).
-INTERVALS_MS: dict[str, int] = {"1m": 60_000, "15m": 900_000, "1h": 3_600_000}
+# Supported history intervals for step 1: scalping timeframes first
+# (1m/3m/5m entry timing), 15m/1h as trend context. Chart-only intervals
+# (30m/2h/4h/1d) stay chart-only for now.
+INTERVALS_MS: dict[str, int] = {
+    "1m": 60_000, "3m": 180_000, "5m": 300_000, "15m": 900_000, "1h": 3_600_000,
+}
 DEFAULT_DISK_LIMIT_BYTES = 512 * 1024 * 1024
 MAX_STORED_GAPS = 1000
 
@@ -172,8 +176,10 @@ class HistoryStore:
 
     def append_candles(self, symbol: str, interval: str, candles,
                        received_at: datetime | None = None) -> AppendReport:
-        if symbol not in SYMBOLS:
-            raise HistoryError(f"Непідтримуваний символ історії: {symbol!r}.")
+        if not is_usdt_pair(symbol):
+            raise HistoryError(
+                f"Непідтримуваний символ історії: {symbol!r}. Потрібна USDT-пара у форматі BTCUSDT."
+            )
         if interval not in INTERVALS_MS:
             raise HistoryError(f"Непідтримуваний інтервал історії: {interval!r}.")
         moment = received_at or datetime.now(timezone.utc)
@@ -295,36 +301,40 @@ class HistoryStore:
             total_candles = 0
             total_bytes = 0
             all_checksums_ok = True
-            for symbol in SYMBOLS:
-                for interval in INTERVALS_MS:
-                    key = f"{symbol}_{interval}"
-                    entry = manifest["files"].get(key)
-                    path = self._file_for(symbol, interval)
-                    if entry is None:
-                        entries.append({
-                            "symbol": symbol, "interval": interval, "candles": 0,
-                            "first_open_time_ms": None, "last_open_time_ms": None,
-                            "gaps_total": 0, "gaps": [], "conflicts": 0,
-                            "bytes": 0, "sha256": None, "checksum_ok": True,
-                        })
-                        continue
-                    data = path.read_bytes() if path.exists() else b""
-                    checksum_ok = hashlib.sha256(data).hexdigest() == entry.get("sha256")
-                    all_checksums_ok = all_checksums_ok and checksum_ok
-                    total_candles += int(entry.get("candles", 0))
-                    total_bytes += int(entry.get("bytes", 0))
+            featured_keys = [(symbol, interval) for symbol in SYMBOLS for interval in INTERVALS_MS]
+            extra_keys = sorted({
+                (str(entry.get("symbol")), str(entry.get("interval")))
+                for entry in manifest["files"].values()
+            } - set(featured_keys))
+            for symbol, interval in featured_keys + extra_keys:
+                key = f"{symbol}_{interval}"
+                entry = manifest["files"].get(key)
+                path = self._file_for(symbol, interval)
+                if entry is None:
                     entries.append({
-                        "symbol": symbol, "interval": interval,
-                        "candles": int(entry.get("candles", 0)),
-                        "first_open_time_ms": entry.get("first_open_time_ms"),
-                        "last_open_time_ms": entry.get("last_open_time_ms"),
-                        "gaps_total": int(entry.get("gaps_total", 0)),
-                        "gaps": list(entry.get("gaps", []))[:MAX_STORED_GAPS],
-                        "conflicts": int(entry.get("conflicts", 0)),
-                        "bytes": int(entry.get("bytes", 0)),
-                        "sha256": entry.get("sha256"),
-                        "checksum_ok": checksum_ok,
+                        "symbol": symbol, "interval": interval, "candles": 0,
+                        "first_open_time_ms": None, "last_open_time_ms": None,
+                        "gaps_total": 0, "gaps": [], "conflicts": 0,
+                        "bytes": 0, "sha256": None, "checksum_ok": True,
                     })
+                    continue
+                data = path.read_bytes() if path.exists() else b""
+                checksum_ok = hashlib.sha256(data).hexdigest() == entry.get("sha256")
+                all_checksums_ok = all_checksums_ok and checksum_ok
+                total_candles += int(entry.get("candles", 0))
+                total_bytes += int(entry.get("bytes", 0))
+                entries.append({
+                    "symbol": symbol, "interval": interval,
+                    "candles": int(entry.get("candles", 0)),
+                    "first_open_time_ms": entry.get("first_open_time_ms"),
+                    "last_open_time_ms": entry.get("last_open_time_ms"),
+                    "gaps_total": int(entry.get("gaps_total", 0)),
+                    "gaps": list(entry.get("gaps", []))[:MAX_STORED_GAPS],
+                    "conflicts": int(entry.get("conflicts", 0)),
+                    "bytes": int(entry.get("bytes", 0)),
+                    "sha256": entry.get("sha256"),
+                    "checksum_ok": checksum_ok,
+                })
             if self.last_error is None and not all_checksums_ok:
                 self.last_error = "Контрольна сума файлу історії не збігається з маніфестом."
             return {

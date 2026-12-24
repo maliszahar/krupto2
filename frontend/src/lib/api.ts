@@ -24,6 +24,13 @@ export type PriceSnapshot = {
   retry_after_seconds?: number | null;
   event_time_verified: boolean;
 };
+export type Universe = {
+  symbols: string[];
+  count: number;
+  featured: string[];
+  source: 'BINANCE_EXCHANGEINFO' | 'BINANCE_EXCHANGEINFO_CACHE' | 'FALLBACK_FEATURED_5';
+  discovered_at: string | null;
+};
 export type Candle = { time: number; event_time_ms: number; open: string; high: string; low: string; close: string; volume: string; closed: boolean };
 export type CandleSnapshot = {
   candles: Candle[];
@@ -239,6 +246,8 @@ export const api = {
     }),
   protectiveCancel: (symbol:string) => post<{symbol:string;removed:boolean;mode:string}>('/api/protective/cancel', {symbol}),
   protectiveEvaluate: () => post<ProtectiveEvaluateResult>('/api/protective/evaluate', {}),
+  universe: () => get<Universe>('/api/market/universe'),
+  price: (symbol:string) => get<Price>(`/api/market/prices/${encodeURIComponent(symbol)}`),
   historyStatus: () => get<HistoryStatus>('/api/history/status'),
   historyBackfill: (symbol:string, interval:string) =>
     post<HistoryBackfillResult>('/api/history/backfill', {symbol, interval}),

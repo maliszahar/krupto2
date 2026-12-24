@@ -61,7 +61,7 @@ def test_status_empty_store_is_honest(history_client):
     body = response.json()
     assert body["total_candles"] == 0
     assert body["all_checksums_ok"] is True
-    assert len(body["entries"]) == 15  # 5 монет × 3 інтервали
+    assert len(body["entries"]) == 25  # 5 featured монет × 5 інтервалів (1m/3m/5m/15m/1h)
 
 
 def test_backfill_adds_closed_candles_and_resumes_from_watermark(history_client):
@@ -106,8 +106,8 @@ def test_backfill_validation_and_auth(history_client):
     _state, call = history_client
     no_token, bad_symbol, bad_interval = call([
         ("POST", "/api/history/backfill", {"json": {"symbol": "BTCUSDT", "interval": "1m"}}),
-        _backfill(symbol="DOGEUSDT"),
-        _backfill(interval="3m"),
+        _backfill(symbol="DOGE"),
+        _backfill(interval="30m"),
     ])
     assert no_token.status_code == 401
     assert bad_symbol.status_code == 400

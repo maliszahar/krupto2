@@ -135,7 +135,14 @@ test('only documented read-only market API routes pass the Electron allowlist', 
     assert.equal(isAllowedApiRoute(`/api/market/candles/ETHUSDT?interval=1m&limit=${limit}`), false, `limit=${limit}`);
   }
   assert.equal(isAllowedApiRoute('/api/orders'), false);
-  assert.equal(isAllowedApiRoute('/api/market/prices/SCAMUSDT'), false);
+  // Stage 07 universe: будь-яка USDT-пара проходить форматний гейт IPC;
+  // невалідний формат і не-USDT пари відхиляються.
+  assert.equal(isAllowedApiRoute('/api/market/prices/SCAMUSDT'), true);
+  assert.equal(isAllowedApiRoute('/api/market/prices/NEWCOINUSDT'), true);
+  assert.equal(isAllowedApiRoute('/api/market/prices/BTCUSD'), false);
+  assert.equal(isAllowedApiRoute('/api/market/prices/btcusdt'), false);
+  assert.equal(isAllowedApiRoute('/api/market/universe'), true);
+  assert.equal(isAllowedApiRoute('/api/market/candles/NEWCOINUSDT?interval=5m&limit=100'), true);
   assert.equal(isAllowedApiRoute('http://127.0.0.1:8765/api/system/status'), false);
   assert.equal(isAllowedApiRoute('/api/wallet/status'), true);
 });
@@ -159,7 +166,9 @@ test('wallet POST bodies must contain exactly the expected fields', () => {
   assert.equal(isAllowedWalletPostBody('/api/wallet/initialize', { amount_usdt: '1000' }), true);
   assert.equal(isAllowedWalletPostBody('/api/wallet/trades/buy', { symbol: 'BTCUSDT', amount_usdt: '100', idempotency_key: 'k-1' }), true);
   assert.equal(isAllowedWalletPostBody('/api/wallet/trades/sell', { symbol: 'ETHUSDT', quantity: '0.5', idempotency_key: 'k-2' }), true);
-  assert.equal(isAllowedWalletPostBody('/api/wallet/trades/buy', { symbol: 'DOGEUSDT', amount_usdt: '100', idempotency_key: 'k-1' }), false);
+  assert.equal(isAllowedWalletPostBody('/api/wallet/trades/buy', { symbol: 'DOGEUSDT', amount_usdt: '100', idempotency_key: 'k-1' }), true); // Stage 07: будь-яка USDT-пара
+  assert.equal(isAllowedWalletPostBody('/api/wallet/trades/buy', { symbol: 'DOGE', amount_usdt: '100', idempotency_key: 'k-1' }), false);
+  assert.equal(isAllowedWalletPostBody('/api/wallet/trades/buy', { symbol: 'USDTUSDT', amount_usdt: '100', idempotency_key: 'k-1' }), false);
   assert.equal(isAllowedWalletPostBody('/api/wallet/trades/buy', { symbol: 'BTCUSDT', amount_usdt: '100', idempotency_key: 'k-1', admin: true }), false);
   // Stage 06 крок 2: купівля може нести необов'язкові рівні SL/TP.
   assert.equal(isAllowedWalletPostBody('/api/wallet/trades/buy', { symbol: 'BTCUSDT', amount_usdt: '100', idempotency_key: 'k-1', stop_loss_price: '99000' }), true);
@@ -214,7 +223,9 @@ test('protective POST bodies must contain exactly the expected fields', () => {
   assert.equal(isAllowedProtectivePostBody('/api/protective/orders', { symbol: 'BTCUSDT', take_profit_price: '101000' }), true);
   assert.equal(isAllowedProtectivePostBody('/api/protective/orders', { symbol: 'BTCUSDT', stop_loss_price: '99000', take_profit_price: '101000' }), true);
   assert.equal(isAllowedProtectivePostBody('/api/protective/orders', { symbol: 'BTCUSDT' }), false);
-  assert.equal(isAllowedProtectivePostBody('/api/protective/orders', { symbol: 'DOGEUSDT', stop_loss_price: '99000' }), false);
+  assert.equal(isAllowedProtectivePostBody('/api/protective/orders', { symbol: 'DOGEUSDT', stop_loss_price: '99000' }), true); // Stage 07: будь-яка USDT-пара
+  assert.equal(isAllowedProtectivePostBody('/api/protective/orders', { symbol: 'DOGE', stop_loss_price: '99000' }), false);
+  assert.equal(isAllowedProtectivePostBody('/api/protective/orders', { symbol: 'USDTUSDT', stop_loss_price: '99000' }), false);
   assert.equal(isAllowedProtectivePostBody('/api/protective/orders', { symbol: 'BTCUSDT', stop_loss_price: '9.9e4' }), false);
   assert.equal(isAllowedProtectivePostBody('/api/protective/orders', { symbol: 'BTCUSDT', stop_loss_price: '99000', force: true }), false);
   assert.equal(isAllowedProtectivePostBody('/api/protective/cancel', { symbol: 'ETHUSDT' }), true);
@@ -232,8 +243,12 @@ test('history routes (Stage 07) follow the same IPC allowlist pattern', () => {
   assert.equal(isAllowedHistoryPostBody('/api/history/backfill', { symbol: 'ALL', interval: '1m' }), true);
   assert.equal(isAllowedHistoryPostBody('/api/history/backfill', { symbol: 'BTCUSDT', interval: '15m' }), true);
   assert.equal(isAllowedHistoryPostBody('/api/history/backfill', { symbol: 'BTCUSDT', interval: '1h' }), true);
-  assert.equal(isAllowedHistoryPostBody('/api/history/backfill', { symbol: 'DOGEUSDT', interval: '1m' }), false);
-  assert.equal(isAllowedHistoryPostBody('/api/history/backfill', { symbol: 'BTCUSDT', interval: '3m' }), false);
+  assert.equal(isAllowedHistoryPostBody('/api/history/backfill', { symbol: 'DOGEUSDT', interval: '1m' }), true); // Stage 07: будь-яка USDT-пара
+  assert.equal(isAllowedHistoryPostBody('/api/history/backfill', { symbol: 'BTCUSDT', interval: '3m' }), true);
+  assert.equal(isAllowedHistoryPostBody('/api/history/backfill', { symbol: 'BTCUSDT', interval: '5m' }), true);
+  assert.equal(isAllowedHistoryPostBody('/api/history/backfill', { symbol: 'DOGE', interval: '1m' }), false);
+  assert.equal(isAllowedHistoryPostBody('/api/history/backfill', { symbol: 'USDTUSDT', interval: '1m' }), false);
+  assert.equal(isAllowedHistoryPostBody('/api/history/backfill', { symbol: 'BTCUSDT', interval: '30m' }), false);
   assert.equal(isAllowedHistoryPostBody('/api/history/backfill', { symbol: 'BTCUSDT', interval: '1m', full: true }), false);
   assert.equal(isAllowedHistoryPostBody('/api/history/backfill', null), false);
 });

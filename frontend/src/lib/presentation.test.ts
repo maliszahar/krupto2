@@ -32,10 +32,14 @@ describe('workspace settings persistence (§68: збереження налаш�
   });
 
   it('falls back per field instead of trusting saved values', () => {
-    const raw = JSON.stringify({ symbol: 'DOGEUSDT', interval: '7m', sidebarOpen: 'yes', page: 'Видалена сторінка' });
+    // Stage 07 universe: будь-яка валідна USDT-пара відновлюється (DOGEUSDT),
+    // невалідний формат (DOGE без суфікса) падає на монету зі списку.
+    const raw = JSON.stringify({ symbol: 'DOGE', interval: '7m', sidebarOpen: 'yes', page: 'Видалена сторінка' });
     expect(parseWorkspaceSettings(raw, symbols, intervals, pages)).toEqual({
       symbol: 'BTCUSDT', interval: '1m', sidebarOpen: true, page: 'Панель керування',
     });
+    const restored = JSON.stringify({ symbol: 'DOGEUSDT', interval: '7m', sidebarOpen: 'yes', page: 'Видалена сторінка' });
+    expect(parseWorkspaceSettings(restored, symbols, intervals, pages)?.symbol).toBe('DOGEUSDT');
   });
 
   it('rejects missing, broken, or non-object saved data', () => {

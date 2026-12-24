@@ -26,7 +26,8 @@ function equityBasisText(basis: string): string {
   return '—';
 }
 
-export function WalletPanel() {
+export function WalletPanel({symbols}: {symbols?: string[]} = {}) {
+  const tradeSymbols = symbols && symbols.length ? symbols : TRADE_SYMBOLS;
   const [status, setStatus] = useState<WalletStatus | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -517,9 +518,8 @@ export function WalletPanel() {
               </div>
               <label className="wallet-trade-field">
                 <span>Монета</span>
-                <select value={tradeSymbol} onChange={event => setTradeSymbol(event.target.value)} aria-label="Монета для угоди">
-                  {TRADE_SYMBOLS.map(symbol => <option key={symbol} value={symbol}>{symbol}</option>)}
-                </select>
+                <input type="text" list="wallet-trade-symbols" value={tradeSymbol} onChange={event => setTradeSymbol(event.target.value.toUpperCase())} aria-label="Монета для угоди" placeholder="BTCUSDT" autoComplete="off" spellCheck={false}/>
+                <datalist id="wallet-trade-symbols">{tradeSymbols.map(symbol => <option key={symbol} value={symbol}/>)}</datalist>
               </label>
               <label className="wallet-trade-field">
                 <span>{side === 'BUY' ? 'Сума, USDT (разом із комісією)' : 'Кількість монети'}</span>
