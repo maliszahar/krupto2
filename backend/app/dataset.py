@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import math
 import os
 import threading
@@ -37,6 +38,8 @@ from .features import FEATURE_NAMES, FeatureError, compute_features, feature_com
 from .history import INTERVALS_MS
 from .market import is_usdt_pair
 from .parquet_store import ParquetError, ParquetStore
+
+logger = logging.getLogger(__name__)
 
 EXPECTED_COLUMNS = (
     "open_time_ms", "close_time_ms", "open", "high", "low", "close",
@@ -290,15 +293,24 @@ class DatasetStore:
                 result["source_sha256"] = entry.get("source_sha256")
                 series.append(result)
             except (FeatureError, KeyError, TypeError, ValueError, OSError) as exc:
+                logger.warning("Dataset series %s failed processing", symbol, exc_info=True)
                 if single:
                     raise DatasetError(f"Серія {symbol} не пройшла обробку: {exc}") from exc
                 series.append(_error_series_entry(                    symbol, interval, f"Помилка обробки серії: {exc}"))
                 continue
 
         if not any(s["status"] != "ERROR" for s in series):
+            reasons = [
+                f"{s['symbol']}: {s['issues'][0]}"
+                for s in series
+                if s["status"] == "ERROR" and s.get("issues")
+            ][:3]
+            hint = (" Перші причини: " + "; ".join(reasons) + ".") if reasons else ""
             raise DatasetError(
-                "Немає жодної серії для датасету: Parquet ще не експортовано. "
-                "Спершу натисніть «Експорт у Parquet»."
+                "Немає жодної серії для датасету: жодну серію не вдалося "
+                "завантажити чи обробити." + hint +
+                " Спершу натисніть «Експорт у Parquet»; якщо помилка "
+                "повторюється, надішліть цей текст розробнику."
             )
 
         identity = {
@@ -328,6 +340,11 @@ class DatasetStore:
             "total_missing_steps": sum(s["missing_steps"] for s in series),
             "total_excluded_after_as_of": sum(s["excluded_after_as_of"] for s in series),
             "total_feature_rows": sum(s["features"]["rows_complete"] for s in series),
+            "first_errors": [
+                {"symbol": s["symbol"],
+                 "issue": s["issues"][0] if s.get("issues") else "невідома помилка"}
+                for s in series if s["status"] == "ERROR"
+            ][:3],
             "series": series,
         }
         with self._lock:

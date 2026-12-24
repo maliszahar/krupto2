@@ -266,6 +266,7 @@ export type DatasetReport = {
   total_missing_steps: number;
   total_excluded_after_as_of: number;
   total_feature_rows: number;
+  first_errors?: {symbol: string; issue: string}[];
   series: DatasetSeriesResult[];
 };
 export type DatasetStatusEntry = {

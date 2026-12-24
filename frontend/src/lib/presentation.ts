@@ -14,6 +14,18 @@ export function freshnessLabel(price: Price | undefined): string {
   return formatReceivedTime(price.local_receive_time) ?? 'Відповідь отримано';
 }
 
+// Adaptive last-price formatting: a fixed 2-5 decimal places turns a
+// sub-cent coin (PEPE ~0.0000042) into "0.00000", which reads as broken.
+// At least 2 fraction digits, up to 8 for tiny prices (trailing zeros
+// trimmed by maximumFractionDigits).
+export function fmtPrice(value: string | number | null | undefined): string {
+  if (value === null || value === undefined || value === '') return '—';
+  const n = Number(value);
+  if (!Number.isFinite(n) || n <= 0) return '—';
+  const maxDigits = n >= 1 ? 2 : n >= 0.1 ? 4 : n >= 0.01 ? 6 : 8;
+  return `${n.toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: maxDigits})} USDT`;
+}
+
 export function freshnessTitle(price: Price | undefined): string {
   if (!price || price.status === 'UNAVAILABLE') return price?.error ?? 'Дані зараз недоступні.';
   if (price.status === 'CACHED') return price.warning ?? 'Останній запит не оновив це котирування; показано відповідь із локального кешу.';

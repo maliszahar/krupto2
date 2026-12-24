@@ -277,6 +277,28 @@ def test_build_isolates_series_whose_feature_step_fails(tmp_path, monkeypatch):
     assert by_symbol["BTCUSDT"]["status"] == "OK"
     assert by_symbol["ETHUSDT"]["status"] == "ERROR"
     assert "отруєна серія" in by_symbol["ETHUSDT"]["issues"][0]
+    assert report["first_errors"][0]["symbol"] == "ETHUSDT"
+    assert "отруєна серія" in report["first_errors"][0]["issue"]
 
     with pytest.raises(DatasetError, match="отруєна серія"):
         datasets.build(["ETHUSDT"], "1m", single=True)
+
+
+def test_build_no_surviving_series_names_first_reasons(tmp_path, monkeypatch):
+    """0.1.44: the no-series error must carry per-series reasons to the UI."""
+    import backend.app.dataset as dataset_module
+    from backend.app.features import FeatureError
+
+    _store, parquet = _seeded(tmp_path)
+
+    def always_fails(columns, step_ms=None, **_kw):
+        raise FeatureError("отруєна серія")
+
+    monkeypatch.setattr(dataset_module, "compute_features", always_fails)
+    datasets = DatasetStore(parquet, tmp_path)
+    with pytest.raises(DatasetError) as caught:
+        datasets.build(["BTCUSDT"], "1m")
+    message = str(caught.value)
+    assert "Немає жодної серії" in message
+    assert "BTCUSDT" in message
+    assert "отруєна серія" in message

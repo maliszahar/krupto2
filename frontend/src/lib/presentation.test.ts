@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   WORKSPACE_SETTINGS_KEY,
   formatCandleAxisTime,
+  fmtPrice,
   freshnessLabel,
   freshnessTitle,
   loadWorkspaceSettings,
@@ -89,5 +90,22 @@ describe('formatCandleAxisTime', () => {
 
   it('returns a placeholder for invalid timestamps', () => {
     expect(formatCandleAxisTime(Number.NaN, '1d')).toBe('—');
+  });
+});
+
+describe('fmtPrice adaptive precision (0.1.44)', () => {
+  it('does not round sub-cent coins to zero', () => {
+    expect(fmtPrice('0.0000042')).toBe('0.0000042 USDT');
+    expect(fmtPrice('0.00004')).toBe('0.00004 USDT');
+    expect(fmtPrice('0.123456')).toBe('0.1235 USDT');
+  });
+  it('keeps two decimals for normal prices', () => {
+    expect(fmtPrice('2.3456')).toBe('2.35 USDT');
+    expect(fmtPrice('95000.5')).toBe('95,000.50 USDT');
+  });
+  it('shows a dash for missing or non-positive values', () => {
+    expect(fmtPrice(undefined)).toBe('—');
+    expect(fmtPrice('0')).toBe('—');
+    expect(fmtPrice('')).toBe('—');
   });
 });
