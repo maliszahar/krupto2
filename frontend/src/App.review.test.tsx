@@ -485,7 +485,7 @@ describe('overview filters and pagination (0.1.47)', () => {
     }));
     await renderApp();
     const filterButton = [...container.querySelectorAll('button')]
-      .find(button => button.textContent?.includes('Падають · 24г'))!;
+      .find(button => button.textContent?.includes('Падіння'))!;
     expect(filterButton).toBeTruthy();
     await act(async () => { filterButton.click(); });
     const rows = [...container.querySelectorAll('tbody tr')];
@@ -494,23 +494,32 @@ describe('overview filters and pagination (0.1.47)', () => {
     expect(container.textContent).toContain('Показано 6 з 6');
   });
 
-  it('shows 20 rows at a time with a Показати ще button', async () => {
+  it('loads the next 20 rows when the sentinel scrolls into view (wheel infinity)', async () => {
     localStorage.setItem('crypto-ai-scalper.workspace.v1', JSON.stringify({
       symbol: 'BTCUSDT', interval: '1m', sidebarOpen: true, page: 'Панель керування',
     }));
-    mockedApi.universe.mockResolvedValue({
-      symbols: Array.from({length: 25}, (_, i) => `COIN${i}USDT`),
-      count: 25, featured: ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'XRPUSDT'],
-      source: 'BINANCE_EXCHANGEINFO', discovered_at: '2026-12-23T00:00:00+00:00', error: null,
-    } as never);
-    await renderApp();
-    expect(container.querySelectorAll('tbody tr').length).toBe(20);
-    expect(container.textContent).toContain('Показано 20 з 30');
-    const more = [...container.querySelectorAll('button')]
-      .find(button => button.textContent?.includes('Показати ще 20'))!;
-    await act(async () => { more.click(); });
-    expect(container.querySelectorAll('tbody tr').length).toBe(30);
-    expect(container.textContent).toContain('Показано 30 з 30');
+    let intersect: ((entries: {isIntersecting: boolean}[]) => void) | null = null;
+    vi.stubGlobal('IntersectionObserver', class {
+      constructor(cb: (entries: {isIntersecting: boolean}[]) => void) { intersect = cb; }
+      observe() {}
+      disconnect() {}
+      unobserve() {}
+    });
+    try {
+      mockedApi.universe.mockResolvedValue({
+        symbols: Array.from({length: 25}, (_, i) => `COIN${i}USDT`),
+        count: 25, featured: ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'XRPUSDT'],
+        source: 'BINANCE_EXCHANGEINFO', discovered_at: '2026-12-23T00:00:00+00:00', error: null,
+      } as never);
+      await renderApp();
+      expect(container.querySelectorAll('tbody tr').length).toBe(20);
+      expect(container.textContent).toContain('Показано 20 з 30');
+      await act(async () => { intersect?.([{isIntersecting: true}]); });
+      expect(container.querySelectorAll('tbody tr').length).toBe(30);
+      expect(container.textContent).toContain('Показано 30 з 30');
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
 

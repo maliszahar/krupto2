@@ -22,6 +22,7 @@ vi.mock('../lib/api', async importOriginal => {
       protectivePlace: vi.fn(),
       protectiveCancel: vi.fn(),
       protectiveEvaluate: vi.fn(),
+      price: vi.fn(),
     },
   };
 });
@@ -185,5 +186,32 @@ describe('WalletPanel protective SL/TP (Stage 06 step 2)', () => {
 
     expect(mockedApi.protectiveCancel).toHaveBeenCalledWith('BNBUSDT');
     expect(container.textContent).toContain('Захисний ордер для BNBUSDT скасовано.');
+  });
+});
+
+describe('WalletPanel quick stop/take presets (0.1.48)', () => {
+  it('fills stop from Bid percent, take from Ask percent, steppers move by 0.5%', async () => {
+    mockedApi.price.mockResolvedValue({
+      symbol: 'PEPEUSDT', status: 'TIME_UNVERIFIED', price: '0.00000389',
+      bid: '0.00000388', ask: '0.00000389',
+    } as never);
+    await act(async () => { root.render(<WalletPanel activeSymbol="PEPEUSDT" />); });
+    expect(container.textContent).toContain('0.00000389 USDT');
+
+    const stopPreset = [...container.querySelectorAll<HTMLButtonElement>('button')]
+      .find(button => button.textContent === '-2%')!;
+    await act(async () => { stopPreset.click(); });
+    const stopInput = container.querySelector<HTMLInputElement>('input[aria-label="Стоп-лос для цієї купівлі"]')!;
+    expect(Number(stopInput.value)).toBeCloseTo(0.0000038024, 12);
+
+    const takePreset = [...container.querySelectorAll<HTMLButtonElement>('button')]
+      .find(button => button.textContent === '+5%')!;
+    await act(async () => { takePreset.click(); });
+    const takeInput = container.querySelector<HTMLInputElement>('input[aria-label="Тейк-профіт для цієї купівлі"]')!;
+    expect(Number(takeInput.value)).toBeCloseTo(0.0000040845, 12);
+
+    const plus = container.querySelector<HTMLButtonElement>('button[aria-label="Збільшити стоп-лос на 0,5%"]')!;
+    await act(async () => { plus.click(); });
+    expect(Number(stopInput.value)).toBeCloseTo(0.0000038024 * 1.005, 10);
   });
 });

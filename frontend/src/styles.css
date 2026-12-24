@@ -25,3 +25,13 @@
 .table-filters button.active{background:#1d3a5f;color:#fff;border-color:#3b6ea5}
 .table-filter-note{color:#7d93a9;font-size:12px;margin-left:auto}
 .table-more-row{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 4px 2px;color:#8fa3b8;font-size:12px}
+.wallet-stepper{display:flex;gap:6px;align-items:stretch}
+.wallet-stepper input{flex:1;min-width:0}
+.wallet-step-btn{min-width:36px;border:1px solid #2b3a4d;background:#141d29;color:#dbe7f3;border-radius:10px;cursor:pointer;font-size:15px;line-height:1}
+.wallet-step-btn:hover{border-color:#3b6ea5}
+.wallet-presets{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin:2px 0 8px}
+.wallet-presets span{color:#8fa3b8;font-size:12px}
+.wallet-presets button{border:1px solid #2b3a4d;background:#141d29;color:#9fb4c8;border-radius:999px;padding:4px 10px;font-size:12px;cursor:pointer}
+.wallet-presets button:hover:not(:disabled){color:#fff;border-color:#3b6ea5}
+.wallet-presets button:disabled{opacity:.45;cursor:default}
+.table-filter-sep{width:1px;height:18px;background:#2b3a4d;margin:0 4px;flex:none}

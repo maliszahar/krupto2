@@ -6,6 +6,17 @@ import { fmtPrice, freshnessLabel } from '../lib/presentation';
 const AMOUNT_PATTERN = /^\d+(\.\d+)?$/;
 // Українська десяткова кома в числових полях ("10,5") нормалізується в крапку до валідації.
 const normalizeAmount = (text: string) => text.trim().replace(',', '.');
+// Ціну для полів вводу форматуємо без експоненти й зайвих нулів (PEPE — крихітна).
+const formatPriceInput = (value: number): string => {
+  if (!Number.isFinite(value) || value <= 0) return '';
+  const raw = value < 0.01 ? value.toFixed(10) : value.toFixed(6);
+  return raw.replace(/\.?0+$/, '');
+};
+const pctPrice = (base: string | undefined, pct: number): string | null => {
+  const n = Number(base);
+  if (!Number.isFinite(n) || n <= 0) return null;
+  return formatPriceInput(n * (1 + pct / 100));
+};
 const PRESETS = ['100', '500', '1000'];
 const TRADE_SYMBOLS = ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'XRPUSDT'];
 
@@ -44,6 +55,11 @@ export function WalletPanel({symbols, activeSymbol, onTradeSymbolChange}: {
   );
   // Вибір монети тут одразу перемикає графік головної панелі: не треба
   // шукати ту саму монету двічі після повернення з гаманця (0.1.47).
+  const adjustPriceField = (current: string, apply: (v: string) => void, pct: number, fallback?: string) => {
+    const base = Number(normalizeAmount(current)) || Number(fallback);
+    if (!Number.isFinite(base) || base <= 0) return;
+    apply(formatPriceInput(base * (1 + pct / 100)));
+  };
   const setTradeSymbol = (value: string) => {
     const next = value.toUpperCase();
     setTradeSymbolState(next);
@@ -620,12 +636,32 @@ export function WalletPanel({symbols, activeSymbol, onTradeSymbolChange}: {
                 <div className="wallet-trade-row">
                   <label className="wallet-trade-field">
                     <span>Стоп-лос (необов'язково)</span>
-                    <input type="text" inputMode="decimal" value={buyStop} onChange={event => setBuyStop(event.target.value)} placeholder="необов'язково" aria-label="Стоп-лос для цієї купівлі" />
+                    <div className="wallet-stepper">
+                      <input type="text" inputMode="decimal" value={buyStop} onChange={event => setBuyStop(event.target.value)} placeholder="необов'язково" aria-label="Стоп-лос для цієї купівлі" />
+                      <button type="button" className="wallet-step-btn" aria-label="Зменшити стоп-лос на 0,5%" onClick={() => adjustPriceField(buyStop, setBuyStop, -0.5, prices[tradeSymbol]?.bid)}>−</button>
+                      <button type="button" className="wallet-step-btn" aria-label="Збільшити стоп-лос на 0,5%" onClick={() => adjustPriceField(buyStop, setBuyStop, 0.5, prices[tradeSymbol]?.bid)}>+</button>
+                    </div>
                   </label>
                   <label className="wallet-trade-field">
                     <span>Тейк-профіт (необов'язково)</span>
-                    <input type="text" inputMode="decimal" value={buyTp} onChange={event => setBuyTp(event.target.value)} placeholder="необов'язково" aria-label="Тейк-профіт для цієї купівлі" />
+                    <div className="wallet-stepper">
+                      <input type="text" inputMode="decimal" value={buyTp} onChange={event => setBuyTp(event.target.value)} placeholder="необов'язково" aria-label="Тейк-профіт для цієї купівлі" />
+                      <button type="button" className="wallet-step-btn" aria-label="Зменшити тейк-профіт на 0,5%" onClick={() => adjustPriceField(buyTp, setBuyTp, -0.5, prices[tradeSymbol]?.ask)}>−</button>
+                      <button type="button" className="wallet-step-btn" aria-label="Збільшити тейк-профіт на 0,5%" onClick={() => adjustPriceField(buyTp, setBuyTp, 0.5, prices[tradeSymbol]?.ask)}>+</button>
+                    </div>
                   </label>
+                </div>
+                <div className="wallet-presets">
+                  <span>Швидкий стоп від Bid:</span>
+                  {[-0.5, -1, -2, -5].map(pct => (
+                    <button type="button" key={pct} disabled={!prices[tradeSymbol]?.bid}
+                      onClick={() => { const v = pctPrice(prices[tradeSymbol]?.bid, pct); if (v) setBuyStop(v); }}>{pct}%</button>
+                  ))}
+                  <span>Швидкий тейк від Ask:</span>
+                  {[1, 2, 5, 10].map(pct => (
+                    <button type="button" key={pct} disabled={!prices[tradeSymbol]?.ask}
+                      onClick={() => { const v = pctPrice(prices[tradeSymbol]?.ask, pct); if (v) setBuyTp(v); }}>+{pct}%</button>
+                  ))}
                 </div>
                 <p className="wallet-price-hint">
                   Стоп має бути нижче ціни купівлі, тейк — вище. Коли стоп у цій купівлі вказано,
