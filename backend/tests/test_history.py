@@ -1,0 +1,126 @@
+"""Stage 07 step 1: history store invariants (closed-only, dedupe, gaps, checksums)."""
+import hashlib
+import json
+from datetime import datetime, timezone
+from pathlib import Path
+
+import pytest
+
+from backend.app.history import HistoryError, HistoryStore
+
+STEP = 60_000
+BASE = 1_700_000_100_000  # aligned to 1m grid: divisible by 60_000? verified below
+BASE = (BASE // STEP) * STEP
+RECEIVED = datetime.fromtimestamp((BASE + 10 * STEP) / 1000, tz=timezone.utc)
+
+
+def _candle(open_time: int, close: str = "100", volume: str = "10") -> dict:
+    return {
+        "open_time_ms": open_time,
+        "close_time_ms": open_time + STEP - 1,
+        "open": "99", "high": "101", "low": "98", "close": close, "volume": volume,
+    }
+
+
+def _store(tmp_path, **kwargs):
+    return HistoryStore(tmp_path, **kwargs)
+
+
+def test_append_closed_candles_and_status(tmp_path):
+    store = _store(tmp_path)
+    report = store.append_candles(
+        "BTCUSDT", "1m",
+        [_candle(BASE), _candle(BASE + STEP), _candle(BASE + 2 * STEP)],
+        received_at=RECEIVED,
+    )
+    assert report.added == 3
+    assert report.skipped_forming == 0
+    status = store.status()
+    entry = next(item for item in status["entries"]
+                 if item["symbol"] == "BTCUSDT" and item["interval"] == "1m")
+    assert entry["candles"] == 3
+    assert entry["first_open_time_ms"] == BASE
+    assert entry["last_open_time_ms"] == BASE + 2 * STEP
+    assert entry["gaps_total"] == 0
+    assert entry["checksum_ok"] is True
+    assert status["total_candles"] == 3
+    assert store.watermark("BTCUSDT", "1m") == BASE + 2 * STEP
+
+
+def test_forming_candle_is_never_stored(tmp_path):
+    store = _store(tmp_path)
+    future = BASE + 20 * STEP  # close_time >= received -> still forming at RECEIVED
+    report = store.append_candles("BTCUSDT", "1m", [_candle(future)], received_at=RECEIVED)
+    assert report.added == 0
+    assert report.skipped_forming == 1
+    assert store.watermark("BTCUSDT", "1m") is None
+
+
+def test_duplicates_and_conflicts_keep_first_record(tmp_path):
+    store = _store(tmp_path)
+    store.append_candles("BTCUSDT", "1m", [_candle(BASE, close="100")], received_at=RECEIVED)
+    report = store.append_candles(
+        "BTCUSDT", "1m",
+        [_candle(BASE, close="100"), _candle(BASE, close="100.5")],  # identical, then conflicting
+        received_at=RECEIVED,
+    )
+    assert report.added == 0
+    assert report.duplicates == 1
+    assert report.conflicts == 1
+    lines = (tmp_path / "history" / "BTCUSDT_1m.jsonl").read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 1
+    assert json.loads(lines[0])["close"] == "100"  # перший запис перемагає
+
+
+def test_gaps_are_detected_and_reported(tmp_path):
+    store = _store(tmp_path)
+    store.append_candles(
+        "ETHUSDT", "1m",
+        [_candle(BASE), _candle(BASE + STEP), _candle(BASE + 3 * STEP)],
+        received_at=RECEIVED,
+    )
+    entry = next(item for item in store.status()["entries"]
+                 if item["symbol"] == "ETHUSDT" and item["interval"] == "1m")
+    assert entry["gaps_total"] == 1
+    assert entry["gaps"] == [BASE + 2 * STEP]
+
+
+def test_manifest_checksum_detects_tampering(tmp_path):
+    store = _store(tmp_path)
+    store.append_candles("BTCUSDT", "1m", [_candle(BASE)], received_at=RECEIVED)
+    path = tmp_path / "history" / "BTCUSDT_1m.jsonl"
+    data = path.read_bytes()
+    entry = next(item for item in store.status()["entries"]
+                 if item["symbol"] == "BTCUSDT" and item["interval"] == "1m")
+    assert entry["sha256"] == hashlib.sha256(data).hexdigest()
+    path.write_bytes(data + b'{"tampered":true}\n')
+    status = store.status()
+    entry = next(item for item in status["entries"]
+                 if item["symbol"] == "BTCUSDT" and item["interval"] == "1m")
+    assert entry["checksum_ok"] is False
+    assert status["all_checksums_ok"] is False
+
+
+def test_disk_limit_refuses_batch_wholesale(tmp_path):
+    store = _store(tmp_path, disk_limit_bytes=10)
+    with pytest.raises(HistoryError):
+        store.append_candles("BTCUSDT", "1m", [_candle(BASE)], received_at=RECEIVED)
+    assert not (tmp_path / "history" / "BTCUSDT_1m.jsonl").exists()
+
+
+def test_off_grid_or_bad_ohlc_rejected(tmp_path):
+    store = _store(tmp_path)
+    with pytest.raises(HistoryError):
+        store.append_candles("BTCUSDT", "1m", [_candle(BASE + 1)], received_at=RECEIVED)
+    bad = _candle(BASE)
+    bad["high"] = "1"  # high below open/close range
+    with pytest.raises(HistoryError):
+        store.append_candles("BTCUSDT", "1m", [bad], received_at=RECEIVED)
+
+
+def test_corrupt_manifest_raises_instead_of_reset(tmp_path):
+    store = _store(tmp_path)
+    store.append_candles("BTCUSDT", "1m", [_candle(BASE)], received_at=RECEIVED)
+    Path(tmp_path / "history" / "manifest.json").write_text("{broken", encoding="utf-8")
+    with pytest.raises(HistoryError):
+        _store(tmp_path).status()

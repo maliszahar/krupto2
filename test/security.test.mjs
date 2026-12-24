@@ -11,7 +11,7 @@ import { createServer } from 'vite';
 import { buildDevCommands, buildViteServerOptions, getLocalDevUrl } from '../scripts/dev-config.mjs';
 
 const require = createRequire(import.meta.url);
-const { isAllowedApiRoute, isAllowedPostApiRoute, isAllowedWalletPostBody, isAllowedRiskPostBody, isAllowedProtectivePostBody, isAllowedNavigation, restartDelayMs, buildDevelopmentCsp, parseUvicornBoundPort, readinessMatchesSpawnedProcess, readinessRequestSignature, readinessResponseProof, verifyBackendReadiness, formatLocalApiError } = require('../desktop/security.cjs');
+const { isAllowedApiRoute, isAllowedPostApiRoute, isAllowedWalletPostBody, isAllowedRiskPostBody, isAllowedProtectivePostBody, isAllowedHistoryPostBody, isAllowedNavigation, restartDelayMs, buildDevelopmentCsp, parseUvicornBoundPort, readinessMatchesSpawnedProcess, readinessRequestSignature, readinessResponseProof, verifyBackendReadiness, formatLocalApiError } = require('../desktop/security.cjs');
 const { requestLocalBackend } = require('../desktop/local-backend.cjs');
 const { registerSingleInstance } = require('../desktop/single-instance.cjs');
 const { waitForBoundPort } = require('../desktop/process-ready.cjs');
@@ -222,6 +222,20 @@ test('protective POST bodies must contain exactly the expected fields', () => {
   assert.equal(isAllowedProtectivePostBody('/api/protective/evaluate', {}), true);
   assert.equal(isAllowedProtectivePostBody('/api/protective/evaluate', { symbol: 'BTCUSDT' }), false);
   assert.equal(isAllowedProtectivePostBody('/api/protective/evaluate', null), false);
+});
+
+test('history routes (Stage 07) follow the same IPC allowlist pattern', () => {
+  assert.equal(isAllowedApiRoute('/api/history/status'), true);
+  assert.equal(isAllowedPostApiRoute('/api/history/backfill'), true);
+  assert.equal(isAllowedPostApiRoute('/api/history/status'), false);
+  assert.equal(isAllowedApiRoute('/api/history/backfill'), false);
+  assert.equal(isAllowedHistoryPostBody('/api/history/backfill', { symbol: 'ALL', interval: '1m' }), true);
+  assert.equal(isAllowedHistoryPostBody('/api/history/backfill', { symbol: 'BTCUSDT', interval: '15m' }), true);
+  assert.equal(isAllowedHistoryPostBody('/api/history/backfill', { symbol: 'BTCUSDT', interval: '1h' }), true);
+  assert.equal(isAllowedHistoryPostBody('/api/history/backfill', { symbol: 'DOGEUSDT', interval: '1m' }), false);
+  assert.equal(isAllowedHistoryPostBody('/api/history/backfill', { symbol: 'BTCUSDT', interval: '3m' }), false);
+  assert.equal(isAllowedHistoryPostBody('/api/history/backfill', { symbol: 'BTCUSDT', interval: '1m', full: true }), false);
+  assert.equal(isAllowedHistoryPostBody('/api/history/backfill', null), false);
 });
 
 test('local API errors show actionable validation messages instead of generic server details', () => {

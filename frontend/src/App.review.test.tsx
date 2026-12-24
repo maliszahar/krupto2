@@ -13,6 +13,8 @@ vi.mock('./lib/api', async importOriginal => {
       prices: vi.fn(),
       candles: vi.fn(),
       system: vi.fn(),
+      historyStatus: vi.fn(),
+      historyBackfill: vi.fn(),
     },
   };
 });
@@ -74,6 +76,16 @@ beforeEach(() => {
     poll_interval_seconds: 5, stale_after_seconds: 30,
   });
   mockedApi.candles.mockResolvedValue(candleSnapshot([candle(1797848160)]));
+  mockedApi.historyStatus.mockResolvedValue({
+    entries: [{ symbol: 'BTCUSDT', interval: '1m', candles: 1500, first_open_time_ms: 1, last_open_time_ms: 2, gaps_total: 0, gaps: [], conflicts: 0, bytes: 2048, sha256: 'x', checksum_ok: true }],
+    total_candles: 1500, total_bytes: 2048, disk_limit_bytes: 536870912,
+    all_checksums_ok: true, supported_intervals: ['15m', '1h', '1m'], last_error: null,
+  } as never);
+  mockedApi.historyBackfill.mockResolvedValue({
+    interval: '1m',
+    results: [{ symbol: 'BTCUSDT', added: 10, duplicates: 0, conflicts: 0, skipped_forming: 0, reached_latest: true, last_open_time_ms: 3 }],
+    failed: [], source: 'test',
+  } as never);
 });
 afterEach(async () => {
   await act(async () => { root.unmount(); });
@@ -226,5 +238,20 @@ describe('topbar system summary (0.1.23)', () => {
     // Окрему текстову пігулку підключення праворуч прибрано за проханням користувача (0.1.25).
     expect(container.querySelector('.top-right .connection')).toBeNull();
     expect(container.querySelector('.system-compact-rows')?.textContent).toContain('Binance API');
+  });
+});
+
+describe('history block on dashboard (Stage 07 step 1)', () => {
+  it('shows stored 1m candle count and collects history on button click', async () => {
+    await renderApp();
+    expect(container.textContent).toContain('Історія свічок 1m:');
+    expect(container.textContent).toContain('1,500 свічок');
+
+    const button = [...container.querySelectorAll<HTMLButtonElement>('button')]
+      .find(item => item.textContent?.includes('Завантажити історію'));
+    expect(button).toBeTruthy();
+    await act(async () => { button!.click(); });
+    expect(mockedApi.historyBackfill).toHaveBeenCalledWith('ALL', '1m');
+    expect(container.textContent).toContain('Завантажено свічок 1m: +10');
   });
 });

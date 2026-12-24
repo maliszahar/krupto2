@@ -36,6 +36,8 @@ from .market import (
     UnsupportedSymbolError,
 )
 from .fee_engine import FeePolicy
+from .history import INTERVALS_MS as HISTORY_INTERVALS_MS
+from .history import HistoryError, HistoryStore
 from .protective import ProtectiveError, ProtectiveOrder, ProtectiveStore, new_order, position_risk_usdt
 from .risk import RiskConfig, RiskError, RiskStore, daily_loss_fraction, drawdown_fraction, evaluate_entry
 from .wallet import (
@@ -102,7 +104,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         await service.client.close()
 
 
-app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.1.25", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.1.26", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=list(ALLOWED_ORIGINS),
@@ -155,6 +157,20 @@ def _get_protective_store() -> ProtectiveStore:
             if _protective_store is None:
                 _protective_store = ProtectiveStore(default_data_dir() / "protective.json")
     return _protective_store
+
+
+# --- Історія свічок (Stage 07, крок 1) ---
+_history_store: HistoryStore | None = None
+_history_lock = threading.Lock()
+
+
+def _get_history_store() -> HistoryStore:
+    global _history_store
+    if _history_store is None:
+        with _history_lock:
+            if _history_store is None:
+                _history_store = HistoryStore(default_data_dir())
+    return _history_store
 
 
 class WalletInitializeRequest(BaseModel):
@@ -269,7 +285,7 @@ async def local_session_guard(request: Request, call_next):
 
 @app.get("/api/health")
 async def health():
-    return {"status": "ok", "app": "Crypto AI Scalper Pro  2 Z", "version": "0.1.25", "trading_mode": "PAPER_ONLY"}
+    return {"status": "ok", "app": "Crypto AI Scalper Pro  2 Z", "version": "0.1.26", "trading_mode": "PAPER_ONLY"}
 
 
 @app.get("/api/system/readiness")
@@ -416,6 +432,7 @@ async def price(symbol: str):
 async def candles(symbol: str, interval: str = Query("1m"), limit: int = Query(100, ge=10, le=500)):
     try:
         snapshot = await service.client._get_candle_snapshot(symbol.upper(), interval, limit)
+        _persist_chart_candles(symbol.upper(), interval, snapshot.get("candles") or [])
         return {
             "symbol": symbol.upper(),
             "interval": interval,
@@ -1136,3 +1153,130 @@ async def protective_evaluate():
             pass  # позиція вже закрита; evaluate прибере залишок наступного разу
         executed.append({"symbol": order.symbol, "trigger": trigger, "trade": _trade_payload(result)})
     return {"executed": executed, "failed": failed, "cleaned": cleaned, "mode": "PAPER_ONLY"}
+
+
+# --- Історія свічок: API (Stage 07, крок 1) ---
+
+def _persist_chart_candles(symbol: str, interval: str, candles) -> None:
+    """Best-effort capture of closed chart candles into the history store.
+
+    The chart must never break because of storage: failures are recorded
+    in history status (`last_error`) instead of failing the request.
+    Only candles the server-time snapshot already classified as closed
+    are persisted, and the store re-checks close_time < received time.
+    """
+    if interval not in HISTORY_INTERVALS_MS or not candles:
+        return
+    try:
+        step = HISTORY_INTERVALS_MS[interval]
+        records = []
+        for candle in candles:
+            if not candle.get("closed"):
+                continue
+            open_time = int(candle["event_time_ms"])
+            records.append({
+                "open_time_ms": open_time,
+                "close_time_ms": open_time + step - 1,
+                "open": candle["open"],
+                "high": candle["high"],
+                "low": candle["low"],
+                "close": candle["close"],
+                "volume": candle["volume"],
+            })
+        if records:
+            _get_history_store().append_candles(symbol, interval, records)
+    except Exception:
+        pass  # статус історії чесно покаже last_error при наступному запиті
+
+
+class HistoryBackfillRequest(BaseModel):
+    symbol: str
+    interval: str
+
+
+_BACKFILL_INITIAL_CANDLES = 1500
+_BACKFILL_MAX_PAGES = 20
+
+
+@app.get("/api/history/status")
+async def history_status():
+    try:
+        return _get_history_store().status()
+    except (HistoryError, OSError) as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+async def _backfill_symbol(store: HistoryStore, symbol: str, interval: str) -> dict:
+    step = HISTORY_INTERVALS_MS[interval]
+    now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+    watermark = store.watermark(symbol, interval)
+    start = watermark + step if watermark is not None else now_ms - step * _BACKFILL_INITIAL_CANDLES
+    start = (start // step) * step
+    added_total = duplicates_total = conflicts_total = skipped_total = 0
+    reached_latest = False
+    for _page_index in range(_BACKFILL_MAX_PAGES):
+        page = await service.fetch_history_page(symbol, interval, start, 1000)
+        if not page:
+            reached_latest = True
+            break
+        report = store.append_candles(symbol, interval, page)
+        added_total += report.added
+        duplicates_total += report.duplicates
+        conflicts_total += report.conflicts
+        skipped_total += report.skipped_forming
+        last_open = int(page[-1]["open_time_ms"])
+        start = last_open + step
+        if len(page) < 1000 or last_open + step > now_ms - step:
+            reached_latest = True
+            break
+    return {
+        "symbol": symbol,
+        "added": added_total,
+        "duplicates": duplicates_total,
+        "conflicts": conflicts_total,
+        "skipped_forming": skipped_total,
+        "reached_latest": reached_latest,
+        "last_open_time_ms": store.watermark(symbol, interval),
+    }
+
+
+@app.post("/api/history/backfill")
+async def history_backfill(payload: HistoryBackfillRequest):
+    symbol = payload.symbol.strip().upper()
+    interval = payload.interval.strip()
+    if symbol != "ALL" and symbol not in SYMBOLS:
+        raise HTTPException(status_code=400, detail=f"Непідтримуваний символ: {payload.symbol!r}.")
+    if interval not in HISTORY_INTERVALS_MS:
+        raise HTTPException(
+            status_code=422,
+            detail="Інтервал історії підтримується лише 1m, 15m або 1h (Stage 07 крок 1).",
+        )
+    store = _get_history_store()
+    targets = list(SYMBOLS) if symbol == "ALL" else [symbol]
+    results: list[dict] = []
+    failed: list[dict] = []
+    for target in targets:
+        try:
+            results.append(await _backfill_symbol(store, target, interval))
+        except BinanceRateLimitError as exc:
+            if symbol != "ALL":
+                raise HTTPException(
+                    status_code=503, detail=str(exc),
+                    headers={"Retry-After": str(exc.retry_after_seconds)},
+                ) from exc
+            failed.append({"symbol": target, "detail": str(exc)})
+        except (HistoryError, OSError) as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        except (httpx.HTTPError, BinanceAPIError, KeyError, TypeError, ValueError):
+            if symbol != "ALL":
+                raise HTTPException(
+                    status_code=503,
+                    detail="Не вдалося отримати історію свічок із Binance для цієї монети.",
+                )
+            failed.append({"symbol": target, "detail": "Не вдалося отримати історію свічок із Binance."})
+    return {
+        "interval": interval,
+        "results": results,
+        "failed": failed,
+        "source": "Binance Spot public klines",
+    }

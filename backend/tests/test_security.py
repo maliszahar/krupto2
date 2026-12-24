@@ -258,5 +258,6 @@ def test_binance_client_has_only_public_read_methods():
     from backend.app.market import BinancePublicClient
 
     public_methods = {name for name in vars(BinancePublicClient) if not name.startswith("_")}
-    assert public_methods == {"close", "get_ticker", "get_candles"}
+    # get_klines_page (Stage 07) — лише читання публічних klines, без жодних дій:
+    assert public_methods == {"close", "get_ticker", "get_candles", "get_klines_page"}
     assert not any("order" in name.lower() or "trade" in name.lower() for name in public_methods)

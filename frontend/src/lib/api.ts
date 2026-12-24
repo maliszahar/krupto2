@@ -135,6 +135,37 @@ export type ProtectiveStatus = {
   orders: ProtectiveOrderInfo[];
   mode: string;
 };
+export type HistoryEntry = {
+  symbol: string;
+  interval: string;
+  candles: number;
+  first_open_time_ms: number | null;
+  last_open_time_ms: number | null;
+  gaps_total: number;
+  gaps: number[];
+  conflicts: number;
+  bytes: number;
+  sha256: string | null;
+  checksum_ok: boolean;
+};
+export type HistoryStatus = {
+  entries: HistoryEntry[];
+  total_candles: number;
+  total_bytes: number;
+  disk_limit_bytes: number;
+  all_checksums_ok: boolean;
+  supported_intervals: string[];
+  last_error: string | null;
+};
+export type HistoryBackfillResult = {
+  interval: string;
+  results: {
+    symbol: string; added: number; duplicates: number; conflicts: number;
+    skipped_forming: number; reached_latest: boolean; last_open_time_ms: number | null;
+  }[];
+  failed: { symbol: string; detail: string }[];
+  source: string;
+};
 export type ProtectiveEvaluateResult = {
   executed: { symbol: string; trigger: string; trade: PaperTradeResult }[];
   failed: { symbol: string; detail: string }[];
@@ -208,6 +239,9 @@ export const api = {
     }),
   protectiveCancel: (symbol:string) => post<{symbol:string;removed:boolean;mode:string}>('/api/protective/cancel', {symbol}),
   protectiveEvaluate: () => post<ProtectiveEvaluateResult>('/api/protective/evaluate', {}),
+  historyStatus: () => get<HistoryStatus>('/api/history/status'),
+  historyBackfill: (symbol:string, interval:string) =>
+    post<HistoryBackfillResult>('/api/history/backfill', {symbol, interval}),
 };
 export function fmt(value: string | number | null | undefined, digits=2) {
   if (value === null || value === undefined || value === '') return '—';

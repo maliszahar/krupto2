@@ -1,0 +1,338 @@
+"""Point-in-time candle history store (Stage 07, step 1).
+
+Append-only JSONL files, one per (symbol, interval), under the wallet data
+directory: ``history/BTCUSDT_1m.jsonl`` etc. Invariants:
+
+- Only *closed* candles are persisted (close_time < received_at). The
+  still-forming candle is never stored, so later training features cannot
+  silently repaint history (no look-ahead through restated candles).
+- Every record carries ``received_at`` (when we fetched it) next to the
+  exchange ``open_time_ms`` — point-in-time provenance.
+- Re-delivery of the same open_time is deduplicated; a *different* payload
+  for an already stored open_time is a conflict: the first record wins and
+  the conflict is counted in the manifest, never silently overwritten.
+- Gaps (missing grid steps between first and last stored candle) are
+  computed and reported honestly.
+- ``manifest.json`` holds per-file line counts and SHA-256 of the JSONL
+  bytes; status verification recomputes the digest so tampering or
+  truncation is visible instead of hidden.
+- A byte limit guards the disk: a batch that would exceed it is refused
+  wholesale with HistoryError; nothing is partially appended.
+
+Parquet conversion is a later substep (when ML training needs columnar
+reads); JSONL keeps step 1 dependency-free and auditable by eye.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import threading
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation
+from pathlib import Path
+
+from .market import SYMBOLS
+
+# Supported history intervals for step 1 (chart-only intervals stay chart-only).
+INTERVALS_MS: dict[str, int] = {"1m": 60_000, "15m": 900_000, "1h": 3_600_000}
+DEFAULT_DISK_LIMIT_BYTES = 512 * 1024 * 1024
+MAX_STORED_GAPS = 1000
+
+
+class HistoryError(ValueError):
+    """History store is corrupt, over its disk limit, or given bad candles."""
+
+
+@dataclass(frozen=True, slots=True)
+class AppendReport:
+    added: int = 0
+    duplicates: int = 0
+    conflicts: int = 0
+    skipped_forming: int = 0
+
+
+def _decimal_text(value: object) -> str:
+    number = Decimal(str(value))
+    if not number.is_finite():
+        raise InvalidOperation("non-finite")
+    return format(number, "f")
+
+
+@dataclass(slots=True)
+class _FileIndex:
+    records: dict[int, tuple[str, str, str, str, str]]  # open_time -> (o,h,l,c,v) texts
+    conflicts: int = 0
+
+
+class HistoryStore:
+    def __init__(self, data_dir: str | Path, *, disk_limit_bytes: int = DEFAULT_DISK_LIMIT_BYTES) -> None:
+        self._root = Path(data_dir).expanduser() / "history"
+        self._disk_limit_bytes = disk_limit_bytes
+        self._lock = threading.RLock()
+        self._indexes: dict[str, _FileIndex] = {}
+        self.last_error: str | None = None
+
+    # -- paths / manifest -------------------------------------------------
+
+    def _file_for(self, symbol: str, interval: str) -> Path:
+        return self._root / f"{symbol}_{interval}.jsonl"
+
+    def _manifest_path(self) -> Path:
+        return self._root / "manifest.json"
+
+    def _load_manifest(self) -> dict:
+        path = self._manifest_path()
+        if not path.exists():
+            return {"v": 1, "files": {}}
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            if raw.get("v") != 1 or not isinstance(raw.get("files"), dict):
+                raise HistoryError("Маніфест історії має невідомий формат.")
+            return raw
+        except HistoryError:
+            raise
+        except (ValueError, OSError) as exc:
+            raise HistoryError(
+                "Файл маніфесту історії (manifest.json) пошкоджено; історію не скинуто мовчки."
+            ) from exc
+
+    def _save_manifest(self, manifest: dict) -> None:
+        self._root.mkdir(parents=True, exist_ok=True)
+        tmp_path = self._manifest_path().with_suffix(".json.tmp")
+        tmp_path.write_text(json.dumps(manifest, indent=2, sort_keys=True), encoding="utf-8")
+        os.replace(tmp_path, self._manifest_path())
+
+    # -- index loading -----------------------------------------------------
+
+    def _index_for(self, symbol: str, interval: str) -> _FileIndex:
+        key = f"{symbol}_{interval}"
+        index = self._indexes.get(key)
+        if index is not None:
+            return index
+        index = _FileIndex(records={})
+        path = self._file_for(symbol, interval)
+        if path.exists():
+            try:
+                for line_no, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
+                    if not line.strip():
+                        continue
+                    record = json.loads(line)
+                    open_time = int(record["open_time_ms"])
+                    index.records[open_time] = (
+                        str(record["open"]), str(record["high"]), str(record["low"]),
+                        str(record["close"]), str(record["volume"]),
+                    )
+            except (ValueError, KeyError, TypeError, OSError) as exc:
+                raise HistoryError(
+                    f"Файл історії {path.name} пошкоджено (рядок {line_no}); запис зупинено."
+                ) from exc
+        self._indexes[key] = index
+        return index
+
+    # -- validation --------------------------------------------------------
+
+    def _validate_candle(self, symbol: str, interval: str, candle: dict, received_ms: int) -> dict | None:
+        """Return a normalized record, or None for a still-forming candle."""
+        step = INTERVALS_MS[interval]
+        try:
+            open_time = int(candle["open_time_ms"])
+            close_time = int(candle["close_time_ms"])
+            open_text = _decimal_text(candle["open"])
+            high_text = _decimal_text(candle["high"])
+            low_text = _decimal_text(candle["low"])
+            close_text = _decimal_text(candle["close"])
+            volume_text = _decimal_text(candle["volume"])
+        except (KeyError, TypeError, ValueError, InvalidOperation) as exc:
+            raise HistoryError(f"Некоректна свічка для {symbol} {interval}: {exc}") from exc
+        if open_time % step != 0 or close_time - open_time + 1 != step:
+            raise HistoryError(f"Свічка {symbol} {interval} поза часовою сіткою або з хибною тривалістю.")
+        if close_time >= received_ms:
+            return None  # ще формується — не зберігаємо (захист від перемальовування)
+        open_v, high_v, low_v, close_v = (Decimal(open_text), Decimal(high_text),
+                                          Decimal(low_text), Decimal(close_text))
+        if min(open_v, high_v, low_v, close_v) <= 0 or Decimal(volume_text) < 0 \
+                or low_v > min(open_v, close_v) or high_v < max(open_v, close_v) or high_v < low_v:
+            raise HistoryError(f"Свічка {symbol} {interval} на {open_time} порушує OHLC межі.")
+        return {
+            "symbol": symbol,
+            "interval": interval,
+            "open_time_ms": open_time,
+            "close_time_ms": close_time,
+            "open": open_text,
+            "high": high_text,
+            "low": low_text,
+            "close": close_text,
+            "volume": volume_text,
+            "received_at": datetime.fromtimestamp(received_ms / 1000, tz=timezone.utc).isoformat(),
+        }
+
+    # -- append ------------------------------------------------------------
+
+    def append_candles(self, symbol: str, interval: str, candles,
+                       received_at: datetime | None = None) -> AppendReport:
+        if symbol not in SYMBOLS:
+            raise HistoryError(f"Непідтримуваний символ історії: {symbol!r}.")
+        if interval not in INTERVALS_MS:
+            raise HistoryError(f"Непідтримуваний інтервал історії: {interval!r}.")
+        moment = received_at or datetime.now(timezone.utc)
+        if moment.tzinfo is None:
+            moment = moment.replace(tzinfo=timezone.utc)
+        received_ms = int(moment.timestamp() * 1000)
+
+        with self._lock:
+            try:
+                report = self._append_locked(symbol, interval, candles, received_ms)
+                self.last_error = None
+                return report
+            except (HistoryError, OSError) as exc:
+                self.last_error = str(exc)
+                raise
+
+    def _append_locked(self, symbol: str, interval: str, candles, received_ms: int) -> AppendReport:
+        index = self._index_for(symbol, interval)
+        new_records: list[dict] = []
+        added = duplicates = conflicts = skipped = 0
+        pending: dict[int, tuple[str, str, str, str, str]] = {}
+        for candle in candles:
+            record = self._validate_candle(symbol, interval, candle, received_ms)
+            if record is None:
+                skipped += 1
+                continue
+            payload = (record["open"], record["high"], record["low"], record["close"], record["volume"])
+            open_time = record["open_time_ms"]
+            existing = pending.get(open_time, index.records.get(open_time))
+            if existing is not None:
+                if existing == payload:
+                    duplicates += 1
+                else:
+                    conflicts += 1  # перший запис перемагає; конфлікт рахується в маніфесті
+                continue
+            pending[open_time] = payload
+            new_records.append(record)
+            added += 1
+        if conflicts:
+            index.conflicts += conflicts
+        if not new_records:
+            return AppendReport(added=0, duplicates=duplicates, conflicts=conflicts, skipped_forming=skipped)
+
+        lines = "".join(json.dumps(record, separators=(",", ":"), sort_keys=True) + "\n"
+                        for record in new_records)
+        encoded = lines.encode("utf-8")
+        manifest = self._load_manifest()
+        current_total = self._total_bytes_locked(manifest)
+        if current_total + len(encoded) > self._disk_limit_bytes:
+            raise HistoryError(
+                f"Ліміт диска історії ({self._disk_limit_bytes} байт) було б перевищено; "
+                "пакет не записано. Звільніть місце або розширте ліміт налаштуванням."
+            )
+        self._root.mkdir(parents=True, exist_ok=True)
+        path = self._file_for(symbol, interval)
+        with path.open("a", encoding="utf-8") as handle:
+            handle.write(lines)
+        for record in new_records:
+            index.records[record["open_time_ms"]] = (
+                record["open"], record["high"], record["low"], record["close"], record["volume"],
+            )
+        self._refresh_manifest_entry(manifest, symbol, interval, index)
+        self._save_manifest(manifest)
+        return AppendReport(added=added, duplicates=duplicates, conflicts=conflicts, skipped_forming=skipped)
+
+    def _total_bytes_locked(self, manifest: dict) -> int:
+        total = 0
+        for entry in manifest["files"].values():
+            total += int(entry.get("bytes", 0))
+        return total
+
+    def _refresh_manifest_entry(self, manifest: dict, symbol: str, interval: str, index: _FileIndex) -> None:
+        key = f"{symbol}_{interval}"
+        path = self._file_for(symbol, interval)
+        data = path.read_bytes() if path.exists() else b""
+        times = sorted(index.records)
+        gaps: list[int] = []
+        gaps_total = 0
+        if len(times) >= 2:
+            step = INTERVALS_MS[interval]
+            expected = times[0] + step
+            for open_time in times[1:]:
+                while expected < open_time:
+                    gaps_total += 1
+                    if len(gaps) < MAX_STORED_GAPS:
+                        gaps.append(expected)
+                    expected += step
+                expected = open_time + step
+        manifest["files"][key] = {
+            "symbol": symbol,
+            "interval": interval,
+            "candles": len(times),
+            "first_open_time_ms": times[0] if times else None,
+            "last_open_time_ms": times[-1] if times else None,
+            "gaps_total": gaps_total,
+            "gaps": gaps,
+            "conflicts": index.conflicts,
+            "bytes": len(data),
+            "sha256": hashlib.sha256(data).hexdigest(),
+            "updated_at": datetime.now(timezone.utc).isoformat(),
+        }
+
+    # -- queries -------------------------------------------------------------
+
+    def watermark(self, symbol: str, interval: str) -> int | None:
+        """Latest stored open_time (ms) for backfill resume, or None."""
+        with self._lock:
+            index = self._index_for(symbol, interval)
+            return max(index.records) if index.records else None
+
+    def status(self) -> dict:
+        with self._lock:
+            try:
+                manifest = self._load_manifest()
+            except HistoryError as exc:
+                self.last_error = str(exc)
+                raise
+            entries = []
+            total_candles = 0
+            total_bytes = 0
+            all_checksums_ok = True
+            for symbol in SYMBOLS:
+                for interval in INTERVALS_MS:
+                    key = f"{symbol}_{interval}"
+                    entry = manifest["files"].get(key)
+                    path = self._file_for(symbol, interval)
+                    if entry is None:
+                        entries.append({
+                            "symbol": symbol, "interval": interval, "candles": 0,
+                            "first_open_time_ms": None, "last_open_time_ms": None,
+                            "gaps_total": 0, "gaps": [], "conflicts": 0,
+                            "bytes": 0, "sha256": None, "checksum_ok": True,
+                        })
+                        continue
+                    data = path.read_bytes() if path.exists() else b""
+                    checksum_ok = hashlib.sha256(data).hexdigest() == entry.get("sha256")
+                    all_checksums_ok = all_checksums_ok and checksum_ok
+                    total_candles += int(entry.get("candles", 0))
+                    total_bytes += int(entry.get("bytes", 0))
+                    entries.append({
+                        "symbol": symbol, "interval": interval,
+                        "candles": int(entry.get("candles", 0)),
+                        "first_open_time_ms": entry.get("first_open_time_ms"),
+                        "last_open_time_ms": entry.get("last_open_time_ms"),
+                        "gaps_total": int(entry.get("gaps_total", 0)),
+                        "gaps": list(entry.get("gaps", []))[:MAX_STORED_GAPS],
+                        "conflicts": int(entry.get("conflicts", 0)),
+                        "bytes": int(entry.get("bytes", 0)),
+                        "sha256": entry.get("sha256"),
+                        "checksum_ok": checksum_ok,
+                    })
+            if self.last_error is None and not all_checksums_ok:
+                self.last_error = "Контрольна сума файлу історії не збігається з маніфестом."
+            return {
+                "entries": entries,
+                "total_candles": total_candles,
+                "total_bytes": total_bytes,
+                "disk_limit_bytes": self._disk_limit_bytes,
+                "all_checksums_ok": all_checksums_ok,
+                "supported_intervals": sorted(INTERVALS_MS),
+                "last_error": self.last_error,
+            }

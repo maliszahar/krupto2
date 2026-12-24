@@ -393,6 +393,63 @@ class BinancePublicClient:
         snapshot = await self._get_candle_snapshot(symbol, interval, limit)
         return snapshot["candles"]
 
+    async def get_klines_page(self, symbol: str, interval: str, start_time_ms: int,
+                              limit: int = 1000) -> list[dict[str, Any]]:
+        """One raw klines page for history backfill (Stage 07, step 1).
+
+        Unlike the chart snapshot this tolerates gaps between rows (the
+        history store detects and reports them honestly) but keeps the
+        same per-row sanity validation and ascending-order requirement.
+        """
+        if symbol not in SYMBOLS:
+            raise UnsupportedSymbolError("Невідома монета.")
+        interval_ms = INTERVAL_MILLISECONDS.get(interval)
+        if interval_ms is None:
+            raise UnsupportedSymbolError("Цей таймфрейм ще не підтримується.")
+        page_limit = min(max(int(limit), 1), 1000)
+        response = await self._get(
+            "/api/v3/klines",
+            params={"symbol": symbol, "interval": interval,
+                    "startTime": int(start_time_ms), "limit": page_limit},
+        )
+        try:
+            rows = response.json()
+        except (ValueError, TypeError) as exc:
+            raise BinanceAPIError("Binance повернув пошкоджений набір свічок.") from exc
+        if not isinstance(rows, list):
+            raise BinanceAPIError("Binance повернув некоректний набір свічок.")
+        result: list[dict[str, Any]] = []
+        previous_open_time_ms: int | None = None
+        for index, row in enumerate(rows):
+            if not isinstance(row, list) or len(row) < 7:
+                raise BinanceAPIError(f"Binance повернув неповний запис свічки #{index}.")
+            open_time_ms = _timestamp_ms(row[0], f"history[{index}].open_time")
+            close_time_ms = _timestamp_ms(row[6], f"history[{index}].close_time")
+            if open_time_ms % interval_ms != 0:
+                raise BinanceAPIError(f"Binance повернув свічку #{index} поза часовою сіткою.")
+            if close_time_ms <= open_time_ms or close_time_ms - open_time_ms + 1 != interval_ms:
+                raise BinanceAPIError(f"Binance повернув некоректну тривалість свічки #{index}.")
+            if previous_open_time_ms is not None and open_time_ms <= previous_open_time_ms:
+                raise BinanceAPIError("Binance повернув дублікати або немонотонний порядок свічок.")
+            previous_open_time_ms = open_time_ms
+            open_price = decimal_value(row[1], f"history[{index}].open", positive=True)
+            high = decimal_value(row[2], f"history[{index}].high", positive=True)
+            low = decimal_value(row[3], f"history[{index}].low", positive=True)
+            close = decimal_value(row[4], f"history[{index}].close", positive=True)
+            volume = decimal_value(row[5], f"history[{index}].volume", non_negative=True)
+            if low > min(open_price, close) or high < max(open_price, close) or high < low:
+                raise BinanceAPIError(f"Binance повернув порушені OHLC межі свічки #{index}.")
+            result.append({
+                "open_time_ms": open_time_ms,
+                "close_time_ms": close_time_ms,
+                "open": decimal_text(open_price),
+                "high": decimal_text(high),
+                "low": decimal_text(low),
+                "close": decimal_text(close),
+                "volume": decimal_text(volume),
+            })
+        return result
+
 
 class MarketService:
     def __init__(
@@ -441,6 +498,13 @@ class MarketService:
             if isinstance(exc, (BinanceRateLimitError, InstrumentNotTradingError, StaleMarketDataError)):
                 raise
             raise BinanceAPIError("Не вдалося отримати перевірене числове значення з Binance.") from exc
+
+    async def fetch_history_page(self, symbol: str, interval: str, start_time_ms: int,
+                                 limit: int = 1000) -> list[dict[str, Any]]:
+        """History page for Stage 07 backfill; errors propagate to the API layer."""
+        if symbol not in SYMBOLS:
+            raise UnsupportedSymbolError("Невідома монета.")
+        return await self.client.get_klines_page(symbol, interval, start_time_ms, limit)
 
     async def snapshot(self) -> dict[str, Any]:
         results = await asyncio.gather(*(self.ticker(symbol) for symbol in SYMBOLS), return_exceptions=True)

@@ -13,6 +13,7 @@ const ALLOWED_API_ROUTES = [
   /^\/api\/wallet\/status$/,
   /^\/api\/risk\/status$/,
   /^\/api\/protective\/status$/,
+  /^\/api\/history\/status$/,
 ];
 
 // Дозволені POST лише для віртуального paper-гаманця (Stage 05):
@@ -28,6 +29,7 @@ const ALLOWED_POST_API_ROUTES = [
   /^\/api\/protective\/orders$/,
   /^\/api\/protective\/cancel$/,
   /^\/api\/protective\/evaluate$/,
+  /^\/api\/history\/backfill$/,
 ];
 
 const RISK_EMERGENCY_ACTIONS = new Set([
@@ -107,6 +109,16 @@ function isAllowedWalletPostBody(route, body) {
       && WALLET_KEY_PATTERN.test(body.idempotency_key ?? '');
   }
   return false;
+}
+
+// Тіло POST добору історії (Stage 07): символ або ALL + інтервал 1m/15m/1h.
+function isAllowedHistoryPostBody(route, body) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return false;
+  if (route !== '/api/history/backfill') return false;
+  const keys = Object.keys(body).sort().join(',');
+  return keys === 'interval,symbol'
+    && /^(ALL|BTCUSDT|ETHUSDT|SOLUSDT|BNBUSDT|XRPUSDT)$/.test(body.symbol ?? '')
+    && /^(1m|15m|1h)$/.test(body.interval ?? '');
 }
 
 function isAllowedApiRoute(route, method = 'GET') {
@@ -206,4 +218,4 @@ function restartDelayMs(attemptIndex) {
   return Math.min(16000, 1000 * (2 ** attemptIndex));
 }
 
-module.exports = { isAllowedApiRoute, isAllowedPostApiRoute, isAllowedWalletPostBody, isAllowedRiskPostBody, isAllowedProtectivePostBody, isAllowedNavigation, restartDelayMs, buildDevelopmentCsp, parseUvicornBoundPort, readinessMatchesSpawnedProcess, readinessRequestSignature, readinessResponseProof, verifyBackendReadiness, formatLocalApiError };
+module.exports = { isAllowedApiRoute, isAllowedPostApiRoute, isAllowedWalletPostBody, isAllowedRiskPostBody, isAllowedProtectivePostBody, isAllowedHistoryPostBody, isAllowedNavigation, restartDelayMs, buildDevelopmentCsp, parseUvicornBoundPort, readinessMatchesSpawnedProcess, readinessRequestSignature, readinessResponseProof, verifyBackendReadiness, formatLocalApiError };
