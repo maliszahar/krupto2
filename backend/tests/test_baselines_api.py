@@ -97,3 +97,27 @@ def test_baselines_missing_parquet_is_honest_422(baselines_client):
     (report,) = baselines_client([_post({"symbol": "ETHUSDT", "interval": "1m", "horizon": 5})])
     assert report.status_code == 422
     assert "Parquet" in report.json()["detail"]
+
+
+def test_baselines_walk_forward_via_api(baselines_client):
+    _seed_and_export(n=300)
+    (report,) = baselines_client([
+        _post({"symbol": "BTCUSDT", "interval": "1m", "horizon": 5, "folds": 3})])
+    assert report.status_code == 200, report.text
+    body = report.json()
+    assert body["mode"] == "walk_forward"
+    assert body["folds_count"] == 3
+    assert len(body["folds"]) == 3
+    assert body["strategies"]["always_up"]["accuracy_pct"] == 100.0
+    assert body["strategies"]["logistic"]["scored"] > 0
+    assert body["strategies"]["logistic"]["brier_score"] is not None
+
+
+def test_baselines_bad_folds_rejected(baselines_client):
+    _seed_and_export(n=300)
+    bad_folds, bool_folds = baselines_client([
+        _post({"symbol": "BTCUSDT", "interval": "1m", "horizon": 5, "folds": 13}),
+        _post({"symbol": "BTCUSDT", "interval": "1m", "horizon": 5, "folds": True}),
+    ])
+    assert bad_folds.status_code == 422
+    assert bool_folds.status_code == 422

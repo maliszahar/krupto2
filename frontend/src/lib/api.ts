@@ -293,8 +293,22 @@ export type BaselineStrategyResult = {
   accuracy_pct: number;
   balanced_accuracy_pct: number | null;
   confusion: { tp: number; tn: number; fp: number; fn: number };
+  brier_score?: number | null;
+};
+export type BaselineFold = {
+  fold: number;
+  train_rows: number;
+  embargo_rows: number;
+  test_rows: number;
+  test_up_rows: number;
+  test_down_rows: number;
+  train_majority: string;
+  strategies: Record<string, {accuracy_pct: number; balanced_accuracy_pct: number | null; scored: number}>;
 };
 export type BaselineReport = {
+  mode?: string;
+  folds_count?: number;
+  folds?: BaselineFold[];
   symbol: string;
   interval: string;
   horizon_bars: number;
@@ -404,8 +418,9 @@ export const api = {
   historyDatasetStatus: () => get<HistoryDatasetStatus>('/api/history/dataset/status'),
   historyDatasetBuild: (symbol:string, interval:string) =>
     post<DatasetReport>('/api/history/dataset', {symbol, interval, as_of: null}),
-  historyBaselines: (symbol:string, interval:string, horizon=5) =>
-    post<BaselineReport>('/api/history/baselines', {symbol, interval, horizon}),
+  historyBaselines: (symbol:string, interval:string, horizon=5, folds=0) =>
+    post<BaselineReport>('/api/history/baselines',
+      folds > 0 ? {symbol, interval, horizon, folds} : {symbol, interval, horizon}),
   historyParquetExport: (symbol:string, interval:string) =>
     post<HistoryParquetExportResult>('/api/history/parquet', {symbol, interval}),
 };

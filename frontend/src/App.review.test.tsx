@@ -93,12 +93,14 @@ beforeEach(() => {
   } as never);
   mockedApi.historyDatasetStatus.mockResolvedValue({datasets: [], count: 0} as never);
   mockedApi.historyBaselines.mockResolvedValue({
+    mode: 'walk_forward', folds_count: 5, folds: [],
     symbol: 'BTCUSDT', interval: '1m', horizon_bars: 5, rows_total: 1500,
     labeled_rows: 1460, excluded_flat_rows: 4, train_rows: 1017, embargo_rows: 5,
     test_rows: 438, test_up_rows: 220, test_down_rows: 218, train_majority: 'UP',
     strategies: {
       always_up: { scored: 438, correct: 220, accuracy_pct: 50.23, balanced_accuracy_pct: 50, confusion: { tp: 220, tn: 0, fp: 218, fn: 0 } },
       momentum: { scored: 438, correct: 263, accuracy_pct: 60.05, balanced_accuracy_pct: 60.1, confusion: { tp: 150, tn: 113, fp: 105, fn: 70 } },
+      logistic: { scored: 438, correct: 270, accuracy_pct: 61.64, balanced_accuracy_pct: 61.2, brier_score: 0.238, confusion: { tp: 155, tn: 115, fp: 103, fn: 65 } },
     },
   } as never);
   mockedApi.historyDatasetBuild.mockResolvedValue({
@@ -404,5 +406,22 @@ describe('baselines button (0.1.41, ML-003)', () => {
     expect(container.textContent).toContain('Бейзлайн BTCUSDT (1m, горизонт 5 барів)');
     expect(container.textContent).toContain('momentum 60.05% точності');
     expect(container.textContent).toContain('«завжди вгору» 50.23%');
+  });
+});
+
+describe('walk-forward button (0.1.42, ML-002)', () => {
+  it('reports pooled logistic accuracy across folds', async () => {
+    localStorage.setItem('crypto-ai-scalper.workspace.v1', JSON.stringify({
+      symbol: 'BTCUSDT', interval: '1m', sidebarOpen: true, page: 'Панель керування',
+    }));
+    await renderApp();
+    const buttons = Array.from(container.querySelectorAll('button'));
+    const button = buttons.find(candidate => candidate.textContent?.includes('Walk-forward'));
+    expect(button).toBeTruthy();
+    await act(async () => { button!.click(); });
+    expect(mockedApi.historyBaselines).toHaveBeenCalledWith('BTCUSDT', '1m', 5, 5);
+    expect(container.textContent).toContain('Walk-forward BTCUSDT (1m, горизонт 5 барів, фолдів 5)');
+    expect(container.textContent).toContain('logistic 61.64%');
+    expect(container.textContent).toContain('Brier 0.238');
   });
 });

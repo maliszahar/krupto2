@@ -20,7 +20,7 @@ from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.responses import JSONResponse
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 
 from .market import (
     BinanceAPIError,
@@ -119,7 +119,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         await service.client.close()
 
 
-app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.1.41", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.1.42", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=list(ALLOWED_ORIGINS),
@@ -349,7 +349,7 @@ async def local_session_guard(request: Request, call_next):
 
 @app.get("/api/health")
 async def health():
-    return {"status": "ok", "app": "Crypto AI Scalper Pro  2 Z", "version": "0.1.41", "trading_mode": "PAPER_ONLY"}
+    return {"status": "ok", "app": "Crypto AI Scalper Pro  2 Z", "version": "0.1.42", "trading_mode": "PAPER_ONLY"}
 
 
 @app.get("/api/system/readiness")
@@ -471,7 +471,7 @@ def _market_service() -> MarketService:
 
 @app.get("/api/system/selfcheck")
 async def system_selfcheck():
-    """Plain-language diagnostics: what is broken and what to do (0.1.41)."""
+    """Plain-language diagnostics: what is broken and what to do (0.1.42)."""
     try:
         wallet = _get_wallet()
     except Exception:  # діагностика покаже це як помилку перевірки гаманця
@@ -1553,14 +1553,18 @@ async def _exchange_now_ms() -> int:
 
 
 class HistoryBaselinesRequest(BaseModel):
+    # strict: bool/float/str must not coerce into horizon/folds silently.
+    model_config = ConfigDict(strict=True)
+
     symbol: str
     interval: str
     horizon: int = 5
+    folds: int = 0
 
 
 @app.post("/api/history/baselines")
 async def history_baselines(payload: HistoryBaselinesRequest):
-    """ML-003: baseline rules measured on a chronological split (Stage 08 step 1)."""
+    """ML-002/003: baseline rules (+logistic) on a split or walk-forward (Stage 08)."""
     symbol = payload.symbol.strip().upper()
     interval = payload.interval.strip()
     if not is_usdt_pair(symbol):
@@ -1576,8 +1580,13 @@ async def history_baselines(payload: HistoryBaselinesRequest):
     if not isinstance(payload.horizon, int) or isinstance(payload.horizon, bool) \
             or not 1 <= payload.horizon <= 60:
         raise HTTPException(status_code=422, detail="Горизонт має бути цілим від 1 до 60 барів.")
+    if not isinstance(payload.folds, int) or isinstance(payload.folds, bool) \
+            or not 0 <= payload.folds <= 12:
+        raise HTTPException(status_code=422, detail="Кількість фолдів має бути цілим від 0 (один спліт) до 12 (walk-forward).")
     try:
-        return evaluate_parquet(_get_parquet_store(), symbol, interval, horizon=payload.horizon)
+        return evaluate_parquet(
+            _get_parquet_store(), symbol, interval,
+            horizon=payload.horizon, folds=payload.folds)
     except BaselineError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except ParquetError as exc:

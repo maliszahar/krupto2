@@ -49,7 +49,7 @@ def test_split_is_chronological_with_embargo():
         == report["labeled_rows"]
     assert report["train_rows"] > 0 and report["test_rows"] > 0
     assert set(report["strategies"]) == {
-        "always_up", "majority", "momentum", "mean_reversion", "rsi_rule"}
+        "always_up", "majority", "momentum", "mean_reversion", "rsi_rule", "logistic"}
 
 
 def test_flat_forward_returns_are_excluded_and_counted():
@@ -67,3 +67,35 @@ def test_insufficient_data_and_bad_horizon_rejected():
         evaluate_columns(_columns([100.0 + i for i in range(200)]), horizon=0)
     with pytest.raises(BaselineError, match="Горизонт"):
         evaluate_columns(_columns([100.0 + i for i in range(200)]), horizon=61)
+
+
+def test_walk_forward_uptrend_pooled_and_per_fold():
+    closes = [100.0 + 0.5 * i for i in range(400)]
+    report = evaluate_columns(_columns(closes), horizon=5, step_ms=STEP, folds=3)
+    assert report["mode"] == "walk_forward"
+    assert report["folds_count"] == 3
+    assert len(report["folds"]) == 3
+    assert report["strategies"]["always_up"]["accuracy_pct"] == 100.0
+    assert report["strategies"]["momentum"]["accuracy_pct"] == 100.0
+    assert sum(f["test_rows"] for f in report["folds"]) == report["test_rows"]
+    for fold in report["folds"]:
+        assert fold["embargo_rows"] == 5
+        assert fold["strategies"]["always_up"]["accuracy_pct"] == 100.0
+    logistic = report["strategies"]["logistic"]
+    assert logistic["scored"] > 0
+    assert logistic["brier_score"] is not None
+
+
+def test_walk_forward_sawtooth_mean_reversion_pooled():
+    closes = [100.0 if i % 2 == 0 else 110.0 for i in range(400)]
+    report = evaluate_columns(_columns(closes), horizon=5, step_ms=STEP, folds=4)
+    assert report["strategies"]["mean_reversion"]["accuracy_pct"] == 100.0
+    assert report["strategies"]["momentum"]["accuracy_pct"] == 0.0
+
+
+def test_walk_forward_validation():
+    closes = [100.0 + 0.25 * i for i in range(400)]
+    with pytest.raises(BaselineError, match="фолдів"):
+        evaluate_columns(_columns(closes), horizon=5, folds=13)
+    with pytest.raises(BaselineError, match="walk-forward"):
+        evaluate_columns(_columns([100.0 + i for i in range(120)]), horizon=5, folds=3)

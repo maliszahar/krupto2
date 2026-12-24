@@ -17,7 +17,7 @@
 | DATA-001 | P0 / 02 | Показати received-with-unknown-event-time/stale/unavailable | TESTED | API/UI відокремлюють локальний receive time від невідомого event time; live integration UNVERIFIED |
 | DATA-002 | P0 / 02 | UTC timestamps і Kyiv display | IMPLEMENTED | API ISO UTC; UI Kyiv clock |
 | SYS-003 | P0 / 01 | Показувати системні ресурси без вигаданого GPU | IMPLEMENTED | psutil; GPU показує «не перевірено» |
-| TEST-001 | P0 / 01–03 | API, security, market і ledger tests | TESTED | Linux sandbox 2026-12-24 (0.1.41): backend/tests 306 passed (Golden 01–09 + wallet/risk/protective/history/dataset/features/baselines); Vitest 40 + Node 34 passed; typecheck/build passed; див. TEST_REPORT.md |
+| TEST-001 | P0 / 01–03 | API, security, market і ledger tests | TESTED | Linux sandbox 2026-12-24 (0.1.42): backend/tests 315 passed (Golden 01–09 + wallet/risk/protective/history/dataset/features/baselines/logreg); Vitest 41 + Node 34 passed; typecheck/build passed; див. TEST_REPORT.md |
 | WIN-001 | P0 / 01 | Подвійне натискання SETUP/START/DIAGNOSTICS на Windows | IMPLEMENTED | scripts/*.bat; фізично на Windows не перевірено |
 | LEDGER-001 | P0 / 03 | Double-entry Decimal ledger з exact balances і rebuild | TESTED | Fraction-oracle regressions cover signed balances under precision 8/28; 27 ledger tests pass; Windows target UNVERIFIED |
 | FEE-001 | P0 / 04 | Spot/Futures maker/taker і BNB | IN_PROGRESS | Fee Engine підключено до paper Market угод гаманця (0.1.17, комісія в USDT за умовними §17 параметрами); Golden Cases 01–09 проходять; оплата в BNB, Futures/funding і перевірені тарифи відсутні |
@@ -26,7 +26,7 @@
 | DATA-003 | P0 / 07 | Historical point-in-time dataset validation | TESTED | `backend/app/dataset.py` (0.1.37): валідація Parquet-серій (схема/OHLC/сітка/прогалини/received_at≥close, вердикти OK/DEGRADED/INVALID/ERROR), версійні маніфести `datasets/dataset_<id>.json` із SHA-256 пінінгом, point-in-time зріз as_of; API + кнопка «Зібрати датасет» + рядок у самоперевірці; тести sandbox. Windows — USER PROVIDED попереду |
 | BACKTEST-001 | P0 / 08 | Event-driven paper/backtest спільне ядро | NOT_STARTED | — |
 | PRED-001 | P0 / 10 | Append-only прогнозний журнал та triple barrier | NOT_STARTED | — |
-| ML-001 | P0 / 11–12 | Walk-forward ML, calibration, no leakage | NOT_STARTED | — |
+| ML-001 | P0 / 11–12 | Walk-forward ML, calibration, no leakage | IN_PROGRESS | `backend/app/logreg.py` (0.1.42): детермінована логістична регресія stdlib, стандартизація лише тренуванням, Brier у walk-forward. Калібрувальні криві надійності, сильніші моделі та GPU-шлях попереду |
 | STAT-001 | P0 / 12–13 | Вимірювання статистики монет з обмеженнями | NOT_STARTED | — |
 | PAPER-001 | P0 / 14 | Автономний Spot paper cycle, real trading відсутній | NOT_STARTED | — |
 | FUTURES-001 | P1 / 16 | Ізольований USDT-M futures simulator | DEFERRED | Після перевірки Spot ledger |
@@ -65,7 +65,7 @@
 | BACKTEST-003 | P0 / 08 | Без свічкової майбутньої інформації, неоднозначний TP/SL | NOT_STARTED | — |
 | LABEL-001 | P0 / 10 | Triple Barrier: TP_FIRST/SL_FIRST/TIMEOUT/AMBIGUOUS | NOT_STARTED | — |
 | PRED-002 | P0 / 10 | Append-only прогнози з версіями даних/моделі та результатом | NOT_STARTED | — |
-| ML-002 | P0 / 11–12 | Chronological Walk-Forward, purging/embargo, no leakage | NOT_STARTED | — |
+| ML-002 | P0 / 11–12 | Chronological Walk-Forward, purging/embargo, no leakage | TESTED | `backend/app/baselines.py::evaluate_columns(folds>=1)` (0.1.42): expanding window, ембарго=horizon перед кожним фолдом, пул і пофолдні метрики, більшість/модель перераховуються без тестових даних. Повноцінні triple-barrier мітки — LABEL-001 пізніше |
 | ML-003 | P0 / 11–12 | Baseline і прості моделі виміряні до складних ML | TESTED | `backend/app/baselines.py` (0.1.41): always_up/majority/momentum/mean_reversion/rsi_rule на причинних ознаках DATA-005, хронологічний спліт+ембарго, accuracy/balanced/confusion; API + кнопка «Бейзлайн». Event-backtester (BACKTEST-001) і walk-forward (ML-002) окремо попереду |
 | ML-004 | P0 / 11–12 | Модель навчена і статус «перевагу не підтверджено» можливий | NOT_STARTED | — |
 | CAL-001 | P0 / 12 | Brier/log-loss/reliability та калібрування тільки поза train | NOT_STARTED | — |
@@ -118,5 +118,5 @@
 Підсумок нижче генерується та перевіряється `scripts/check_requirements.py`; не редагуйте його вручну.
 
 <!-- generated-requirements-summary:start -->
-**Згенеровано перевіркою:** 101 унікальних ID. IMPLEMENTED 16; TESTED 28; IN_PROGRESS 8; NOT_STARTED 25; DEFERRED 20; BLOCKED 2; VERIFIED 2.
+**Згенеровано перевіркою:** 101 унікальних ID. IMPLEMENTED 16; TESTED 29; IN_PROGRESS 9; NOT_STARTED 23; DEFERRED 20; BLOCKED 2; VERIFIED 2.
 <!-- generated-requirements-summary:end -->

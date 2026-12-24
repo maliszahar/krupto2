@@ -145,8 +145,12 @@ function isAllowedHistoryPostBody(route, body) {
   const pairOk = body.symbol === 'ALL' || isUsdtPairSymbol(body.symbol);
   const intervalOk = /^(1m|3m|5m|15m|1h)$/.test(body.interval ?? '');
   if (route === '/api/history/baselines') {
-    // ML-003 (0.1.41): одна монета + інтервал + горизонт 1..60.
-    return keys === 'horizon,interval,symbol' && isUsdtPairSymbol(body.symbol) && intervalOk
+    // ML-002/003 (0.1.41–0.1.42): одна монета + інтервал + горизонт 1..60;
+    // folds необовʼязковий (0=спліт, 1..12=walk-forward).
+    const foldsOk = body.folds === undefined
+      || (Number.isInteger(body.folds) && body.folds >= 0 && body.folds <= 12);
+    return (keys === 'horizon,interval,symbol' || keys === 'folds,horizon,interval,symbol')
+      && isUsdtPairSymbol(body.symbol) && intervalOk && foldsOk
       && Number.isInteger(body.horizon) && body.horizon >= 1 && body.horizon <= 60;
   }
   if (route === '/api/history/dataset') {

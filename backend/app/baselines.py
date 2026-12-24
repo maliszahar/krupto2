@@ -1,25 +1,39 @@
-"""Baseline direction rules measured honestly (Stage 08 step 1, ML-003).
+"""Baseline direction rules + walk-forward evaluation (Stage 08, ML-002/003).
 
-Before any ML model is allowed near the data, the dumbest possible
+Before any serious ML is allowed near the data, the dumbest possible
 rules get measured on the same causal features the later stages will
-use, with a chronological split and an embargo: the last ``horizon``
-training rows are dropped so no training label can see a close that a
-test feature row already used (purging in its simplest form).
+use, with chronological validation and an embargo: the last
+``horizon`` training rows before every test block are dropped so no
+training label can see a close that a test feature row already used
+(purging in its simplest form).
 
-Strategies (all predict the sign of the forward ``horizon``-bar return
+Two validation modes:
+
+- ``split`` (default): one 70/30 chronological split;
+- ``walk_forward`` (``folds >= 1``): expanding-window walk-forward --
+  initial train 50%, then ``folds`` consecutive test blocks, the train
+  part growing each time and re-purged by ``horizon`` before each
+  block. Metrics are pooled over all test blocks and also reported
+  per fold (majority and settings never peek at the block they score).
+
+Strategies (predict the sign of the forward ``horizon``-bar return
 from features known at bar close, usable from ``received_at``):
 
 - ``always_up`` — always UP (the naïve bar every model must beat);
 - ``majority`` — the majority class of the training part, always;
 - ``momentum`` — sign of ``ret_1``;
 - ``mean_reversion`` — opposite of sign of ``ret_5``;
-- ``rsi_rule`` — RSI>70 → DOWN, RSI<30 → UP, else momentum.
+- ``rsi_rule`` — RSI>70 → DOWN, RSI<30 → UP, else momentum;
+- ``logistic`` — the tiny deterministic logistic regression of
+  :mod:`backend.app.logreg`, trained per fold on standardised
+  features (training statistics only); also reports a Brier score so
+  its probabilities, not just its hard calls, are measured.
 
-Metrics are reported on the held-out test part only: accuracy and
-balanced accuracy (so an always-UP rule scores 50% balanced even on a
-bullish test slice), plus the UP/DOWN confusion counts. Rows whose
-forward return is exactly zero are excluded and counted — a flat
-label must never silently inflate or deflate a score.
+Metrics are reported on held-out data only: accuracy and balanced
+accuracy (so an always-UP rule scores 50% balanced even on a bullish
+slice), plus UP/DOWN confusion counts. Rows whose forward return is
+exactly zero are excluded and counted — a flat label must never
+silently inflate or deflate a score.
 """
 from __future__ import annotations
 
@@ -28,10 +42,15 @@ import math
 from .dataset import EXPECTED_COLUMNS
 from .features import compute_features
 from .history import INTERVALS_MS
+from .logreg import predict as _logreg_predict
+from .logreg import predict_proba as _logreg_proba
+from .logreg import train_logistic
 from .parquet_store import ParquetError, ParquetStore
 
-STRATEGIES = ("always_up", "majority", "momentum", "mean_reversion", "rsi_rule")
+STRATEGIES = ("always_up", "majority", "momentum", "mean_reversion", "rsi_rule", "logistic")
 _MIN_LABELED = 60
+_MIN_FOLD_TEST = 10
+_MAX_FOLDS = 12
 
 
 class BaselineError(ValueError):
@@ -88,16 +107,36 @@ def _metrics(pairs: list[tuple[int, int]]) -> dict:
     }
 
 
-def evaluate_columns(columns: dict, *, horizon: int = 5, test_fraction: float = 0.3,
-                     step_ms: int | None = None) -> dict:
-    """Evaluate every baseline strategy on one series' columns."""
-    if not isinstance(horizon, int) or isinstance(horizon, bool) or not 1 <= horizon <= 60:
-        raise BaselineError("Горизонт бейзлайну має бути цілим від 1 до 60 барів.")
-    if not 0.05 < test_fraction < 0.9:
-        raise BaselineError("Частка тестової частини має бути між 0.05 і 0.9.")
-    closes_raw = columns.get("close") or []
+def _fold_pairs(train: list, test: list, majority: int) -> tuple[dict[str, list], list[float]]:
+    """Score every strategy on one held-out block + logistic Brier terms."""
+    pairs: dict[str, list] = {name: [] for name in STRATEGIES}
+    model = train_logistic([(feats, actual) for _i, feats, actual in train])
+    brier_terms: list[float] = []
+    for _i, feats, actual in test:
+        for name in STRATEGIES:
+            if name == "logistic":
+                predicted = _logreg_predict(model, feats)
+            else:
+                predicted = _predict(name, feats, majority)
+            if predicted is not None:
+                pairs[name].append((predicted, actual))
+        prob = _logreg_proba(model, feats)
+        if prob is not None:
+            brier_terms.append((prob - (1.0 if actual == 1 else 0.0)) ** 2)
+    return pairs, brier_terms
+
+
+def _with_brier(metrics: dict, brier_terms: list[float]) -> dict:
+    metrics = dict(metrics)
+    metrics["brier_score"] = (
+        round(sum(brier_terms) / len(brier_terms), 4) if brier_terms else None
+    )
+    return metrics
+
+
+def _build_labeled(columns: dict, horizon: int, step_ms: int | None):
     closes: list[float] = []
-    for i, value in enumerate(closes_raw):
+    for i, value in enumerate(columns.get("close") or []):
         try:
             close = float(value)
         except (TypeError, ValueError) as exc:
@@ -111,7 +150,6 @@ def evaluate_columns(columns: dict, *, horizon: int = 5, test_fraction: float = 
             f"Замало свічок для чесної оцінки ({n}); треба щонайменше "
             f"{_MIN_LABELED + horizon + 30}."
         )
-
     feature_rows = compute_features(columns, step_ms=step_ms)
     labeled: list[tuple[int, dict, int]] = []  # (bar index, features, actual ±1)
     excluded_flat = 0
@@ -126,44 +164,141 @@ def evaluate_columns(columns: dict, *, horizon: int = 5, test_fraction: float = 
         labeled.append((i, row["features"], _sign(forward)))
     if len(labeled) < _MIN_LABELED:
         raise BaselineError(f"Замало розмічених рядків ({len(labeled)}); треба ≥ {_MIN_LABELED}.")
+    return labeled, excluded_flat, n
 
-    split = int(len(labeled) * (1 - test_fraction))
-    train = labeled[:max(0, split - horizon)]  # embargo: purging в найпростішій формі
-    test = labeled[split:]
-    if not train or not test:
-        raise BaselineError("Не вдалося сформувати навчальну/тестову частини без перетину в часі.")
 
-    train_up = sum(1 for _i, _f, a in train if a == 1)
-    majority = 1 if train_up * 2 >= len(train) else -1
+def _majority(rows: list) -> int:
+    up = sum(1 for _i, _f, a in rows if a == 1)
+    return 1 if up * 2 >= len(rows) else -1
 
-    strategies: dict[str, dict] = {}
+
+def evaluate_columns(columns: dict, *, horizon: int = 5, test_fraction: float = 0.3,
+                     step_ms: int | None = None, folds: int = 0) -> dict:
+    """Evaluate every strategy on one series' columns.
+
+    ``folds=0`` → single chronological split; ``folds>=1`` → expanding
+    walk-forward with that many test blocks (initial train 50%).
+
+    """
+    if not isinstance(horizon, int) or isinstance(horizon, bool) or not 1 <= horizon <= 60:
+        raise BaselineError("Горизонт бейзлайну має бути цілим від 1 до 60 барів.")
+    if not isinstance(folds, int) or isinstance(folds, bool) or not 0 <= folds <= _MAX_FOLDS:
+        raise BaselineError(f"Кількість фолдів має бути цілим від 0 до {_MAX_FOLDS}.")
+    if folds == 0 and not 0.05 < test_fraction < 0.9:
+        raise BaselineError("Частка тестової частини має бути між 0.05 і 0.9.")
+
+    labeled, excluded_flat, n = _build_labeled(columns, horizon, step_ms)
+
+    if folds == 0:
+        split = int(len(labeled) * (1 - test_fraction))
+        train = labeled[:max(0, split - horizon)]  # embargo: purging в найпростішій формі
+        test = labeled[split:]
+        if not train or not test:
+            raise BaselineError("Не вдалося сформувати навчальну/тестову частини без перетину в часі.")
+        majority = _majority(train)
+        pairs, brier_terms = _fold_pairs(train, test, majority)
+        strategies = {}
+        for name in STRATEGIES:
+            metrics = _metrics(pairs[name])
+            strategies[name] = _with_brier(metrics, brier_terms) if name == "logistic" else metrics
+        test_up = sum(1 for _i, _f, a in test if a == 1)
+        return {
+            "mode": "split",
+            "horizon_bars": horizon,
+            "rows_total": n,
+            "labeled_rows": len(labeled),
+            "excluded_flat_rows": excluded_flat,
+            "train_rows": len(train),
+            "embargo_rows": split - len(train),
+            "test_rows": len(test),
+            "test_up_rows": test_up,
+            "test_down_rows": len(test) - test_up,
+            "train_majority": "UP" if majority == 1 else "DOWN",
+            "strategies": strategies,
+        }
+
+    # Walk-forward: expanding train, consecutive folds, purge before each.
+    total = len(labeled)
+    initial = int(total * 0.5)
+    if initial - horizon < _MIN_LABELED:
+        raise BaselineError(
+            f"Замало розмічених рядків для walk-forward ({total}); "
+            f"початкове тренування після ембарго має бути ≥ {_MIN_LABELED}."
+        )
+    remaining = total - initial
+    if remaining < folds * _MIN_FOLD_TEST:
+        raise BaselineError(
+            f"Замало рядків на тестовий фолд ({remaining} на {folds} фолдів); "
+            f"треба щонайменше {_MIN_FOLD_TEST} на фолд."
+        )
+    base_size, extra = divmod(remaining, folds)
+
+    pooled: dict[str, list] = {name: [] for name in STRATEGIES}
+    pooled_brier: list[float] = []
+    fold_reports: list[dict] = []
+    cursor = initial
+    pooled_test_up = 0
+    last_train_rows = 0
+    for fold_index in range(folds):
+        size = base_size + (1 if fold_index < extra else 0)
+        test = labeled[cursor:cursor + size]
+        train = labeled[:cursor - horizon]
+        majority = _majority(train)
+        pairs, brier_terms = _fold_pairs(train, test, majority)
+        for name in STRATEGIES:
+            pooled[name].extend(pairs[name])
+        pooled_brier.extend(brier_terms)
+        fold_strategies = {}
+        for name in STRATEGIES:
+            metrics = _metrics(pairs[name])
+            if name == "logistic":
+                metrics = _with_brier(metrics, brier_terms)
+            fold_strategies[name] = {
+                "accuracy_pct": metrics["accuracy_pct"],
+                "balanced_accuracy_pct": metrics["balanced_accuracy_pct"],
+                "scored": metrics["scored"],
+            }
+        test_up = sum(1 for _i, _f, a in test if a == 1)
+        pooled_test_up += test_up
+        last_train_rows = len(train)
+        fold_reports.append({
+            "fold": fold_index + 1,
+            "train_rows": len(train),
+            "embargo_rows": horizon,
+            "test_rows": len(test),
+            "test_up_rows": test_up,
+            "test_down_rows": len(test) - test_up,
+            "train_majority": "UP" if majority == 1 else "DOWN",
+            "strategies": fold_strategies,
+        })
+        cursor += size
+
+    strategies = {}
     for name in STRATEGIES:
-        pairs = []
-        for _i, feats, actual in test:
-            predicted = _predict(name, feats, majority)
-            if predicted is not None:
-                pairs.append((predicted, actual))
-        strategies[name] = _metrics(pairs)
-
-    test_up = sum(1 for _i, _f, a in test if a == 1)
+        metrics = _metrics(pooled[name])
+        strategies[name] = _with_brier(metrics, pooled_brier) if name == "logistic" else metrics
+    pooled_test_rows = remaining
     return {
+        "mode": "walk_forward",
         "horizon_bars": horizon,
+        "folds_count": folds,
         "rows_total": n,
-        "labeled_rows": len(labeled),
+        "labeled_rows": total,
         "excluded_flat_rows": excluded_flat,
-        "train_rows": len(train),
-        "embargo_rows": split - len(train),
-        "test_rows": len(test),
-        "test_up_rows": test_up,
-        "test_down_rows": len(test) - test_up,
-        "train_majority": "UP" if majority == 1 else "DOWN",
+        "train_rows": last_train_rows,
+        "embargo_rows": horizon,
+        "test_rows": pooled_test_rows,
+        "test_up_rows": pooled_test_up,
+        "test_down_rows": pooled_test_rows - pooled_test_up,
+        "train_majority": fold_reports[-1]["train_majority"] if fold_reports else "UP",
         "strategies": strategies,
+        "folds": fold_reports,
     }
 
 
 def evaluate_parquet(parquet_store: ParquetStore, symbol: str, interval: str,
-                     *, horizon: int = 5) -> dict:
-    """Load one verified Parquet series and evaluate the baselines on it."""
+                     *, horizon: int = 5, folds: int = 0) -> dict:
+    """Load one verified Parquet series and evaluate the strategies on it."""
     if interval not in INTERVALS_MS:
         raise BaselineError(f"Непідтримуваний інтервал: {interval!r}.")
     try:
@@ -171,7 +306,8 @@ def evaluate_parquet(parquet_store: ParquetStore, symbol: str, interval: str,
     except ParquetError:
         raise  # відсутній pyarrow (503 на API) або контрольна сума — чесно нагору
     columns = {name: table.column(name).to_pylist() for name in EXPECTED_COLUMNS}
-    report = evaluate_columns(columns, horizon=horizon, step_ms=INTERVALS_MS[interval])
+    report = evaluate_columns(
+        columns, horizon=horizon, step_ms=INTERVALS_MS[interval], folds=folds)
     return {
         "symbol": symbol,
         "interval": interval,
