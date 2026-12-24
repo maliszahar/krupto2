@@ -29,6 +29,13 @@ def parquet_client(tmp_path, monkeypatch):
     monkeypatch.setenv("SESSION_TOKEN", "test-secret")
     monkeypatch.setenv("CRYPTO_AI_SCALPER_DATA_DIR", str(tmp_path / "user-data"))
     monkeypatch.setattr(main_module, "_history_store", None)
+    class _FixtureUniverseService:
+        async def universe(self):
+            return {"symbols": ["BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT"],
+                    "count": 5, "featured": ["BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT"],
+                    "source": "FALLBACK_FEATURED_5", "discovered_at": None, "error": "test fixture"}
+
+    monkeypatch.setattr(app.state, "market_service", _FixtureUniverseService(), raising=False)
     monkeypatch.setattr(main_module, "_parquet_store", None)
 
     async def run(actions):

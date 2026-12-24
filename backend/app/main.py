@@ -107,7 +107,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         await service.client.close()
 
 
-app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.1.33", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.1.34", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=list(ALLOWED_ORIGINS),
@@ -318,7 +318,7 @@ async def local_session_guard(request: Request, call_next):
 
 @app.get("/api/health")
 async def health():
-    return {"status": "ok", "app": "Crypto AI Scalper Pro  2 Z", "version": "0.1.33", "trading_mode": "PAPER_ONLY"}
+    return {"status": "ok", "app": "Crypto AI Scalper Pro  2 Z", "version": "0.1.34", "trading_mode": "PAPER_ONLY"}
 
 
 @app.get("/api/system/readiness")
@@ -430,6 +430,14 @@ async def symbols():
     return {"symbols": list(SYMBOLS), "market": "SPOT", "quote_asset": "USDT", "source": "Binance Spot public REST API"}
 
 
+def _market_service() -> MarketService:
+    # Справжній сервіс — модульна змінна `service` (як в інших маршрутах);
+    # app.state.market_service існував лише як тестовий гачок. Раніше за його
+    # відсутності універс мовчки падав у fallback (знайдено за скріншотом
+    # користувача: «market service недоступний»).
+    return getattr(app.state, "market_service", None) or service
+
+
 @app.get("/api/market/universe")
 async def universe():
     """All TRADING Spot USDT pairs from Binance exchangeInfo (Stage 07).
@@ -437,11 +445,7 @@ async def universe():
     Falls back to the featured five when Binance is unreachable — flagged
     via `source` (BINANCE_EXCHANGEINFO_CACHE / FALLBACK_FEATURED_5).
     """
-    service = getattr(app.state, "market_service", None)
-    if service is None:
-        return {"symbols": list(SYMBOLS), "count": len(SYMBOLS), "featured": list(SYMBOLS),
-                "source": "FALLBACK_FEATURED_5", "discovered_at": None, "error": "market service недоступний"}
-    return await service.universe()
+    return await _market_service().universe()
 
 
 @app.get("/api/market/status")
@@ -1308,11 +1312,7 @@ async def history_parquet_export(payload: HistoryParquetRequest):
         )
     store = _get_parquet_store()
     if symbol == "ALL":
-        service = getattr(app.state, "market_service", None)
-        if service is not None:
-            targets = list((await service.universe())["symbols"])
-        else:
-            targets = list(SYMBOLS)
+        targets = list((await _market_service().universe())["symbols"])
         try:
             report = store.export_many(targets, interval)
         except (ParquetError, HistoryError, OSError) as exc:
@@ -1393,11 +1393,7 @@ async def history_backfill(payload: HistoryBackfillRequest):
     if symbol == "ALL":
         # Entire discovered USDT universe (cached hourly by MarketService);
         # falls back to the featured five when Binance is unreachable.
-        service = getattr(app.state, "market_service", None)
-        if service is not None:
-            targets = list((await service.universe())["symbols"])
-        else:
-            targets = list(SYMBOLS)
+        targets = list((await _market_service().universe())["symbols"])
     else:
         targets = [symbol]
     results: list[dict] = []

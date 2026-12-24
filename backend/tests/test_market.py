@@ -1016,3 +1016,32 @@ def test_universe_retries_with_permissions_param_after_first_failure():
         assert http.exchange_calls == 2  # перша спроба впала, друга — з permissions
 
     asyncio.run(run())
+
+
+def test_universe_route_uses_module_service_when_app_state_unset(monkeypatch):
+    # Регресія Windows-скріншота 2026-12-24: маршрут читав відсутній
+    # app.state.market_service і вічно відповідав fallback із помилкою
+    # «market service недоступний», ніколи не доходячи до Binance.
+    from backend.app import main as main_module
+
+    monkeypatch.setenv("SESSION_TOKEN", "test-secret")
+    monkeypatch.setattr(app.state, "market_service", None, raising=False)
+
+    class _StubService:
+        async def universe(self):
+            return {"symbols": ["BTCUSDT", "NEWCOINUSDT"], "count": 2,
+                    "featured": ["BTCUSDT"], "source": "BINANCE_EXCHANGEINFO",
+                    "discovered_at": "2026-12-24T00:00:00+00:00", "error": None}
+
+    monkeypatch.setattr(main_module, "service", _StubService())
+
+    async def run():
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            return await client.get(
+                "/api/market/universe", headers={"x-session-token": "test-secret"})
+
+    response = asyncio.run(run())
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["symbols"] == ["BTCUSDT", "NEWCOINUSDT"]
+    assert body["source"] == "BINANCE_EXCHANGEINFO"
