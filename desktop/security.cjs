@@ -44,6 +44,7 @@ const ALLOWED_POST_API_ROUTES = [
   /^\/api\/history\/backfill$/,
   /^\/api\/history\/parquet$/,
   /^\/api\/history\/dataset$/,
+  /^\/api\/history\/baselines$/,
 ];
 
 const RISK_EMERGENCY_ACTIONS = new Set([
@@ -139,10 +140,15 @@ function isAllowedWalletPostBody(route, body) {
 // символ (будь-яка USDT-пара) або ALL + інтервал 1m/3m/5m/15m/1h.
 function isAllowedHistoryPostBody(route, body) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) return false;
-  if (route !== '/api/history/backfill' && route !== '/api/history/parquet' && route !== '/api/history/dataset') return false;
+  if (route !== '/api/history/backfill' && route !== '/api/history/parquet' && route !== '/api/history/dataset' && route !== '/api/history/baselines') return false;
   const keys = Object.keys(body).sort().join(',');
   const pairOk = body.symbol === 'ALL' || isUsdtPairSymbol(body.symbol);
   const intervalOk = /^(1m|3m|5m|15m|1h)$/.test(body.interval ?? '');
+  if (route === '/api/history/baselines') {
+    // ML-003 (0.1.41): одна монета + інтервал + горизонт 1..60.
+    return keys === 'horizon,interval,symbol' && isUsdtPairSymbol(body.symbol) && intervalOk
+      && Number.isInteger(body.horizon) && body.horizon >= 1 && body.horizon <= 60;
+  }
   if (route === '/api/history/dataset') {
     // DATA-003 (0.1.37): точний набір полів; as_of — null або ISO-рядок ≤40 символів.
     return keys === 'as_of,interval,symbol' && pairOk && intervalOk

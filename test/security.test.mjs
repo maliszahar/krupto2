@@ -264,6 +264,10 @@ test('history routes (Stage 07) follow the same IPC allowlist pattern', () => {
   assert.equal(isAllowedWalletPostBody('/api/wallet/restore', { snapshot: 'spot-paper-x.sqlite3', extra: 1 }), false);
   assert.equal(isAllowedApiRoute('/api/history/dataset/status'), true);
   assert.equal(isAllowedPostApiRoute('/api/history/dataset'), true);
+  assert.equal(isAllowedPostApiRoute('/api/history/baselines'), true);
+  assert.equal(isAllowedHistoryPostBody('/api/history/baselines', { symbol: 'BTCUSDT', interval: '1m', horizon: 5 }), true);
+  assert.equal(isAllowedHistoryPostBody('/api/history/baselines', { symbol: 'ALL', interval: '1m', horizon: 5 }), false);
+  assert.equal(isAllowedHistoryPostBody('/api/history/baselines', { symbol: 'BTCUSDT', interval: '1m', horizon: 0 }), false);
   assert.equal(isAllowedApiRoute('/api/history/dataset'), false);
   assert.equal(isAllowedHistoryPostBody('/api/history/dataset', { symbol: 'ALL', interval: '1m', as_of: null }), true);
   assert.equal(isAllowedHistoryPostBody('/api/history/dataset', { symbol: 'PEPEUSDT', interval: '3m', as_of: '2026-12-24T10:00:00Z' }), true);

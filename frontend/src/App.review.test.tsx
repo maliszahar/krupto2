@@ -22,6 +22,7 @@ vi.mock('./lib/api', async importOriginal => {
       systemSelfcheck: vi.fn(),
       historyDatasetStatus: vi.fn(),
       historyDatasetBuild: vi.fn(),
+      historyBaselines: vi.fn(),
     },
   };
 });
@@ -91,6 +92,15 @@ beforeEach(() => {
     interval: '1m', results: [], failed: [], skipped: [], source: 'test',
   } as never);
   mockedApi.historyDatasetStatus.mockResolvedValue({datasets: [], count: 0} as never);
+  mockedApi.historyBaselines.mockResolvedValue({
+    symbol: 'BTCUSDT', interval: '1m', horizon_bars: 5, rows_total: 1500,
+    labeled_rows: 1460, excluded_flat_rows: 4, train_rows: 1017, embargo_rows: 5,
+    test_rows: 438, test_up_rows: 220, test_down_rows: 218, train_majority: 'UP',
+    strategies: {
+      always_up: { scored: 438, correct: 220, accuracy_pct: 50.23, balanced_accuracy_pct: 50, confusion: { tp: 220, tn: 0, fp: 218, fn: 0 } },
+      momentum: { scored: 438, correct: 263, accuracy_pct: 60.05, balanced_accuracy_pct: 60.1, confusion: { tp: 150, tn: 113, fp: 105, fn: 70 } },
+    },
+  } as never);
   mockedApi.historyDatasetBuild.mockResolvedValue({
     dataset_id: 'abc123abc123abcd', format: 'stage07-data003-v1', interval: '1m',
     as_of_ms: null, built_at: '2026-12-24T10:00:00+00:00', status: 'DEGRADED',
@@ -377,5 +387,22 @@ describe('stale universe cache honesty (AUD-18)', () => {
     expect(container.textContent).toContain('кеш — список може бути застарілим');
     expect(container.textContent).toContain('Список монет застарів (показано кеш)');
     expect(container.textContent).toContain('ConnectionError: reset');
+  });
+});
+
+describe('baselines button (0.1.41, ML-003)', () => {
+  it('reports momentum accuracy against the naive always-up bar', async () => {
+    localStorage.setItem('crypto-ai-scalper.workspace.v1', JSON.stringify({
+      symbol: 'BTCUSDT', interval: '1m', sidebarOpen: true, page: 'Панель керування',
+    }));
+    await renderApp();
+    const buttons = Array.from(container.querySelectorAll('button'));
+    const button = buttons.find(candidate => candidate.textContent?.includes('Бейзлайн'));
+    expect(button).toBeTruthy();
+    await act(async () => { button!.click(); });
+    expect(mockedApi.historyBaselines).toHaveBeenCalledWith('BTCUSDT', '1m', 5);
+    expect(container.textContent).toContain('Бейзлайн BTCUSDT (1m, горизонт 5 барів)');
+    expect(container.textContent).toContain('momentum 60.05% точності');
+    expect(container.textContent).toContain('«завжди вгору» 50.23%');
   });
 });

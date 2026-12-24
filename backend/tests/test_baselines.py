@@ -1,0 +1,69 @@
+"""Stage 08 step 1 (ML-003): baseline rules on a chronological split."""
+import pytest
+
+from backend.app.baselines import BaselineError, evaluate_columns
+
+STEP = 60_000
+BASE = (1_700_000_100_000 // STEP) * STEP
+
+
+def _columns(closes):
+    n = len(closes)
+    return {
+        "open_time_ms": [BASE + i * STEP for i in range(n)],
+        "close_time_ms": [BASE + i * STEP + STEP - 1 for i in range(n)],
+        "open": [c - 0.5 for c in closes],
+        "high": [c + 2.0 for c in closes],
+        "low": [c - 2.0 for c in closes],
+        "close": closes,
+        "volume": [10.0 + (i % 5) for i in range(n)],
+        "received_at": [BASE + i * STEP + STEP + 500 for i in range(n)],
+    }
+
+
+def test_uptrend_always_up_and_momentum_perfect_majority_balanced_none():
+    closes = [100.0 + 0.5 * i for i in range(300)]
+    report = evaluate_columns(_columns(closes), horizon=5, step_ms=STEP)
+    assert report["test_down_rows"] == 0
+    assert report["strategies"]["always_up"]["accuracy_pct"] == 100.0
+    assert report["strategies"]["momentum"]["accuracy_pct"] == 100.0
+    # Немає DOWN у тесті → balanced accuracy не визначений (чесний None).
+    assert report["strategies"]["always_up"]["balanced_accuracy_pct"] is None
+    assert report["train_majority"] == "UP"
+
+
+def test_sawtooth_mean_reversion_beats_momentum():
+    closes = [100.0 if i % 2 == 0 else 110.0 for i in range(300)]
+    report = evaluate_columns(_columns(closes), horizon=5, step_ms=STEP)
+    assert report["strategies"]["mean_reversion"]["accuracy_pct"] == 100.0
+    assert report["strategies"]["momentum"]["accuracy_pct"] == 0.0
+    # Збалансована точність ловить різницю навіть на рівних класах.
+    assert report["strategies"]["mean_reversion"]["balanced_accuracy_pct"] == 100.0
+
+
+def test_split_is_chronological_with_embargo():
+    closes = [100.0 + (i % 9) for i in range(400)]
+    report = evaluate_columns(_columns(closes), horizon=5, test_fraction=0.3, step_ms=STEP)
+    assert report["embargo_rows"] == 5
+    assert report["train_rows"] + report["embargo_rows"] + report["test_rows"] \
+        == report["labeled_rows"]
+    assert report["train_rows"] > 0 and report["test_rows"] > 0
+    assert set(report["strategies"]) == {
+        "always_up", "majority", "momentum", "mean_reversion", "rsi_rule"}
+
+
+def test_flat_forward_returns_are_excluded_and_counted():
+    closes = [100.0] * 150 + [100.0 + i for i in range(150)]
+    report = evaluate_columns(_columns(closes), horizon=5, step_ms=STEP)
+    assert report["excluded_flat_rows"] > 0
+    total_scored = report["strategies"]["always_up"]["scored"]
+    assert total_scored <= report["test_rows"]
+
+
+def test_insufficient_data_and_bad_horizon_rejected():
+    with pytest.raises(BaselineError, match="Замало свічок"):
+        evaluate_columns(_columns([100.0] * 20), horizon=5)
+    with pytest.raises(BaselineError, match="Горизонт"):
+        evaluate_columns(_columns([100.0 + i for i in range(200)]), horizon=0)
+    with pytest.raises(BaselineError, match="Горизонт"):
+        evaluate_columns(_columns([100.0 + i for i in range(200)]), horizon=61)

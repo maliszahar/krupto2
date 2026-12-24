@@ -287,6 +287,28 @@ export type HistoryDatasetStatus = {
   datasets: DatasetStatusEntry[];
   count: number;
 };
+export type BaselineStrategyResult = {
+  scored: number;
+  correct: number;
+  accuracy_pct: number;
+  balanced_accuracy_pct: number | null;
+  confusion: { tp: number; tn: number; fp: number; fn: number };
+};
+export type BaselineReport = {
+  symbol: string;
+  interval: string;
+  horizon_bars: number;
+  rows_total: number;
+  labeled_rows: number;
+  excluded_flat_rows: number;
+  train_rows: number;
+  embargo_rows: number;
+  test_rows: number;
+  test_up_rows: number;
+  test_down_rows: number;
+  train_majority: string;
+  strategies: Record<string, BaselineStrategyResult>;
+};
 export type HistoryBackfillResult = {
   interval: string;
   results: {
@@ -382,6 +404,8 @@ export const api = {
   historyDatasetStatus: () => get<HistoryDatasetStatus>('/api/history/dataset/status'),
   historyDatasetBuild: (symbol:string, interval:string) =>
     post<DatasetReport>('/api/history/dataset', {symbol, interval, as_of: null}),
+  historyBaselines: (symbol:string, interval:string, horizon=5) =>
+    post<BaselineReport>('/api/history/baselines', {symbol, interval, horizon}),
   historyParquetExport: (symbol:string, interval:string) =>
     post<HistoryParquetExportResult>('/api/history/parquet', {symbol, interval}),
 };

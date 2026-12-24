@@ -1,0 +1,99 @@
+"""Stage 08 step 1 (ML-003) API: baseline evaluation over seeded Parquet."""
+import asyncio
+import time
+from datetime import datetime, timezone
+
+import pytest
+from httpx import ASGITransport, AsyncClient
+
+from backend.app import main as main_module
+from backend.app.main import app
+
+AUTH = {"x-session-token": "test-secret"}
+STEP = 60_000
+NOW_MS = int(time.time() * 1000)
+BASE = (NOW_MS // STEP) * STEP - 400 * STEP
+RECEIVED = datetime.fromtimestamp((BASE + 420 * STEP) / 1000, tz=timezone.utc)
+
+
+def _raw_candle(open_time: int, close: str) -> dict:
+    return {
+        "open_time_ms": open_time,
+        "close_time_ms": open_time + STEP - 1,
+        "open": "99", "high": "100000", "low": "1", "close": close, "volume": "10",
+    }
+
+
+@pytest.fixture()
+def baselines_client(tmp_path, monkeypatch):
+    monkeypatch.setenv("SESSION_TOKEN", "test-secret")
+    monkeypatch.setenv("CRYPTO_AI_SCALPER_DATA_DIR", str(tmp_path / "user-data"))
+    monkeypatch.setattr(main_module, "_history_store", None)
+    monkeypatch.setattr(main_module, "_parquet_store", None)
+    monkeypatch.setattr(main_module, "_dataset_store", None)
+
+    async def run(actions):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            results = []
+            for method, route, kwargs in actions:
+                results.append(await client.request(method, route, **kwargs))
+            return results
+
+    yield lambda actions: asyncio.run(run(actions))
+    monkeypatch.setattr(main_module, "_history_store", None)
+    monkeypatch.setattr(main_module, "_parquet_store", None)
+    monkeypatch.setattr(main_module, "_dataset_store", None)
+
+
+def _seed_and_export(n=250):
+    store = main_module._get_history_store()
+    candles = []
+    for i in range(n):
+        close = str(100 + i)
+        candles.append({
+            "open_time_ms": BASE + i * STEP,
+            "close_time_ms": BASE + i * STEP + STEP - 1,
+            "open": "99", "high": str(101 + i), "low": "95",
+            "close": close, "volume": str(10 + (i % 5)),
+        })
+    store.append_candles("BTCUSDT", "1m", candles, received_at=RECEIVED)
+    main_module._get_parquet_store().export("BTCUSDT", "1m")
+
+
+def _post(body, headers=AUTH):
+    return ("POST", "/api/history/baselines", {"headers": headers, "json": body})
+
+
+def test_baselines_on_uptrend_series(baselines_client):
+    _seed_and_export()
+    (report,) = baselines_client([_post({"symbol": "BTCUSDT", "interval": "1m", "horizon": 5})])
+    assert report.status_code == 200, report.text
+    body = report.json()
+    assert body["symbol"] == "BTCUSDT"
+    assert body["horizon_bars"] == 5
+    assert body["strategies"]["always_up"]["accuracy_pct"] == 100.0
+    assert body["strategies"]["momentum"]["accuracy_pct"] == 100.0
+    assert body["test_rows"] > 0
+    assert body["embargo_rows"] == 5
+
+
+def test_baselines_validation_and_auth(baselines_client):
+    _seed_and_export(n=30)  # замало для чесної оцінки
+    too_small, bad_horizon, bad_symbol, all_symbol, no_token = baselines_client([
+        _post({"symbol": "BTCUSDT", "interval": "1m", "horizon": 5}),
+        _post({"symbol": "BTCUSDT", "interval": "1m", "horizon": 0}),
+        _post({"symbol": "PEPE", "interval": "1m", "horizon": 5}),
+        _post({"symbol": "ALL", "interval": "1m", "horizon": 5}),
+        _post({"symbol": "BTCUSDT", "interval": "1m", "horizon": 5}, headers={}),
+    ])
+    assert too_small.status_code == 422
+    assert bad_horizon.status_code == 422
+    assert bad_symbol.status_code == 400
+    assert all_symbol.status_code == 400
+    assert no_token.status_code == 401
+
+
+def test_baselines_missing_parquet_is_honest_422(baselines_client):
+    (report,) = baselines_client([_post({"symbol": "ETHUSDT", "interval": "1m", "horizon": 5})])
+    assert report.status_code == 422
+    assert "Parquet" in report.json()["detail"]
