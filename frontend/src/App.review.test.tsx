@@ -309,3 +309,16 @@ describe('history block on dashboard (Stage 07 step 1)', () => {
     expect(localStorage.getItem('crypto-ai-scalper.keep-awake.v1')).toBe('1');
   });
 });
+
+describe('non-featured coin price diagnostics (0.1.35)', () => {
+  it('shows the concrete price error instead of a silent no-data', async () => {
+    localStorage.setItem('crypto-ai-scalper.workspace.v1', JSON.stringify({
+      symbol: 'PEPEUSDT', interval: '1m', sidebarOpen: true, page: 'Панель керування',
+    }));
+    mockedApi.price.mockRejectedValue(new Error('Binance тимчасово обмежив запити'));
+    await renderApp();
+    expect(container.textContent).toContain('Не вдалося отримати свіжу ціну PEPEUSDT');
+    expect(container.textContent).toContain('Binance тимчасово обмежив запити');
+    expect(container.textContent).toContain('кожні 5 секунд');
+  });
+});
