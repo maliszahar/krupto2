@@ -114,3 +114,21 @@ describe('TradeHistoryPanel (0.1.28)', () => {
     expect(container.textContent).toContain('Ще немає жодної угоди');
   });
 });
+
+describe('TradeHistoryPanel tiny prices (0.1.50)', () => {
+  it('shows PEPE price adaptively instead of 0.00000', async () => {
+    mockedApi.walletTrades.mockResolvedValue({
+      trades: [trade({
+        side: 'BUY', symbol: 'PEPEUSDT', price: '0.00000389', quantity: '25681259.61442156',
+        gross_notional_usdt: '99.9001', fee_usdt: '0.0999', cash_change_usdt: '-100',
+        cost_basis_released_usdt: null, realized_gross_pnl_usdt: null,
+        realized_net_pnl_usdt: null, realized_pnl_pct: null, allocated_buy_fee_usdt: null,
+        idempotency_key: 'pepe-buy',
+      })],
+      count: 1, mode: 'PAPER_ONLY',
+    } as never);
+    await act(async () => { root.render(<TradeHistoryPanel />); });
+    expect(container.textContent).toContain('0.00000389 USDT');
+    expect(container.textContent).not.toContain('0.00000 USDT');
+  });
+});

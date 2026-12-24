@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { AlertCircle, RefreshCw } from 'lucide-react';
 import { api, fmt, type TradeRecord } from '../lib/api';
+import { fmtPrice } from '../lib/presentation';
 
 type ResultFilter = 'ALL' | 'PROFIT' | 'LOSS';
 
@@ -32,11 +33,6 @@ function timeLabel(iso: string): string {
   return new Intl.DateTimeFormat('uk-UA', {
     timeZone: 'Europe/Kyiv', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit',
   }).format(date);
-}
-
-function shortPrice(value: string): string {
-  const amount = Number(value);
-  return Number.isFinite(amount) && amount !== 0 && Math.abs(amount) < 1 ? fmt(value, 5) : fmt(value, 2);
 }
 
 /** Журнал віртуальних угод: плюс/мінус по кожному продажу + відсоток від ціни входу. */
@@ -177,7 +173,7 @@ export function TradeHistoryPanel({onOpenCoin}: {onOpenCoin?: (symbol: string) =
                       <td>{timeLabel(trade.created_at)}</td>
                       <td>{onOpenCoin ? <button type="button" className="coin-link" onClick={() => onOpenCoin(trade.symbol)} title="Відкрити графік монети">{trade.symbol}</button> : <b>{trade.symbol}</b>}</td>
                       <td className={trade.side === 'BUY' ? 'up' : 'down'}>{trade.side === 'BUY' ? 'Купівля' : 'Продаж'}</td>
-                      <td>{shortPrice(trade.price)} USDT</td>
+                      <td>{fmtPrice(trade.price)}</td>
                       <td>{fmt(trade.quantity, 8)}</td>
                       <td>{fmt(trade.gross_notional_usdt, 2)} USDT</td>
                       <td>{fmt(trade.fee_usdt, 4)} USDT</td>
