@@ -918,6 +918,7 @@ def test_service_universe_falls_back_to_featured_five_when_binance_down():
         assert result["source"] == "FALLBACK_FEATURED_5"
         assert result["symbols"] == ["BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT"]
         assert result["discovered_at"] is None
+        assert result["error"]  # причина fallback видима для діагностики на екрані
 
     asyncio.run(run())
 
@@ -968,5 +969,50 @@ def test_service_universe_retries_after_fallback_window():
         assert third["source"] == "BINANCE_EXCHANGEINFO"
         assert third["symbols"] == ["BTCUSDT", "NEWCOINUSDT"]
         assert calls["count"] == 2
+
+    asyncio.run(run())
+
+
+def test_universe_parser_tolerates_missing_spot_flag():
+    # Binance міг змінити формат: без isSpotTradingAllowed, але з
+    # permissions=["SPOT"] пара має проходити; явний False — ні.
+    rows = [
+        {"symbol": "AAAUSDT", "baseAsset": "AAA", "quoteAsset": "USDT",
+         "status": "TRADING", "permissions": ["SPOT"]},
+        {"symbol": "BBBUSDT", "baseAsset": "BBB", "quoteAsset": "USDT",
+         "status": "TRADING", "isSpotTradingAllowed": False, "permissions": ["SPOT"]},
+        {"symbol": "CCCUSDT", "baseAsset": "CCC", "quoteAsset": "USDT",
+         "status": "TRADING", "permissions": ["MARGIN"]},
+        {"symbol": "DDDUSDT", "baseAsset": "DDD", "quoteAsset": "USDT",
+         "status": "TRADING"},
+    ]
+
+    async def run():
+        client = BinancePublicClient(_ExchangeInfoHttp(rows))
+        assert await client.get_universe_symbols() == ("AAAUSDT", "DDDUSDT")
+
+    asyncio.run(run())
+
+
+def test_universe_retries_with_permissions_param_after_first_failure():
+    class ShakyHttp(_ExchangeInfoHttp):
+        def __init__(self, rows):
+            super().__init__(rows)
+            self.exchange_calls = 0
+
+        async def get(self, path, params=None, timeout=None):
+            if path.endswith("/api/v3/exchangeInfo"):
+                self.exchange_calls += 1
+                if not (params or {}).get("permissions"):
+                    raise ConnectionError("simulated reset on the full payload")
+            return await super().get(path, params, timeout)
+
+    rows = [_exchange_row("BTCUSDT", "BTC"), _exchange_row("NEWCOINUSDT", "NEWCOIN")]
+
+    async def run():
+        http = ShakyHttp(rows)
+        client = BinancePublicClient(http)
+        assert await client.get_universe_symbols() == ("BTCUSDT", "NEWCOINUSDT")
+        assert http.exchange_calls == 2  # перша спроба впала, друга — з permissions
 
     asyncio.run(run())

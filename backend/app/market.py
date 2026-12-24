@@ -469,16 +469,8 @@ class BinancePublicClient:
         return result
 
 
-    async def get_universe_symbols(self) -> tuple[str, ...]:
-        """All TRADING Spot USDT pairs from public exchangeInfo (Stage 07).
-
-        Leveraged tokens (base ends with UP/DOWN/BULL/BEAR) are excluded:
-        they are not plain spot pairs our paper wallet models.
-        """
-        # Повний exchangeInfo — великий JSON (усі інструменти): 6-секундний
-        # клієнтський тайм-аут замалий, даємо 30 с (спостережено на Windows).
-        response = await self._get("/api/v3/exchangeInfo", timeout_seconds=30.0)
-        payload = _object_payload(response, "exchangeInfo")
+    @staticmethod
+    def _parse_universe_payload(payload: dict[str, Any]) -> tuple[str, ...]:
         rows = payload.get("symbols")
         if not isinstance(rows, list):
             raise BinanceAPIError("Binance повернув неповний опис інструментів.")
@@ -490,13 +482,47 @@ class BinancePublicClient:
             base = str(row.get("baseAsset", ""))
             if row.get("quoteAsset") != "USDT" or row.get("status") != "TRADING":
                 continue
-            if not row.get("isSpotTradingAllowed", False):
+            # Толерантний spot-фільтр: Binance міг змінити/прибрати прапор.
+            # Відсіваємо лише явний False, або permissions без SPOT.
+            spot_flag = row.get("isSpotTradingAllowed")
+            permissions = row.get("permissions")
+            if spot_flag is False:
+                continue
+            if spot_flag is None and isinstance(permissions, list) and "SPOT" not in permissions:
                 continue
             if base.endswith(("UP", "DOWN", "BULL", "BEAR")):
                 continue
             if isinstance(symbol, str) and is_usdt_pair(symbol):
                 symbols.append(symbol)
         return tuple(sorted(symbols))
+
+    async def get_universe_symbols(self) -> tuple[str, ...]:
+        """All TRADING Spot USDT pairs from public exchangeInfo (Stage 07).
+
+        Leveraged tokens (base ends with UP/DOWN/BULL/BEAR) are excluded:
+        they are not plain spot pairs our paper wallet models.
+
+        Two attempts (2026-12-24, Windows screenshots): the full payload
+        timed out / was rejected repeatedly on the user's PC while ticker
+        endpoints worked, so a second attempt asks Binance for
+        SPOT-permission symbols only (smaller response). The last error
+        is preserved in the raised message for on-screen diagnostics.
+        """
+        errors: list[str] = []
+        for params in (None, {"permissions": "SPOT"}):
+            try:
+                response = await self._get("/api/v3/exchangeInfo", params=params,
+                                            timeout_seconds=30.0)
+                symbols = self._parse_universe_payload(
+                    _object_payload(response, "exchangeInfo"))
+                if symbols:
+                    return symbols
+                errors.append("порожній список після фільтрів")
+            except Exception as exc:  # друга спроба — інший варіант запиту
+                errors.append(f"{type(exc).__name__}: {exc}"[:200])
+        raise BinanceAPIError(
+            "Не вдалося отримати список пар Binance: " + " | ".join(errors)
+        )
 
 
 class MarketService:
@@ -591,7 +617,8 @@ class MarketService:
                         "discovered_at": discovered_at,
                         "error": getattr(self, "_universe_last_error", None)}
             return {"symbols": list(SYMBOLS), "count": len(SYMBOLS), "featured": list(SYMBOLS),
-                    "source": "FALLBACK_FEATURED_5", "discovered_at": None}
+                    "source": "FALLBACK_FEATURED_5", "discovered_at": None,
+                    "error": self._universe_last_error}
         discovered_at = datetime.now(timezone.utc).isoformat()
         self._universe_cache = (symbols, now, discovered_at)
         self._universe_fallback_at = None
