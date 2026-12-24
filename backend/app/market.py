@@ -516,6 +516,7 @@ class MarketService:
         self._last_cycle_received = 0
         self._last_cycle_received_symbols: set[str] = set()
         self._universe_cache: tuple[tuple[str, ...], float, str] | None = None
+        self._universe_fallback_at: float | None = None
 
     async def ticker(self, symbol: str) -> dict[str, Any]:
         try:
@@ -565,11 +566,19 @@ class MarketService:
             symbols, _fetched, discovered_at = cached
             return {"symbols": list(symbols), "count": len(symbols), "featured": list(SYMBOLS),
                     "source": "BINANCE_EXCHANGEINFO", "discovered_at": discovered_at}
+        # Негативний кеш fallback-у на 60 с: не молотити Binance щосекунди,
+        # але й не залипати на 5 монетах до перезапуску (спостережено на
+        # Windows-скріншоті користувача: миттєвий збій першого запиту).
+        if (cached is None and self._universe_fallback_at is not None
+                and now - self._universe_fallback_at <= 60):
+            return {"symbols": list(SYMBOLS), "count": len(SYMBOLS), "featured": list(SYMBOLS),
+                    "source": "FALLBACK_FEATURED_5", "discovered_at": None}
         try:
             symbols = await self.client.get_universe_symbols()
             if not symbols:
                 raise BinanceAPIError("Binance повернув порожній список USDT-пар.")
         except Exception:
+            self._universe_fallback_at = now
             if cached is not None:
                 old_symbols, _fetched, discovered_at = cached
                 return {"symbols": list(old_symbols), "count": len(old_symbols),
@@ -579,6 +588,7 @@ class MarketService:
                     "source": "FALLBACK_FEATURED_5", "discovered_at": None}
         discovered_at = datetime.now(timezone.utc).isoformat()
         self._universe_cache = (symbols, now, discovered_at)
+        self._universe_fallback_at = None
         return {"symbols": list(symbols), "count": len(symbols), "featured": list(SYMBOLS),
                 "source": "BINANCE_EXCHANGEINFO", "discovered_at": discovered_at}
 

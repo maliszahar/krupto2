@@ -940,3 +940,33 @@ def test_service_universe_caches_discovery_for_an_hour():
         assert calls["count"] == 1  # другий виклик — з кешу
 
     asyncio.run(run())
+
+
+def test_service_universe_retries_after_fallback_window():
+    # Спостережено на Windows: миттєвий збій першого exchangeInfo лишав
+    # програму на 5 монетах до перезапуску. Fallback кешується лише на 60 с.
+    calls = {"count": 0}
+
+    class FlakyClient:
+        async def get_universe_symbols(self):
+            calls["count"] += 1
+            if calls["count"] == 1:
+                raise BinanceAPIError("transient")
+            return ("BTCUSDT", "NEWCOINUSDT")
+
+    async def run():
+        service = MarketService(FlakyClient())
+        first = await service.universe()
+        assert first["source"] == "FALLBACK_FEATURED_5"
+        # Усередині вікна повторний виклик не молотить Binance.
+        second = await service.universe()
+        assert second["source"] == "FALLBACK_FEATURED_5"
+        assert calls["count"] == 1
+        # Після вікна — повторна спроба, цього разу успішна.
+        service._universe_fallback_at = 0.0
+        third = await service.universe()
+        assert third["source"] == "BINANCE_EXCHANGEINFO"
+        assert third["symbols"] == ["BTCUSDT", "NEWCOINUSDT"]
+        assert calls["count"] == 2
+
+    asyncio.run(run())
