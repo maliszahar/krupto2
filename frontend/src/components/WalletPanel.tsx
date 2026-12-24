@@ -571,7 +571,7 @@ export function WalletPanel({symbols}: {symbols?: string[]} = {}) {
               </div>
               <label className="wallet-trade-field">
                 <span>Монета</span>
-                <input type="text" list="wallet-trade-symbols" value={tradeSymbol} onChange={event => setTradeSymbol(event.target.value.toUpperCase())} aria-label="Монета для угоди" placeholder="BTCUSDT" autoComplete="off" spellCheck={false}/>
+                <input type="text" list="wallet-trade-symbols" value={tradeSymbol} onChange={event => setTradeSymbol(event.target.value.toUpperCase())} aria-label="Монета для угоди" placeholder="напр. PEPEUSDT" autoComplete="off" spellCheck={false}/>
                 <datalist id="wallet-trade-symbols">{tradeSymbols.map(symbol => <option key={symbol} value={symbol}/>)}</datalist>
               </label>
               <label className="wallet-trade-field">
@@ -590,11 +590,11 @@ export function WalletPanel({symbols}: {symbols?: string[]} = {}) {
                 <div className="wallet-trade-row">
                   <label className="wallet-trade-field">
                     <span>Стоп-лос (необов'язково)</span>
-                    <input type="text" inputMode="decimal" value={buyStop} onChange={event => setBuyStop(event.target.value)} placeholder="напр. 99500" aria-label="Стоп-лос для цієї купівлі" />
+                    <input type="text" inputMode="decimal" value={buyStop} onChange={event => setBuyStop(event.target.value)} placeholder="необов'язково" aria-label="Стоп-лос для цієї купівлі" />
                   </label>
                   <label className="wallet-trade-field">
                     <span>Тейк-профіт (необов'язково)</span>
-                    <input type="text" inputMode="decimal" value={buyTp} onChange={event => setBuyTp(event.target.value)} placeholder="напр. 102000" aria-label="Тейк-профіт для цієї купівлі" />
+                    <input type="text" inputMode="decimal" value={buyTp} onChange={event => setBuyTp(event.target.value)} placeholder="необов'язково" aria-label="Тейк-профіт для цієї купівлі" />
                   </label>
                 </div>
                 <p className="wallet-price-hint">

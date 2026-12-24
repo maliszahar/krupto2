@@ -19,7 +19,7 @@
 
 ## Перевірено в sandbox (не Windows, не live Binance)
 
-- Python: 319 tests, Vitest 45, Node 34 (останній прогін 0.1.45 — `docs/testing/TEST_REPORT.md`).
+- Python: 319 tests, Vitest 46, Node 34 (останній прогін 0.1.46 — `docs/testing/TEST_REPORT.md`).
 - `npm run typecheck`, `npm run build`, syntax checks; живий backend у sandbox: health 200, без токена 401, ціни без доступу до Binance — чесний DISCONNECTED/UNAVAILABLE.
 - Binance live, Electron binary/runtime, Windows GUI та installer не перевірені.
 

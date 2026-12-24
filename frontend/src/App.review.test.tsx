@@ -257,7 +257,7 @@ describe('market dashboard review regressions', () => {
   it('menu items carry hover descriptions shown after a 3s hold (has-tooltip)', async () => {
     await renderApp();
     const navButtons = [...container.querySelectorAll<HTMLButtonElement>('nav .nav-item')];
-    expect(navButtons.length).toBeGreaterThanOrEqual(7);
+    expect(navButtons.length).toBeGreaterThanOrEqual(6); // 0.1.46: дубль «Ринок зараз» прибрано з меню
     for (const button of navButtons) {
       expect(button.classList.contains('has-tooltip')).toBe(true);
       expect(button.dataset.tooltip && button.dataset.tooltip.length).toBeGreaterThan(10);
@@ -440,5 +440,26 @@ describe('price refresh never blanks last good values (0.1.43)', () => {
       .find(card => card.textContent?.includes('XRP/USDT'))!;
     expect(btcCardAfter.textContent).toContain('2.35 USDT');
     expect(btcCardAfter.querySelector('.coin-price')?.textContent).not.toBe('—');
+  });
+});
+
+describe('navigation declutter (0.1.46)', () => {
+  it('has no duplicate Ринок зараз nav item and shows market sections only on the dashboard', async () => {
+    await renderApp();
+    const navLabels = [...container.querySelectorAll('button')]
+      .map(button => button.textContent ?? '');
+    expect(navLabels.some(label => label.trim() === 'Ринок зараз')).toBe(false);
+    expect(container.querySelector('.market-overview')).not.toBeNull();
+
+    const walletButton = [...container.querySelectorAll('button')]
+      .find(button => button.textContent?.includes('Віртуальний гаманець'))!;
+    await act(async () => { walletButton.click(); });
+    expect(container.querySelector('.market-overview')).toBeNull();
+    expect(container.querySelector('.content-grid')).toBeNull();
+
+    const historyButton = [...container.querySelectorAll('button')]
+      .find(button => button.textContent?.includes('Історія операцій'))!;
+    await act(async () => { historyButton.click(); });
+    expect(container.querySelector('.market-overview')).toBeNull();
   });
 });
