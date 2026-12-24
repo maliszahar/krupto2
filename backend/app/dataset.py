@@ -37,7 +37,7 @@ from pathlib import Path
 from .features import FEATURE_NAMES, FeatureError, compute_features, feature_completeness
 from .history import INTERVALS_MS
 from .market import is_usdt_pair
-from .parquet_store import ParquetError, ParquetStore
+from .parquet_store import ParquetError, ParquetStore, pylist_columns
 
 logger = logging.getLogger(__name__)
 
@@ -285,7 +285,8 @@ class DatasetStore:
                 })
                 continue
             try:
-                columns = {name: table.column(name).to_pylist() for name in EXPECTED_COLUMNS}
+                all_columns = pylist_columns(table)
+                columns = {name: all_columns[name] for name in EXPECTED_COLUMNS}
                 excluded = 0
                 if as_of_ms is not None:
                     keep = []

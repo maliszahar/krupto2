@@ -11,7 +11,7 @@ import pyarrow.parquet as pq
 import pytest
 
 from backend.app.history import HistoryError, HistoryStore
-from backend.app.parquet_store import ParquetError, ParquetStore
+from backend.app.parquet_store import ParquetError, ParquetStore, pylist_columns
 
 STEP = 60_000
 BASE = (1_700_000_100_000 // STEP) * STEP
@@ -137,3 +137,23 @@ def test_read_records_and_file_sha256(tmp_path):
     with pytest.raises(HistoryError, match="USDT-пара"):
         store.read_records("BTC", "1m")
     assert Path(tmp_path, "history").exists()
+
+
+def test_pylist_columns_avoids_pyarrow_tz_localization(tmp_path):
+    """Windows without tzdata: pyarrow to_pylist() on tz-aware timestamps
+    raises "The zoneinfo module or pytz package must be installed"
+    (root cause of every dataset series failing on the user's PC).
+    pylist_columns casts to int64 instead and rebuilds aware UTC values."""
+    import pyarrow as pa
+
+    precise = datetime(2026, 12, 23, 21, 56, 30, 123456, tzinfo=timezone.utc)
+    table = pa.table(
+        {
+            "open_time_ms": pa.array([BASE, BASE + STEP], type=pa.int64()),
+            "received_at": pa.array([precise, None], type=pa.timestamp("us", tz="UTC")),
+        }
+    )
+    columns = pylist_columns(table)
+    assert columns["open_time_ms"] == [BASE, BASE + STEP]
+    assert columns["received_at"] == [precise, None]
+    assert columns["received_at"][0].tzinfo is not None

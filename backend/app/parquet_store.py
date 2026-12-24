@@ -27,7 +27,7 @@ import hashlib
 import json
 import os
 import threading
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from .history import INTERVALS_MS, HistoryError, HistoryStore
@@ -62,6 +62,46 @@ def _schema():
         ("volume", pa.float64()),
         ("received_at", pa.timestamp("us", tz="UTC")),
     ])
+
+
+_EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
+
+
+def pylist_columns(table) -> dict[str, list]:
+    """{column: python list} without pyarrow timezone localization.
+
+    ``received_at`` is tz-aware; on Windows without the ``tzdata``
+    package pyarrow raises "The zoneinfo module or pytz package must
+    be installed" when converting it via ``to_pylist()`` (confirmed on
+    a real machine: every dataset series failed with exactly that).
+    Casting timestamp columns to int64 epoch units avoids the tz
+    database entirely; values are rebuilt as aware UTC datetimes with
+    exact microsecond arithmetic, so downstream code sees the same
+    values ``to_pylist()`` would have produced.
+    """
+    pa, _pq = _load_pyarrow()
+    columns: dict[str, list] = {}
+    for name in table.column_names:
+        column = table.column(name)
+        if pa.types.is_timestamp(column.type):
+            unit = getattr(column.type, "unit", "us")
+            raw = column.cast(pa.int64()).to_pylist()
+            values: list = []
+            for value in raw:
+                if value is None:
+                    values.append(None)
+                elif unit == "s":
+                    values.append(_EPOCH + timedelta(microseconds=value * 1_000_000))
+                elif unit == "ms":
+                    values.append(_EPOCH + timedelta(microseconds=value * 1_000))
+                elif unit == "ns":
+                    values.append(_EPOCH + timedelta(microseconds=value // 1_000))
+                else:  # us
+                    values.append(_EPOCH + timedelta(microseconds=value))
+            columns[name] = values
+        else:
+            columns[name] = column.to_pylist()
+    return columns
 
 
 class ParquetStore:

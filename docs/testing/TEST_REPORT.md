@@ -265,3 +265,8 @@ Stage 03 має **TESTED isolated ledger core**, але не інтегрова�
 ## Прогін 2026-12-24 (версія 0.1.50 — адаптивна ціна в історії, Linux sandbox сесії розробки)
 
 За Windows-скріншотом 0.1.49 (історія операцій): блок відкритих позицій угорі сторінки працює, ціни ZIL у ньому адаптивні; лишалася єдина крихітна ціна-нуль — колонка «Ціна» в історії (локальний shortPrice із 5 знаками рендерив PEPE як 0.00000). TradeHistoryPanel тепер використовує fmtPrice; Vitest: PEPE-угода показує 0.00000389 USDT без 0.00000. Повний Python 320, Vitest 53, Node 35, build OK.
+
+
+## Прогін 2026-12-24 (версія 0.1.51 — Windows tzdata root cause, Linux sandbox сесії розробки)
+
+За дослівною нотою користувача (п.20–26 замикається): усі серії датасету падали з "The zoneinfo module or pytz package must be installed" — на Windows немає tz-бази, а pyarrow to_pylist() на tz-aware received_at її вимагає. Виправлення: parquet_store.pylist_columns() (cast timestamp→int64, відновлення aware UTC datetime точно до мікросекунди) для dataset.py і baselines.py; tzdata==2026.6 у requirements.txt і обох lock-ах (хеші wheel+sdist звірено реальним pip install --require-hashes). Тест: pylist_columns із precisely-µs часом і None. Повний Python 321, Vitest 53, Node 35, build OK. На Windows очікується збірка датасету без перевстановлення; SETUP.bat додатково поставить tzdata.

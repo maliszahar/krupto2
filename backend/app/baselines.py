@@ -45,7 +45,7 @@ from .history import INTERVALS_MS
 from .logreg import predict as _logreg_predict
 from .logreg import predict_proba as _logreg_proba
 from .logreg import train_logistic
-from .parquet_store import ParquetError, ParquetStore
+from .parquet_store import ParquetError, ParquetStore, pylist_columns
 
 STRATEGIES = ("always_up", "majority", "momentum", "mean_reversion", "rsi_rule", "logistic")
 _MIN_LABELED = 60
@@ -309,7 +309,8 @@ def evaluate_parquet(parquet_store: ParquetStore, symbol: str, interval: str,
     except ParquetError:
         raise  # відсутній pyarrow (503 на API) або контрольна сума — чесно нагору
     try:
-        columns = {name: table.column(name).to_pylist() for name in EXPECTED_COLUMNS}
+        all_columns = pylist_columns(table)
+        columns = {name: all_columns[name] for name in EXPECTED_COLUMNS}
     except (KeyError, TypeError, ValueError, AttributeError) as exc:
         raise BaselineError(
             f"Parquet {symbol} {interval} не має очікуваної схеми колонок: {exc}"
