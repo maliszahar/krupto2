@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertCircle, CheckCircle2, RefreshCw, ShieldCheck, Wallet } from 'lucide-react';
 import { api, fmt, type Price, type ProtectiveOrderInfo, type RiskCloseAllResult, type RiskStatus, type WalletSnapshotItem, type WalletStatus } from '../lib/api';
+import { fmtPrice, freshnessLabel } from '../lib/presentation';
 
 const AMOUNT_PATTERN = /^\d+(\.\d+)?$/;
 // Українська десяткова кома в числових полях ("10,5") нормалізується в крапку до валідації.
@@ -26,7 +27,11 @@ function equityBasisText(basis: string): string {
   return '—';
 }
 
-export function WalletPanel({symbols}: {symbols?: string[]} = {}) {
+export function WalletPanel({symbols, activeSymbol, onTradeSymbolChange}: {
+  symbols?: string[];
+  activeSymbol?: string;
+  onTradeSymbolChange?: (symbol: string) => void;
+} = {}) {
   const tradeSymbols = symbols && symbols.length ? symbols : TRADE_SYMBOLS;
   const [status, setStatus] = useState<WalletStatus | null>(null);
   const [loading, setLoading] = useState(true);
@@ -34,7 +39,16 @@ export function WalletPanel({symbols}: {symbols?: string[]} = {}) {
   const [error, setError] = useState<string | null>(null);
   const [amount, setAmount] = useState('1000');
   const [side, setSide] = useState<'BUY' | 'SELL'>('BUY');
-  const [tradeSymbol, setTradeSymbol] = useState('BTCUSDT');
+  const [tradeSymbol, setTradeSymbolState] = useState(
+    () => (activeSymbol && /^[A-Z0-9]{2,24}USDT$/.test(activeSymbol) ? activeSymbol : 'BTCUSDT'),
+  );
+  // Вибір монети тут одразу перемикає графік головної панелі: не треба
+  // шукати ту саму монету двічі після повернення з гаманця (0.1.47).
+  const setTradeSymbol = (value: string) => {
+    const next = value.toUpperCase();
+    setTradeSymbolState(next);
+    if (/^[A-Z0-9]{2,24}USDT$/.test(next)) onTradeSymbolChange?.(next);
+  };
   const [tradeAmount, setTradeAmount] = useState('100');
   const [prices, setPrices] = useState<Record<string, Price>>({});
   const [tradeBusy, setTradeBusy] = useState(false);
@@ -165,6 +179,22 @@ export function WalletPanel({symbols}: {symbols?: string[]} = {}) {
   }, []);
 
   useEffect(() => { void loadPrices(); }, [loadPrices]);
+
+  // Ціна вибраної монети для угоди: знімок топ-5 не покриває PEPE тощо,
+  // тому тягнемо окремий тикер і оновлюємо кожні 5 с, доки форма відкрита.
+  useEffect(() => {
+    if (!/^[A-Z0-9]{2,24}USDT$/.test(tradeSymbol)) return;
+    let cancelled = false;
+    const load = async () => {
+      try {
+        const quote = await api.price(tradeSymbol);
+        if (!cancelled) setPrices(previous => ({ ...previous, [tradeSymbol]: quote }));
+      } catch { /* підказка необов'язкова; виконання перевіряє сервер */ }
+    };
+    void load();
+    const timer = window.setInterval(() => { void load(); }, 5000);
+    return () => { cancelled = true; window.clearInterval(timer); };
+  }, [tradeSymbol]);
 
   const attemptedSinglesRef = useRef<Set<string>>(new Set());
   // Позиції поза п’ятьма основними монетами: ціна одним запитом /prices/{symbol}.
@@ -607,9 +637,17 @@ export function WalletPanel({symbols}: {symbols?: string[]} = {}) {
               </>
             )}
             <p className="wallet-price-hint">
-              {prices[tradeSymbol]?.status === 'TIME_UNVERIFIED' && prices[tradeSymbol]?.price
-                ? `Остання свіжа ціна ${tradeSymbol}: ${fmt(prices[tradeSymbol].price, 2)} USDT`
-                : 'Свіжої ціни зараз немає — виконання стане недоступним, доки Binance не відповість.'}
+              {prices[tradeSymbol]?.price ? (
+                <>
+                  Поточна ціна {tradeSymbol}: <b>{fmtPrice(prices[tradeSymbol].price)}</b>
+                  {prices[tradeSymbol].bid && prices[tradeSymbol].ask
+                    ? <> · Bid {fmtPrice(prices[tradeSymbol].bid)} · Ask {fmtPrice(prices[tradeSymbol].ask)}</>
+                    : null}
+                  {prices[tradeSymbol].status === 'TIME_UNVERIFIED'
+                    ? ' — свіжа, придатна для угоди'
+                    : ` (${freshnessLabel(prices[tradeSymbol])}; для угоди потрібна свіжа ціна)`}
+                </>
+              ) : 'Ціну зараз не отримано — виконання стане недоступним, доки Binance не відповість.'}
             </p>
             <button type="button" className="wallet-create-btn" onClick={() => void executeTrade()} disabled={tradeBusy}>
               {tradeBusy ? 'Виконуємо…' : side === 'BUY' ? 'Купити віртуально' : 'Продати віртуально'}

@@ -11,6 +11,7 @@ vi.mock('./lib/api', async importOriginal => {
     ...actual,
     api: {
       prices: vi.fn(),
+      marketUniverseTickers: vi.fn(),
       candles: vi.fn(),
       system: vi.fn(),
       historyStatus: vi.fn(),
@@ -23,6 +24,8 @@ vi.mock('./lib/api', async importOriginal => {
       historyDatasetStatus: vi.fn(),
       historyDatasetBuild: vi.fn(),
       historyBaselines: vi.fn(),
+      walletStatus: vi.fn(),
+      protectiveStatus: vi.fn(),
     },
   };
 });
@@ -78,6 +81,17 @@ beforeEach(() => {
   document.body.append(container);
   root = createRoot(container);
   mockedApi.prices.mockResolvedValue(snapshot);
+  mockedApi.marketUniverseTickers.mockResolvedValue({
+    tickers: {
+      BTCUSDT: {price: '100000', change_24h_pct: '1.0', quote_volume_24h: '1000', high_24h: '101000', low_24h: '99000'},
+      ETHUSDT: {price: '3000', change_24h_pct: '3.0', quote_volume_24h: '900', high_24h: '', low_24h: ''},
+      SOLUSDT: {price: '150', change_24h_pct: '-1.0', quote_volume_24h: '800', high_24h: '', low_24h: ''},
+      BNBUSDT: {price: '600', change_24h_pct: '0.5', quote_volume_24h: '700', high_24h: '', low_24h: ''},
+      XRPUSDT: {price: '2.35', change_24h_pct: '-4.0', quote_volume_24h: '600', high_24h: '', low_24h: ''},
+      PEPEUSDT: {price: '0.00001', change_24h_pct: '-9.0', quote_volume_24h: '500000', high_24h: '', low_24h: ''},
+    },
+    count: 6, fetched_at: '2026-12-21T10:17:00.000Z',
+  } as never);
   mockedApi.system.mockResolvedValue({
     cpu_percent: 1, ram_used_gb: 1, ram_total_gb: 16, disk_free_gb: 10, disk_total_gb: 125,
     gpu: 'NVIDIA RTX', gpu_percent: 42, vram_percent: 58,
@@ -461,5 +475,74 @@ describe('navigation declutter (0.1.46)', () => {
       .find(button => button.textContent?.includes('Історія операцій'))!;
     await act(async () => { historyButton.click(); });
     expect(container.querySelector('.market-overview')).toBeNull();
+  });
+});
+
+describe('overview filters and pagination (0.1.47)', () => {
+  it('sorts by 24h losers from universe tickers', async () => {
+    localStorage.setItem('crypto-ai-scalper.workspace.v1', JSON.stringify({
+      symbol: 'BTCUSDT', interval: '1m', sidebarOpen: true, page: 'Панель керування',
+    }));
+    await renderApp();
+    const filterButton = [...container.querySelectorAll('button')]
+      .find(button => button.textContent?.includes('Падають · 24г'))!;
+    expect(filterButton).toBeTruthy();
+    await act(async () => { filterButton.click(); });
+    const rows = [...container.querySelectorAll('tbody tr')];
+    expect(rows.length).toBeGreaterThan(0);
+    expect(rows[0].textContent).toContain('PEPE');
+    expect(container.textContent).toContain('Показано 6 з 6');
+  });
+
+  it('shows 20 rows at a time with a Показати ще button', async () => {
+    localStorage.setItem('crypto-ai-scalper.workspace.v1', JSON.stringify({
+      symbol: 'BTCUSDT', interval: '1m', sidebarOpen: true, page: 'Панель керування',
+    }));
+    mockedApi.universe.mockResolvedValue({
+      symbols: Array.from({length: 25}, (_, i) => `COIN${i}USDT`),
+      count: 25, featured: ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'XRPUSDT'],
+      source: 'BINANCE_EXCHANGEINFO', discovered_at: '2026-12-23T00:00:00+00:00', error: null,
+    } as never);
+    await renderApp();
+    expect(container.querySelectorAll('tbody tr').length).toBe(20);
+    expect(container.textContent).toContain('Показано 20 з 30');
+    const more = [...container.querySelectorAll('button')]
+      .find(button => button.textContent?.includes('Показати ще 20'))!;
+    await act(async () => { more.click(); });
+    expect(container.querySelectorAll('tbody tr').length).toBe(30);
+    expect(container.textContent).toContain('Показано 30 з 30');
+  });
+});
+
+describe('wallet coin sync and price hint (0.1.47)', () => {
+  it('keeps the dashboard coin in the wallet form and shows its price', async () => {
+    localStorage.setItem('crypto-ai-scalper.workspace.v1', JSON.stringify({
+      symbol: 'PEPEUSDT', interval: '1m', sidebarOpen: true, page: 'Панель керування',
+    }));
+    mockedApi.walletStatus.mockResolvedValue({
+      initialized: true, quote_asset: 'USDT', cash_usdt: '10000', reserved_usdt: '0',
+      available_usdt: '10000', mode: 'PAPER_ONLY', positions: [],
+      trading_fees_paid_usdt: '0', realized_gross_pnl_usdt: '0', net_trading_result_usdt: '0',
+      net_result_closed_usdt: '0', buy_fees_open_usdt: '0',
+      fee_assumptions: {maker_rate: '0.001', taker_rate: '0.001', bnb_discount: '0', source: 'test', as_of: '2026-12-23', note: 'test fixture'},
+    } as never);
+    mockedApi.protectiveStatus.mockResolvedValue({initialized: true, mode: 'PAPER_ONLY', orders: []} as never);
+    await renderApp();
+    const walletButton = [...container.querySelectorAll('button')]
+      .find(button => button.textContent?.includes('Віртуальний гаманець'))!;
+    await act(async () => { walletButton.click(); });
+    const coinInput = container.querySelector<HTMLInputElement>('input[aria-label="Монета для угоди"]')!;
+    expect(coinInput).toBeTruthy();
+    expect(coinInput.value).toBe('PEPEUSDT');
+    expect(mockedApi.price).toHaveBeenCalledWith('PEPEUSDT');
+    expect(container.textContent).toContain('0.00001 USDT');
+
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')!.set!;
+      setter.call(coinInput, 'ETHUSDT');
+      coinInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    const saved = JSON.parse(localStorage.getItem('crypto-ai-scalper.workspace.v1') ?? '{}');
+    expect(saved.symbol).toBe('ETHUSDT');
   });
 });

@@ -494,3 +494,8 @@ test('public preview never starts a Python backend or reads a token file', () =>
   const preview = fs.readFileSync(new URL('../scripts/preview.mjs', import.meta.url), 'utf8');
   assert.doesNotMatch(preview, /uvicorn|session\.token|SESSION_TOKEN/i);
 });
+
+test('market universe-tickers GET route is allowed, POST is not (0.1.47)', () => {
+  assert.equal(isAllowedApiRoute('/api/market/universe-tickers', 'GET'), true);
+  assert.equal(isAllowedApiRoute('/api/market/universe-tickers', 'POST'), false);
+});

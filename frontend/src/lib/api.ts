@@ -13,6 +13,18 @@ export type Price = {
   warning?: string;
   error?: string;
 };
+export type UniverseTicker = {
+  price: string;
+  change_24h_pct: string;
+  quote_volume_24h: string;
+  high_24h: string;
+  low_24h: string;
+};
+export type UniverseTickers = {
+  tickers: Record<string, UniverseTicker>;
+  count: number;
+  fetched_at: string;
+};
 export type PriceSnapshot = {
   quotes: Price[];
   status: 'CONNECTED' | 'DEGRADED' | 'DISCONNECTED';
@@ -383,6 +395,7 @@ export const api = {
   system: () => get<SystemStatus>('/api/system/status'),
   symbols: () => get<{symbols:string[]}>('/api/market/symbols'),
   prices: () => get<PriceSnapshot>('/api/market/prices'),
+  marketUniverseTickers: () => get<UniverseTickers>('/api/market/universe-tickers'),
   candles: (symbol:string, interval:string) => get<CandleSnapshot>(`/api/market/candles/${symbol}?interval=${interval}&limit=90`),
   walletStatus: () => get<WalletStatus>('/api/wallet/status'),
   walletSnapshots: () => get<WalletSnapshots>('/api/wallet/snapshots'),

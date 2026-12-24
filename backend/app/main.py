@@ -121,7 +121,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         await service.client.close()
 
 
-app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.1.46", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.1.47", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
 logger = logging.getLogger(__name__)
 
@@ -369,7 +369,7 @@ async def local_session_guard(request: Request, call_next):
 
 @app.get("/api/health")
 async def health():
-    return {"status": "ok", "app": "Crypto AI Scalper Pro  2 Z", "version": "0.1.46", "trading_mode": "PAPER_ONLY"}
+    return {"status": "ok", "app": "Crypto AI Scalper Pro  2 Z", "version": "0.1.47", "trading_mode": "PAPER_ONLY"}
 
 
 @app.get("/api/system/readiness")
@@ -491,7 +491,7 @@ def _market_service() -> MarketService:
 
 @app.get("/api/system/selfcheck")
 async def system_selfcheck():
-    """Plain-language diagnostics: what is broken and what to do (0.1.46)."""
+    """Plain-language diagnostics: what is broken and what to do (0.1.47)."""
     try:
         wallet = _get_wallet()
     except Exception:  # діагностика покаже це як помилку перевірки гаманця
@@ -548,6 +548,21 @@ async def price(symbol: str):
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except (httpx.HTTPError, BinanceAPIError, KeyError) as exc:
         raise HTTPException(status_code=503, detail="Не вдалося отримати перевірені дані Binance. Спробуйте ще раз.") from exc
+
+
+@app.get("/api/market/universe-tickers")
+async def universe_tickers():
+    """All USDT pairs' 24h tickers for overview filters (display only)."""
+    try:
+        return await service.universe_tickers()
+    except BinanceRateLimitError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail=str(exc),
+            headers={"Retry-After": str(exc.retry_after_seconds)},
+        ) from exc
+    except (httpx.HTTPError, BinanceAPIError, KeyError, TypeError, ValueError) as exc:
+        raise HTTPException(status_code=503, detail="Не вдалося отримати 24-годинні дані Binance для всього універсу. Спробуйте ще раз.") from exc
 
 
 @app.get("/api/market/candles/{symbol}")

@@ -551,6 +551,7 @@ class MarketService:
         self._last_cycle_received = 0
         self._last_cycle_received_symbols: set[str] = set()
         self._universe_cache: tuple[tuple[str, ...], float, str] | None = None
+        self._universe_tickers_cache: tuple[dict[str, Any], float] | None = None
         self._universe_fallback_at: float | None = None
         self._universe_last_error: str | None = None
 
@@ -599,6 +600,51 @@ class MarketService:
             if isinstance(exc, (BinanceRateLimitError, InstrumentNotTradingError, StaleMarketDataError)):
                 raise
             raise BinanceAPIError("Не вдалося отримати перевірене числове значення з Binance.") from exc
+
+    async def universe_tickers(self) -> dict[str, Any]:
+        """24h tickers for ALL USDT pairs in one Binance request (60 s cache).
+
+        Powers the overview filters (gainers/losers/volume over 24h) and
+        fills price/change/volume cells for non-featured coins. Display
+        data only -- execution paths never read this cache.
+        """
+        now = time.monotonic()
+        cached = self._universe_tickers_cache
+        if cached is not None and now - cached[1] <= 60:
+            return cached[0]
+        response = await self.client._get("/api/v3/ticker/24hr")
+        try:
+            payload = response.json()
+        except (ValueError, TypeError) as exc:
+            raise BinanceAPIError("Binance повернув некоректний список тикерів.") from exc
+        tickers: dict[str, Any] = {}
+        if isinstance(payload, list):
+            for item in payload:
+                if not isinstance(item, dict):
+                    continue
+                symbol = item.get("symbol")
+                if not isinstance(symbol, str) or not is_usdt_pair(symbol):
+                    continue
+                try:
+                    float(item["lastPrice"])
+                    float(item["priceChangePercent"])
+                    float(item["quoteVolume"])
+                except (KeyError, TypeError, ValueError):
+                    continue
+                tickers[symbol] = {
+                    "price": str(item["lastPrice"]),
+                    "change_24h_pct": str(item["priceChangePercent"]),
+                    "quote_volume_24h": str(item["quoteVolume"]),
+                    "high_24h": str(item.get("highPrice") or ""),
+                    "low_24h": str(item.get("lowPrice") or ""),
+                }
+        result = {
+            "tickers": tickers,
+            "count": len(tickers),
+            "fetched_at": datetime.now(timezone.utc).isoformat(),
+        }
+        self._universe_tickers_cache = (result, now)
+        return result
 
     async def fetch_history_page(self, symbol: str, interval: str, start_time_ms: int,
                                  limit: int = 1000) -> list[dict[str, Any]]:

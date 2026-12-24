@@ -1082,3 +1082,49 @@ def test_display_ticker_tolerates_old_last_trade_but_marks_stale():
     assert "120" in shown["warning"]
     assert shown["local_receive_age_seconds"] == 120.0
     assert strict["status"] == "TIME_UNVERIFIED"
+
+
+def test_universe_tickers_filters_usdt_skips_broken_and_caches():
+    """0.1.47: one all-symbol request, USDT-only, 60 s cache."""
+    import asyncio
+
+    from backend.app.market import MarketService
+
+    class _Resp:
+        def __init__(self, payload):
+            self._payload = payload
+
+        def json(self):
+            return self._payload
+
+    class _StubClient:
+        def __init__(self):
+            self.calls = 0
+
+        async def _get(self, path, **_kw):
+            self.calls += 1
+            assert path == "/api/v3/ticker/24hr"
+            return _Resp([
+                {"symbol": "BTCUSDT", "lastPrice": "100000", "priceChangePercent": "1.5",
+                 "quoteVolume": "123", "highPrice": "101000", "lowPrice": "99000"},
+                {"symbol": "ETHBTC", "lastPrice": "0.03", "priceChangePercent": "2",
+                 "quoteVolume": "5"},
+                {"symbol": "PEPEUSDT", "lastPrice": "0.0000039", "priceChangePercent": "-2.5",
+                 "quoteVolume": "999"},
+                {"symbol": "BROKENUSDT", "lastPrice": "oops", "priceChangePercent": "1",
+                 "quoteVolume": "1"},
+            ])
+
+    async def run():
+        client = _StubClient()
+        service = MarketService(client)
+        first = await service.universe_tickers()
+        second = await service.universe_tickers()
+        return client, first, second
+
+    client, first, second = asyncio.run(run())
+    assert client.calls == 1  # другий виклик — з кешу
+    assert set(first["tickers"]) == {"BTCUSDT", "PEPEUSDT"}
+    assert first["tickers"]["PEPEUSDT"]["change_24h_pct"] == "-2.5"
+    assert first["tickers"]["BTCUSDT"]["high_24h"] == "101000"
+    assert second["count"] == 2
