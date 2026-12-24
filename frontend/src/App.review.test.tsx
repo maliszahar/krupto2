@@ -429,8 +429,6 @@ describe('walk-forward button (0.1.42, ML-002)', () => {
 describe('price refresh never blanks last good values (0.1.43)', () => {
   it('keeps the previous price when the next snapshot quote is unavailable', async () => {
     await renderApp();
-    const btcCard = [...container.querySelectorAll<HTMLElement>('.coin-card')]
-      .find(card => card.textContent?.includes('XRP/USDT'))!;
 
     mockedApi.prices.mockResolvedValue({
       ...snapshot,
