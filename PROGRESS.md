@@ -49,6 +49,11 @@
 - .position-current-price (зелений жирний) у positions-bar (App) і детальних позиціях WalletPanel.
 - parquet_store.load(): відсутній інтервал → перелік наявних інтервалів символу з маніфесту; dataset.build(): усі серії missing → «наявні експорти: …» + точні кроки (історія → експорт → датасет) або зміна інтервалу на графіку.
 
+## 0.1.53 — Wheel/scroll fallback автопідвантаження огляду; компактний банер
+
+- App overview pagination: IntersectionObserver + window wheel/scroll (capture, passive) із rect-перевіркою «низ таблиці ≤ viewport+240px»; loadMore клампиться до tableCoins.length; sentinel отримав висоту 1px і клас .table-sentinel.
+- CSS: .safety-banner compact override (padding 8px 14px, min-height 0, margin-bottom 12px).
+
 ## Важливі обмеження
 
 - Тільки відкриті Spot REST endpoints; event time для ціни/Bid/Ask не підтверджений.

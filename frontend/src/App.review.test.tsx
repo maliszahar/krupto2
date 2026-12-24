@@ -588,3 +588,28 @@ describe('App open positions bar + click-to-chart (0.1.49)', () => {
     expect(saved.symbol).toBe('PEPEUSDT');
   });
 });
+
+describe('App overview wheel fallback pagination (0.1.53)', () => {
+  it('loads the next 20 on mouse-wheel when the table bottom is near, without IntersectionObserver', async () => {
+    localStorage.setItem('crypto-ai-scalper.workspace.v1', JSON.stringify({
+      symbol: 'BTCUSDT', interval: '1m', sidebarOpen: true, page: 'Панель керування',
+    }));
+    mockedApi.universe.mockResolvedValue({
+      symbols: Array.from({length: 25}, (_, i) => `COIN${i}USDT`),
+      count: 25, featured: ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'XRPUSDT'],
+      source: 'BINANCE_EXCHANGEINFO', discovered_at: '2026-12-23T00:00:00+00:00', error: null,
+    } as never);
+    await renderApp();
+    expect(container.querySelectorAll('tbody tr').length).toBe(20);
+
+    const sentinel = container.querySelector('.table-sentinel') as HTMLElement;
+    expect(sentinel).not.toBeNull();
+    sentinel.getBoundingClientRect = () => ({
+      x: 0, y: 0, top: 0, bottom: 1, left: 0, right: 100, width: 100, height: 1,
+      toJSON: () => ({}),
+    }) as DOMRect;
+    await act(async () => { window.dispatchEvent(new Event('wheel')); });
+    expect(container.querySelectorAll('tbody tr').length).toBe(30);
+    expect(container.textContent).toContain('Показано 30 з 30');
+  });
+});
