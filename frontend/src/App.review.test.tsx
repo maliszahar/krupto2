@@ -20,6 +20,8 @@ vi.mock('./lib/api', async importOriginal => {
       universe: vi.fn(),
       price: vi.fn(),
       systemSelfcheck: vi.fn(),
+      historyDatasetStatus: vi.fn(),
+      historyDatasetBuild: vi.fn(),
     },
   };
 });
@@ -87,6 +89,13 @@ beforeEach(() => {
   } as never);
   mockedApi.historyParquetExport.mockResolvedValue({
     interval: '1m', results: [], failed: [], skipped: [], source: 'test',
+  } as never);
+  mockedApi.historyDatasetStatus.mockResolvedValue({datasets: [], count: 0} as never);
+  mockedApi.historyDatasetBuild.mockResolvedValue({
+    dataset_id: 'abc123abc123abcd', format: 'stage07-data003-v1', interval: '1m',
+    as_of_ms: null, built_at: '2026-12-24T10:00:00+00:00', status: 'DEGRADED',
+    series_count: 5, ok_count: 3, degraded_count: 2, invalid_count: 0, error_count: 0,
+    total_rows: 7542, total_missing_steps: 17, total_excluded_after_as_of: 0, series: [],
   } as never);
   mockedApi.systemSelfcheck.mockResolvedValue({
     status: 'warn', checked_at: '2026-12-24T10:00:00+00:00',
@@ -338,5 +347,18 @@ describe('selfcheck block (0.1.36)', () => {
     expect(container.textContent).toContain('Список монет (універс)');
     expect(container.textContent).toContain('Що робити: Зачекайте близько хвилини');
     expect(container.textContent).toContain('є зауваження');
+  });
+});
+
+describe('dataset build button (0.1.37, DATA-003)', () => {
+  it('builds the dataset for the current interval and reports gaps honestly', async () => {
+    await renderApp();
+    const buttons = Array.from(container.querySelectorAll('button'));
+    const button = buttons.find(candidate => candidate.textContent?.includes('Зібрати датасет'));
+    expect(button).toBeTruthy();
+    await act(async () => { button!.click(); });
+    expect(mockedApi.historyDatasetBuild).toHaveBeenCalledWith('ALL', '1m');
+    expect(container.textContent).toContain('Датасет abc123abc123abcd (1m): є прогалини в даних');
+    expect(container.textContent).toContain('Пропущено свічок загалом: 17');
   });
 });

@@ -39,6 +39,7 @@ from .market import (
 from .fee_engine import FeePolicy
 from .history import INTERVALS_MS as HISTORY_INTERVALS_MS
 from .history import HistoryError, HistoryStore
+from .dataset import DatasetError, DatasetStore
 from .parquet_store import ParquetError, ParquetStore
 from .selfcheck import build_selfcheck
 from .protective import ProtectiveError, ProtectiveOrder, ProtectiveStore, new_order, position_risk_usdt
@@ -108,7 +109,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         await service.client.close()
 
 
-app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.1.36", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.1.37", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=list(ALLOWED_ORIGINS),
@@ -177,6 +178,19 @@ def _get_history_store() -> HistoryStore:
             if _history_store is None:
                 _history_store = HistoryStore(default_data_dir())
     return _history_store
+
+
+_dataset_store: DatasetStore | None = None
+_dataset_lock = threading.Lock()
+
+
+def _get_dataset_store() -> DatasetStore:
+    global _dataset_store
+    if _dataset_store is None:
+        with _dataset_lock:
+            if _dataset_store is None:
+                _dataset_store = DatasetStore(_get_parquet_store(), default_data_dir())
+    return _dataset_store
 
 
 def _get_parquet_store() -> ParquetStore:
@@ -319,7 +333,7 @@ async def local_session_guard(request: Request, call_next):
 
 @app.get("/api/health")
 async def health():
-    return {"status": "ok", "app": "Crypto AI Scalper Pro  2 Z", "version": "0.1.36", "trading_mode": "PAPER_ONLY"}
+    return {"status": "ok", "app": "Crypto AI Scalper Pro  2 Z", "version": "0.1.37", "trading_mode": "PAPER_ONLY"}
 
 
 @app.get("/api/system/readiness")
@@ -441,7 +455,7 @@ def _market_service() -> MarketService:
 
 @app.get("/api/system/selfcheck")
 async def system_selfcheck():
-    """Plain-language diagnostics: what is broken and what to do (0.1.36)."""
+    """Plain-language diagnostics: what is broken and what to do (0.1.37)."""
     try:
         wallet = _get_wallet()
     except Exception:  # діагностика покаже це як помилку перевірки гаманця
@@ -451,6 +465,7 @@ async def system_selfcheck():
         wallet=wallet,
         history_store=_get_history_store(),
         parquet_store=_get_parquet_store(),
+        dataset_store=_get_dataset_store(),
         data_dir=default_data_dir(),
     )
 
@@ -1348,6 +1363,66 @@ async def history_parquet_export(payload: HistoryParquetRequest):
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     return {"interval": interval, "results": [entry], "failed": [], "skipped": [],
             "source": "JSONL history -> Parquet (pyarrow)"}
+
+
+class HistoryDatasetRequest(BaseModel):
+    symbol: str
+    interval: str
+    as_of: str | None = None
+
+
+def _parse_as_of_ms(value: str | None) -> int | None:
+    if value is None or not str(value).strip():
+        return None
+    text = str(value).strip()
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        moment = datetime.fromisoformat(text)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=422,
+            detail="as_of має бути ISO-часом (напр. 2026-12-24T10:00:00Z) або порожнім.",
+        ) from exc
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    return int(moment.timestamp() * 1000)
+
+
+@app.get("/api/history/dataset/status")
+async def history_dataset_status():
+    try:
+        return _get_dataset_store().status()
+    except (DatasetError, ParquetError, HistoryError, OSError) as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@app.post("/api/history/dataset")
+async def history_dataset_build(payload: HistoryDatasetRequest):
+    """Validate Parquet series and pin a versioned dataset manifest (DATA-003)."""
+    symbol = payload.symbol.strip().upper()
+    interval = payload.interval.strip()
+    if symbol != "ALL" and not is_usdt_pair(symbol):
+        raise HTTPException(
+            status_code=400,
+            detail=f"Непідтримуваний символ: {payload.symbol!r}. Потрібна USDT-пара у форматі BTCUSDT або ALL.",
+        )
+    if interval not in HISTORY_INTERVALS_MS:
+        raise HTTPException(
+            status_code=422,
+            detail="Інтервал історії підтримується лише 1m, 3m, 5m, 15m або 1h (Stage 07 крок 1).",
+        )
+    as_of_ms = _parse_as_of_ms(payload.as_of)
+    store = _get_dataset_store()
+    try:
+        if symbol == "ALL":
+            targets = list((await _market_service().universe())["symbols"])
+            return store.build(targets, interval, as_of_ms=as_of_ms)
+        return store.build([symbol], interval, as_of_ms=as_of_ms, single=True)
+    except DatasetError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except (ParquetError, HistoryError, OSError) as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
 async def _backfill_symbol(store: HistoryStore, symbol: str, interval: str) -> dict:

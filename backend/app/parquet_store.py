@@ -215,6 +215,15 @@ class ParquetStore:
 
     # -- read / status ----------------------------------------------------------
 
+    def manifest_entry(self, symbol: str, interval: str) -> dict:
+        """Public read of one manifest entry ({} when absent) — used by dataset builds."""
+        with self._lock:
+            try:
+                entry = self._load_manifest()["files"].get(f"{symbol}_{interval}")
+            except ParquetError:
+                return {}
+            return entry if isinstance(entry, dict) else {}
+
     def load(self, symbol: str, interval: str):
         """Verified Parquet table for later stages (checksums + monotonic time)."""
         self._validate_pair(symbol, interval)

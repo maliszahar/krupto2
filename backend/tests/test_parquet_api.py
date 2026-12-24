@@ -37,6 +37,7 @@ def parquet_client(tmp_path, monkeypatch):
 
     monkeypatch.setattr(app.state, "market_service", _FixtureUniverseService(), raising=False)
     monkeypatch.setattr(main_module, "_parquet_store", None)
+    monkeypatch.setattr(main_module, "_dataset_store", None)
 
     async def run(actions):
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
@@ -128,7 +129,7 @@ def test_selfcheck_endpoint_shape_and_auth(parquet_client, monkeypatch):
     body = report.json()
     assert body["status"] in ("ok", "warn", "error")
     ids = {check["id"] for check in body["checks"]}
-    assert {"binance", "universe", "prices", "history", "parquet", "wallet", "disk"} <= ids
+    assert {"binance", "universe", "prices", "history", "parquet", "wallet", "disk", "dataset"} <= ids
     for check in body["checks"]:
         assert check["status"] in ("ok", "warn", "error")
         assert check["title"] and check["detail"]

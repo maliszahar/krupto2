@@ -257,6 +257,13 @@ test('history routes (Stage 07) follow the same IPC allowlist pattern', () => {
   // Експорт Parquet (Stage 07 крок 2): той самий формат тіла, окремий маршрут.
   assert.equal(isAllowedApiRoute('/api/history/parquet/status'), true);
   assert.equal(isAllowedPostApiRoute('/api/history/parquet'), true);
+  assert.equal(isAllowedApiRoute('/api/history/dataset/status'), true);
+  assert.equal(isAllowedPostApiRoute('/api/history/dataset'), true);
+  assert.equal(isAllowedApiRoute('/api/history/dataset'), false);
+  assert.equal(isAllowedHistoryPostBody('/api/history/dataset', { symbol: 'ALL', interval: '1m', as_of: null }), true);
+  assert.equal(isAllowedHistoryPostBody('/api/history/dataset', { symbol: 'PEPEUSDT', interval: '3m', as_of: '2026-12-24T10:00:00Z' }), true);
+  assert.equal(isAllowedHistoryPostBody('/api/history/dataset', { symbol: 'PEPEUSDT', interval: '3m' }), false);
+  assert.equal(isAllowedHistoryPostBody('/api/history/dataset', { symbol: 'PEPEUSDT', interval: '3m', as_of: 42 }), false);
   assert.equal(isAllowedApiRoute('/api/history/parquet'), false);
   assert.equal(isAllowedHistoryPostBody('/api/history/parquet', { symbol: 'ALL', interval: '15m' }), true);
   assert.equal(isAllowedHistoryPostBody('/api/history/parquet', { symbol: 'PEPEUSDT', interval: '3m' }), true);

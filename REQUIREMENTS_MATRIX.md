@@ -23,7 +23,7 @@
 | FEE-001 | P0 / 04 | Spot/Futures maker/taker і BNB | IN_PROGRESS | Fee Engine підключено до paper Market угод гаманця (0.1.17, комісія в USDT за умовними §17 параметрами); Golden Cases 01–09 проходять; оплата в BNB, Futures/funding і перевірені тарифи відсутні |
 | WALLET-001 | P0 / 05 | Spot virtual wallet та журнал ордерів | IN_PROGRESS | 0.1.17: manual paper Market buy/sell за свіжою ціною Binance, позиції/fees/realized PnL проводками Ledger, ідемпотентність угод; Limit/partial fills, BNB fee payment, top-up/reset і Windows acceptance відсутні |
 | RISK-001 | P0 / 06 | Незалежні gates і emergency stop | TESTED | `backend/app/risk.py` окремий модуль без доступу до Ledger; STOP_ENTRIES/RESUME/OBSERVATION перемикачі в risk.json; API+IPC allowlist з точною перевіркою тіл; Python API тести (0.1.21). Windows UNVERIFIED |
-| DATA-003 | P0 / 07 | Historical point-in-time dataset validation | NOT_STARTED | — |
+| DATA-003 | P0 / 07 | Historical point-in-time dataset validation | TESTED | `backend/app/dataset.py` (0.1.37): валідація Parquet-серій (схема/OHLC/сітка/прогалини/received_at≥close, вердикти OK/DEGRADED/INVALID/ERROR), версійні маніфести `datasets/dataset_<id>.json` із SHA-256 пінінгом, point-in-time зріз as_of; API + кнопка «Зібрати датасет» + рядок у самоперевірці; тести sandbox. Windows — USER PROVIDED попереду |
 | BACKTEST-001 | P0 / 08 | Event-driven paper/backtest спільне ядро | NOT_STARTED | — |
 | PRED-001 | P0 / 10 | Append-only прогнозний журнал та triple barrier | NOT_STARTED | — |
 | ML-001 | P0 / 11–12 | Walk-forward ML, calibration, no leakage | NOT_STARTED | — |
@@ -118,5 +118,5 @@
 Підсумок нижче генерується та перевіряється `scripts/check_requirements.py`; не редагуйте його вручну.
 
 <!-- generated-requirements-summary:start -->
-**Згенеровано перевіркою:** 101 унікальних ID. IMPLEMENTED 16; TESTED 23; IN_PROGRESS 6; NOT_STARTED 32; DEFERRED 20; BLOCKED 2; VERIFIED 2.
+**Згенеровано перевіркою:** 101 унікальних ID. IMPLEMENTED 16; TESTED 24; IN_PROGRESS 6; NOT_STARTED 31; DEFERRED 20; BLOCKED 2; VERIFIED 2.
 <!-- generated-requirements-summary:end -->

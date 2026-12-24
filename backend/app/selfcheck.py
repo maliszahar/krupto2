@@ -162,8 +162,39 @@ def _disk_check(data_dir: Path) -> dict:
                   f"Вільно {free_gb:.1f} ГБ — достатньо.")
 
 
+def _dataset_check(dataset_store) -> dict:
+    try:
+        status = dataset_store.status()
+    except Exception as exc:
+        return _check("dataset", "Датасет даних (DATA-003)", "error",
+                      f"Не вдалося прочитати зібраний датасет: {exc}"[:300],
+                      "Надішліть скріншот цієї помилки розробнику; історія та Parquet від цього не страждають.")
+    if not status["count"]:
+        return _check("dataset", "Датасет даних (DATA-003)", "ok",
+                      "Датасетів ще не зібрано — це нормально до першої перевірки якості даних.")
+    latest = status["datasets"][0]
+    overall = str(latest.get("status") or "OK").upper()
+    counts = (f"серій: {latest.get('series_count')}, рядків: {latest.get('total_rows')}, "
+              f"валідних: {latest.get('ok_count')}, із прогалинами: {latest.get('degraded_count')}, "
+              f"невалідних: {latest.get('invalid_count')}, помилок: {latest.get('error_count')}")
+    if overall == "INVALID":
+        return _check("dataset", "Датасет даних (DATA-003)", "error",
+                      f"Останній датасет НЕВАЛІДНИЙ ({counts}).",
+                      "Переекспортуйте Parquet і зберіть датасет ще раз; якщо повторюється — надішліть скріншот.")
+    if overall == "INCOMPLETE":
+        return _check("dataset", "Датасет даних (DATA-003)", "warn",
+                      f"Останній датасет зібрано не повністю ({counts}).",
+                      "Експортуйте історію в Parquet для серій із помилками й зберіть датасет ще раз.")
+    if overall == "DEGRADED":
+        return _check("dataset", "Датасет даних (DATA-003)", "warn",
+                      f"Останній датасет із прогалинами ({counts}; пропущено свічок: {latest.get('total_missing_steps')}).",
+                      "Дозберіть історію кнопками вище, переекспортуйте в Parquet і зберіть датасет ще раз.")
+    return _check("dataset", "Датасет даних (DATA-003)", "ok",
+                  f"Останній датасет цілий ({counts}).")
+
+
 async def build_selfcheck(*, market_service, wallet, history_store, parquet_store,
-                          data_dir) -> dict:
+                          data_dir, dataset_store=None) -> dict:
     """Run all checks; the report itself never raises for a failed check."""
     checks: list[dict] = []
 
@@ -181,6 +212,8 @@ async def build_selfcheck(*, market_service, wallet, history_store, parquet_stor
     checks.append(_history_check(history_store))
     checks.append(_parquet_check(parquet_store))
     checks.append(_wallet_check(wallet))
+    if dataset_store is not None:
+        checks.append(_dataset_check(dataset_store))
     checks.append(_disk_check(Path(data_dir)))
 
     overall = ("error" if any(c["status"] == "error" for c in checks)

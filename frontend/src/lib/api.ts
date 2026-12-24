@@ -224,6 +224,57 @@ export type HistoryParquetExportResult = {
   skipped: {symbol:string; detail:string}[];
   source: string;
 };
+export type DatasetSeriesResult = {
+  symbol: string;
+  interval: string;
+  status: string;
+  rows: number;
+  sha256: string | null;
+  source_sha256: string | null;
+  first_open_time_ms: number | null;
+  last_open_time_ms: number | null;
+  expected_rows: number;
+  missing_steps: number;
+  coverage_pct: number;
+  issue_counts: Record<string, number>;
+  issues: string[];
+  excluded_after_as_of: number;
+};
+export type DatasetReport = {
+  dataset_id: string;
+  format: string;
+  interval: string;
+  as_of_ms: number | null;
+  built_at: string;
+  status: string;
+  series_count: number;
+  ok_count: number;
+  degraded_count: number;
+  invalid_count: number;
+  error_count: number;
+  total_rows: number;
+  total_missing_steps: number;
+  total_excluded_after_as_of: number;
+  series: DatasetSeriesResult[];
+};
+export type DatasetStatusEntry = {
+  dataset_id: string;
+  interval: string;
+  as_of_ms: number | null;
+  built_at: string;
+  status: string;
+  series_count: number;
+  ok_count: number;
+  degraded_count: number;
+  invalid_count: number;
+  error_count: number;
+  total_rows: number;
+  total_missing_steps: number;
+};
+export type HistoryDatasetStatus = {
+  datasets: DatasetStatusEntry[];
+  count: number;
+};
 export type HistoryBackfillResult = {
   interval: string;
   results: {
@@ -314,6 +365,9 @@ export const api = {
   historyBackfill: (symbol:string, interval:string) =>
     post<HistoryBackfillResult>('/api/history/backfill', {symbol, interval}),
   historyParquetStatus: () => get<HistoryParquetStatus>('/api/history/parquet/status'),
+  historyDatasetStatus: () => get<HistoryDatasetStatus>('/api/history/dataset/status'),
+  historyDatasetBuild: (symbol:string, interval:string) =>
+    post<DatasetReport>('/api/history/dataset', {symbol, interval, as_of: null}),
   historyParquetExport: (symbol:string, interval:string) =>
     post<HistoryParquetExportResult>('/api/history/parquet', {symbol, interval}),
 };

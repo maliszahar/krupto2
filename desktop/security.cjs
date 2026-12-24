@@ -23,6 +23,7 @@ const ALLOWED_API_ROUTES = [
   /^\/api\/protective\/status$/,
   /^\/api\/history\/status$/,
   /^\/api\/history\/parquet\/status$/,
+  /^\/api\/history\/dataset\/status$/,
 ];
 
 // Дозволені POST лише для віртуального paper-гаманця (Stage 05):
@@ -40,6 +41,7 @@ const ALLOWED_POST_API_ROUTES = [
   /^\/api\/protective\/evaluate$/,
   /^\/api\/history\/backfill$/,
   /^\/api\/history\/parquet$/,
+  /^\/api\/history\/dataset$/,
 ];
 
 const RISK_EMERGENCY_ACTIONS = new Set([
@@ -129,11 +131,17 @@ function isAllowedWalletPostBody(route, body) {
 // символ (будь-яка USDT-пара) або ALL + інтервал 1m/3m/5m/15m/1h.
 function isAllowedHistoryPostBody(route, body) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) return false;
-  if (route !== '/api/history/backfill' && route !== '/api/history/parquet') return false;
+  if (route !== '/api/history/backfill' && route !== '/api/history/parquet' && route !== '/api/history/dataset') return false;
   const keys = Object.keys(body).sort().join(',');
-  return keys === 'interval,symbol'
-    && (body.symbol === 'ALL' || isUsdtPairSymbol(body.symbol))
-    && /^(1m|3m|5m|15m|1h)$/.test(body.interval ?? '');
+  const pairOk = body.symbol === 'ALL' || isUsdtPairSymbol(body.symbol);
+  const intervalOk = /^(1m|3m|5m|15m|1h)$/.test(body.interval ?? '');
+  if (route === '/api/history/dataset') {
+    // DATA-003 (0.1.37): точний набір полів; as_of — null або ISO-рядок ≤40 символів.
+    return keys === 'as_of,interval,symbol' && pairOk && intervalOk
+      && (body.as_of === null
+        || (typeof body.as_of === 'string' && body.as_of.length >= 10 && body.as_of.length <= 40));
+  }
+  return keys === 'interval,symbol' && pairOk && intervalOk;
 }
 
 function isAllowedApiRoute(route, method = 'GET') {

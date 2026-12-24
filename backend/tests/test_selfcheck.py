@@ -4,6 +4,7 @@ from decimal import Decimal
 
 import pytest
 
+from backend.app.dataset import DatasetStore
 from backend.app.history import HistoryStore
 from backend.app.parquet_store import ParquetStore
 from backend.app.selfcheck import build_selfcheck
@@ -60,7 +61,7 @@ def test_selfcheck_all_ok_when_everything_healthy(tmp_path):
     async def run():
         return await build_selfcheck(market_service=market, wallet=_FakeWalletOk(),
                                      history_store=history, parquet_store=parquet,
-                                     data_dir=tmp_path)
+                                     data_dir=tmp_path, dataset_store=DatasetStore(parquet, tmp_path))
 
     report = asyncio.run(run())
     checks = _by_id(report)
@@ -72,6 +73,7 @@ def test_selfcheck_all_ok_when_everything_healthy(tmp_path):
     assert checks["history"]["status"] == "ok"
     assert checks["wallet"]["status"] == "ok"
     assert checks["disk"]["status"] == "ok"
+    assert checks["dataset"]["status"] == "ok"  # датасетів ще немає — чесно ok
     for check in report["checks"]:
         assert check["advice"] == ""  # здорові перевірки порад не потребують
 
@@ -84,7 +86,7 @@ def test_selfcheck_reports_problems_with_advice(tmp_path):
     async def run():
         return await build_selfcheck(market_service=market, wallet=_FakeWalletBroken(),
                                      history_store=history, parquet_store=parquet,
-                                     data_dir=tmp_path)
+                                     data_dir=tmp_path, dataset_store=DatasetStore(parquet, tmp_path))
 
     report = asyncio.run(run())
     checks = _by_id(report)
@@ -108,10 +110,40 @@ def test_selfcheck_warns_when_pyarrow_missing(tmp_path, monkeypatch):
     async def run():
         return await build_selfcheck(market_service=_FakeMarket(), wallet=_FakeWalletOk(),
                                      history_store=history, parquet_store=parquet,
-                                     data_dir=tmp_path)
+                                     data_dir=tmp_path, dataset_store=DatasetStore(parquet, tmp_path))
 
     report = asyncio.run(run())
     checks = _by_id(report)
     assert checks["parquet"]["status"] == "warn"
     assert "SETUP.bat" in checks["parquet"]["advice"]
     assert report["status"] == "warn"
+
+
+def test_selfcheck_dataset_warns_on_gaps(tmp_path):
+    history, parquet = _stores(tmp_path)
+    from datetime import datetime, timezone
+
+    step = 60_000
+    base = (1_700_000_100_000 // step) * step
+    received = datetime.fromtimestamp((base + 10 * step) / 1000, tz=timezone.utc)
+
+    def candle(open_time):
+        return {"open_time_ms": open_time, "close_time_ms": open_time + step - 1,
+                "open": "99", "high": "105", "low": "95", "close": "100", "volume": "10"}
+
+    history.append_candles("BTCUSDT", "1m",
+                           [candle(base), candle(base + 2 * step)], received_at=received)
+    parquet.export("BTCUSDT", "1m")
+    datasets = DatasetStore(parquet, tmp_path)
+    datasets.build(["BTCUSDT"], "1m", single=True)
+
+    async def run():
+        return await build_selfcheck(market_service=_FakeMarket(), wallet=_FakeWalletOk(),
+                                     history_store=history, parquet_store=parquet,
+                                     data_dir=tmp_path, dataset_store=datasets)
+
+    report = asyncio.run(run())
+    checks = _by_id(report)
+    assert checks["dataset"]["status"] == "warn"
+    assert "прогалинами" in checks["dataset"]["detail"]
+    assert "Дозберіть історію" in checks["dataset"]["advice"]
