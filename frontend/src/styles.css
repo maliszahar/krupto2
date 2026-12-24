@@ -49,3 +49,6 @@
 .safety-banner b{font-size:11px}
 .safety-banner span{font-size:11px;line-height:1.35}
 .safety-banner .banner-tag{font-size:9px;padding:3px 9px}
+.data-guide{display:flex;flex-direction:column;gap:3px;border:1px solid #26324a;background:#0d1322;border-radius:10px;padding:10px 12px;margin:8px 0 4px;font-size:11px;color:#9fb0c3}
+.data-guide b{color:#e6efff;font-size:12px;margin-bottom:2px}
+.data-guide small{color:#7dd3a8;margin-top:4px;line-height:1.45}

@@ -54,6 +54,10 @@
 - App overview pagination: IntersectionObserver + window wheel/scroll (capture, passive) із rect-перевіркою «низ таблиці ≤ viewport+240px»; loadMore клампиться до tableCoins.length; sentinel отримав висоту 1px і клас .table-sentinel.
 - CSS: .safety-banner compact override (padding 8px 14px, min-height 0, margin-bottom 12px).
 
+## 0.1.54 — Data-prep guide у System panel
+
+- .data-guide у history-block: готовність кроків із history/parquet/dataset станів для historyInterval; guideNext називає наступну кнопку (історія → експорт → re-export якщо stale → датасет → бейзлайн). Vitest із замоканними станами перевіряє крок «Експорт у Parquet (1m)».
+
 ## Важливі обмеження
 
 - Тільки відкриті Spot REST endpoints; event time для ціни/Bid/Ask не підтверджений.

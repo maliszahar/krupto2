@@ -280,3 +280,8 @@ Stage 03 має **TESTED isolated ledger core**, але не інтегрова�
 ## Прогін 2026-12-24 (версія 0.1.53 — wheel/scroll fallback огляду + компактний банер, Linux sandbox сесії розробки)
 
 За повідомленням і скріншотом користувача: монети в огляді переставали підвантажуватися понад 20 (IntersectionObserver на його Windows/Electron не спрацьовував), а банер безпеки займав забагато вертикалі. Виправлення: до IntersectionObserver додано window wheel/scroll capture-слухачі з rect-перевіркою (низ таблиці в межах viewport+240px → наступні 20, кламп до довжини списку); sentinel висотою 1px; .safety-banner компактно перевизначено в CSS. Vitest: подія wheel зі стабованим rect → 20→30 рядків без IntersectionObserver. Повний Python 323, Vitest 54, Node 35, build OK.
+
+
+## Прогін 2026-12-24 (версія 0.1.54 — data-prep guide, Linux sandbox сесії розробки)
+
+За зверненням користувача («не розумію, коли що натискати»): у панелі системи додано .data-guide — кроки підготовки даних із готовністю за фактичними станами (history entries, parquet entries+stale, datasets) для поточного інтервалу та guideNext із назвою наступної кнопки. Vitest: замокані стани (історія 1m є, Parquet немає) → підказка «Зараз: натисніть Експорт у Parquet (1m)». Повний Python 323, Vitest 55, Node 35, build OK.

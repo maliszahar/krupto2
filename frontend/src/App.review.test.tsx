@@ -613,3 +613,28 @@ describe('App overview wheel fallback pagination (0.1.53)', () => {
     expect(container.textContent).toContain('Показано 30 з 30');
   });
 });
+
+describe('App data preparation guide (0.1.54)', () => {
+  it('names the next button to press based on actual history/parquet state', async () => {
+    localStorage.setItem('crypto-ai-scalper.workspace.v1', JSON.stringify({
+      symbol: 'BTCUSDT', interval: '1m', sidebarOpen: true, page: 'Панель керування',
+    }));
+    mockedApi.historyStatus.mockResolvedValue({
+      entries: [{symbol: 'BTCUSDT', interval: '1m', candles: 1500, first_open_time_ms: 1, last_open_time_ms: 2, gaps_total: 0, gaps: [], conflicts: 0, updated_at: '2026-12-23T00:00:00+00:00'}],
+      total_candles: 1500, total_bytes: 100000, disk_limit_bytes: 536870912,
+      all_checksums_ok: true, supported_intervals: ['1m'], last_error: null,
+    } as never);
+    mockedApi.historyParquetStatus.mockResolvedValue({
+      entries: [], total_rows: 0, total_bytes: 0, files: 0, stale_files: 0,
+      all_checksums_ok: true, last_error: null,
+    } as never);
+    mockedApi.historyDatasetStatus.mockResolvedValue({datasets: [], count: 0} as never);
+    await renderApp();
+
+    const guide = container.querySelector('.data-guide');
+    expect(guide).not.toBeNull();
+    expect(guide?.textContent).toContain('натискайте по черзі');
+    expect(guide?.textContent).toContain('1,500 свічок для 1m');
+    expect(guide?.textContent).toContain('Зараз: натисніть «Експорт у Parquet (1m)»');
+  });
+});
