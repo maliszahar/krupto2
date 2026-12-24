@@ -475,7 +475,9 @@ class BinancePublicClient:
         Leveraged tokens (base ends with UP/DOWN/BULL/BEAR) are excluded:
         they are not plain spot pairs our paper wallet models.
         """
-        response = await self._get("/api/v3/exchangeInfo")
+        # Повний exchangeInfo — великий JSON (усі інструменти): 6-секундний
+        # клієнтський тайм-аут замалий, даємо 30 с (спостережено на Windows).
+        response = await self._get("/api/v3/exchangeInfo", timeout_seconds=30.0)
         payload = _object_payload(response, "exchangeInfo")
         rows = payload.get("symbols")
         if not isinstance(rows, list):
@@ -517,6 +519,7 @@ class MarketService:
         self._last_cycle_received_symbols: set[str] = set()
         self._universe_cache: tuple[tuple[str, ...], float, str] | None = None
         self._universe_fallback_at: float | None = None
+        self._universe_last_error: str | None = None
 
     async def ticker(self, symbol: str) -> dict[str, Any]:
         try:
@@ -565,32 +568,35 @@ class MarketService:
         if cached is not None and now - cached[1] <= 3600:
             symbols, _fetched, discovered_at = cached
             return {"symbols": list(symbols), "count": len(symbols), "featured": list(SYMBOLS),
-                    "source": "BINANCE_EXCHANGEINFO", "discovered_at": discovered_at}
+                    "source": "BINANCE_EXCHANGEINFO", "discovered_at": discovered_at, "error": None}
         # Негативний кеш fallback-у на 60 с: не молотити Binance щосекунди,
         # але й не залипати на 5 монетах до перезапуску (спостережено на
         # Windows-скріншоті користувача: миттєвий збій першого запиту).
         if (cached is None and self._universe_fallback_at is not None
                 and now - self._universe_fallback_at <= 60):
             return {"symbols": list(SYMBOLS), "count": len(SYMBOLS), "featured": list(SYMBOLS),
-                    "source": "FALLBACK_FEATURED_5", "discovered_at": None}
+                    "source": "FALLBACK_FEATURED_5", "discovered_at": None,
+                    "error": getattr(self, "_universe_last_error", None)}
         try:
             symbols = await self.client.get_universe_symbols()
             if not symbols:
                 raise BinanceAPIError("Binance повернув порожній список USDT-пар.")
-        except Exception:
+        except Exception as exc:
             self._universe_fallback_at = now
+            self._universe_last_error = f"{type(exc).__name__}: {exc}"[:300]
             if cached is not None:
                 old_symbols, _fetched, discovered_at = cached
                 return {"symbols": list(old_symbols), "count": len(old_symbols),
                         "featured": list(SYMBOLS), "source": "BINANCE_EXCHANGEINFO_CACHE",
-                        "discovered_at": discovered_at}
+                        "discovered_at": discovered_at,
+                        "error": getattr(self, "_universe_last_error", None)}
             return {"symbols": list(SYMBOLS), "count": len(SYMBOLS), "featured": list(SYMBOLS),
                     "source": "FALLBACK_FEATURED_5", "discovered_at": None}
         discovered_at = datetime.now(timezone.utc).isoformat()
         self._universe_cache = (symbols, now, discovered_at)
         self._universe_fallback_at = None
         return {"symbols": list(symbols), "count": len(symbols), "featured": list(SYMBOLS),
-                "source": "BINANCE_EXCHANGEINFO", "discovered_at": discovered_at}
+                "source": "BINANCE_EXCHANGEINFO", "discovered_at": discovered_at, "error": None}
 
     async def snapshot(self) -> dict[str, Any]:
         results = await asyncio.gather(*(self.ticker(symbol) for symbol in SYMBOLS), return_exceptions=True)

@@ -336,6 +336,11 @@ class HistoryStore:
                     digest.update(chunk)
             return digest.hexdigest()
 
+    def candle_count(self, symbol: str, interval: str) -> int:
+        """Stored candle count for one series (backfill gap-fill decision)."""
+        with self._lock:
+            return len(self._index_for(symbol, interval).records)
+
     def watermark(self, symbol: str, interval: str) -> int | None:
         """Latest stored open_time (ms) for backfill resume, or None."""
         with self._lock:

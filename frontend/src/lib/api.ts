@@ -30,6 +30,7 @@ export type Universe = {
   featured: string[];
   source: 'BINANCE_EXCHANGEINFO' | 'BINANCE_EXCHANGEINFO_CACHE' | 'FALLBACK_FEATURED_5';
   discovered_at: string | null;
+  error: string | null;
 };
 export type Candle = { time: number; event_time_ms: number; open: string; high: string; low: string; close: string; volume: string; closed: boolean };
 export type CandleSnapshot = {

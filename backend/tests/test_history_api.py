@@ -1,6 +1,7 @@
 """Stage 07 step 1 API: history status/backfill with a faked klines page source."""
 import asyncio
 import time
+from datetime import datetime, timezone
 
 import pytest
 from httpx import ASGITransport, AsyncClient
@@ -78,9 +79,10 @@ def test_backfill_adds_closed_candles_and_resumes_from_watermark(history_client)
     (second,) = call([_backfill()])
     result2 = second.json()["results"][0]
     assert result2["added"] == 0
-    assert result2["duplicates"] == 0
-    # Другий добір стартує рівно з watermark + крок.
-    assert (("BTCUSDT", BASE + 5 * STEP) in state["starts"]) or ("BTCUSDT", BASE + 5 * STEP) in state["starts"]
+    # Count (5) < початкового вікна (1500): добір повторно проходить вікно
+    # від initial_start (gap-fill, 0.1.32), дедуплікація відсіває вже збережені.
+    assert result2["duplicates"] == 5
+    assert all(start <= BASE for _symbol, start in state["starts"][-1:])
 
     (status,) = call([("GET", "/api/history/status", {"headers": AUTH})])
     entry = next(item for item in status.json()["entries"]
@@ -138,3 +140,26 @@ def test_chart_candles_persist_closed_ones(history_client, monkeypatch):
     entry = next(item for item in status.json()["entries"]
                  if item["symbol"] == "BTCUSDT" and item["interval"] == "1m")
     assert entry["candles"] == 1  # лише закрита свічка
+
+
+def test_backfill_fills_past_gap_when_count_below_initial_window(history_client):
+    # Регресія Windows-скріншота: перший добір BTC перервався, але свічки
+    # графіка вже створили watermark, тож resume ішов лише вперед і BTC
+    # назавжди лишався з ~140 свічками. Тепер при count < 1500 добір
+    # стартує від початку початкового вікна і закриває прогалину.
+    state, call = history_client
+    seeded = [_raw_candle(BASE + i * STEP) for i in range(3)]
+    main_module._get_history_store().append_candles(
+        "BTCUSDT", "1m", seeded,
+        received_at=datetime.fromtimestamp((BASE + 12 * STEP) / 1000, tz=timezone.utc),
+    )
+    older = [_raw_candle(BASE - 100 * STEP), _raw_candle(BASE - 99 * STEP)]
+    state["pages"]["BTCUSDT"] = older + seeded
+
+    (response,) = call([_backfill()])
+    assert response.status_code == 200, response.text
+    result = response.json()["results"][0]
+    assert result["added"] == 2  # лише старіші; перекриття — дублікати
+    assert result["duplicates"] == 3
+    first_start = min(start for _symbol, start in state["starts"])
+    assert first_start <= BASE - 100 * STEP  # старт від початкового вікна, не від watermark

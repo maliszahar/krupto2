@@ -90,7 +90,7 @@ beforeEach(() => {
   mockedApi.universe.mockResolvedValue({
     symbols: ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'XRPUSDT', 'PEPEUSDT'],
     count: 6, featured: ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'XRPUSDT'],
-    source: 'BINANCE_EXCHANGEINFO', discovered_at: '2026-12-23T00:00:00+00:00',
+    source: 'BINANCE_EXCHANGEINFO', discovered_at: '2026-12-23T00:00:00+00:00', error: null,
   });
   mockedApi.price.mockResolvedValue({
     symbol: 'PEPEUSDT', price: '0.00001', bid: '0.000009', ask: '0.000011',

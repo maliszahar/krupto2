@@ -107,7 +107,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         await service.client.close()
 
 
-app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.1.31", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.1.32", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=list(ALLOWED_ORIGINS),
@@ -318,7 +318,7 @@ async def local_session_guard(request: Request, call_next):
 
 @app.get("/api/health")
 async def health():
-    return {"status": "ok", "app": "Crypto AI Scalper Pro  2 Z", "version": "0.1.31", "trading_mode": "PAPER_ONLY"}
+    return {"status": "ok", "app": "Crypto AI Scalper Pro  2 Z", "version": "0.1.32", "trading_mode": "PAPER_ONLY"}
 
 
 @app.get("/api/system/readiness")
@@ -440,7 +440,7 @@ async def universe():
     service = getattr(app.state, "market_service", None)
     if service is None:
         return {"symbols": list(SYMBOLS), "count": len(SYMBOLS), "featured": list(SYMBOLS),
-                "source": "FALLBACK_FEATURED_5", "discovered_at": None}
+                "source": "FALLBACK_FEATURED_5", "discovered_at": None, "error": "market service недоступний"}
     return await service.universe()
 
 
@@ -1337,8 +1337,16 @@ async def _backfill_symbol(store: HistoryStore, symbol: str, interval: str) -> d
     step = HISTORY_INTERVALS_MS[interval]
     now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
     watermark = store.watermark(symbol, interval)
-    start = watermark + step if watermark is not None else now_ms - step * _BACKFILL_INITIAL_CANDLES
-    start = (start // step) * step
+    initial_start = (now_ms - step * _BACKFILL_INITIAL_CANDLES) // step * step
+    if watermark is None:
+        start = initial_start
+    elif store.candle_count(symbol, interval) >= _BACKFILL_INITIAL_CANDLES:
+        start = (watermark + step) // step * step
+    else:
+        # Менше початкового вікна (напр. перший добір BTC перервався, а
+        # свічки графіка вже створили watermark): закриваємо прогалину в
+        # минулому від initial_start; дублі перекриття відсіє сховище.
+        start = min(initial_start, (watermark + step) // step * step)
     added_total = duplicates_total = conflicts_total = skipped_total = 0
     reached_latest = False
     for _page_index in range(_BACKFILL_MAX_PAGES):
