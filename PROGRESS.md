@@ -58,6 +58,11 @@
 
 - .data-guide у history-block: готовність кроків із history/parquet/dataset станів для historyInterval; guideNext називає наступну кнопку (історія → експорт → re-export якщо stale → датасет → бейзлайн). Vitest із замоканними станами перевіряє крок «Експорт у Parquet (1m)».
 
+## 0.1.55 — Guide actions are real buttons; stale parquet non-blocking
+
+- .data-guide-btn на кожному кроці + .data-guide-now (велика зелена кнопка guideNextAction); stale прибрано з пріоритету next-action (після Parquet одразу датасет); бейзлайн-кнопки підказки disabled до готовності датасету.
+- Vitest: клік Now запускає експорт; stale-сценарій → Now=датасет, бейзлайн disabled; старі тести кнопок уточнено (шукають головні кнопки панелі, не підказки).
+
 ## Важливі обмеження
 
 - Тільки відкриті Spot REST endpoints; event time для ціни/Bid/Ask не підтверджений.

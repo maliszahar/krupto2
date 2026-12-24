@@ -381,7 +381,7 @@ describe('dataset build button (0.1.37, DATA-003)', () => {
   it('builds the dataset for the current interval and reports gaps honestly', async () => {
     await renderApp();
     const buttons = Array.from(container.querySelectorAll('button'));
-    const button = buttons.find(candidate => candidate.textContent?.includes('Зібрати датасет'));
+    const button = buttons.find(candidate => candidate.textContent?.includes('Зібрати датасет') && !candidate.closest('.data-guide'));
     expect(button).toBeTruthy();
     await act(async () => { button!.click(); });
     expect(mockedApi.historyDatasetBuild).toHaveBeenCalledWith('ALL', '1m');
@@ -413,7 +413,7 @@ describe('baselines button (0.1.41, ML-003)', () => {
     }));
     await renderApp();
     const buttons = Array.from(container.querySelectorAll('button'));
-    const button = buttons.find(candidate => candidate.textContent?.includes('Бейзлайн'));
+    const button = buttons.find(candidate => candidate.textContent?.includes('Бейзлайн') && !candidate.closest('.data-guide'));
     expect(button).toBeTruthy();
     await act(async () => { button!.click(); });
     expect(mockedApi.historyBaselines).toHaveBeenCalledWith('BTCUSDT', '1m', 5);
@@ -430,7 +430,7 @@ describe('walk-forward button (0.1.42, ML-002)', () => {
     }));
     await renderApp();
     const buttons = Array.from(container.querySelectorAll('button'));
-    const button = buttons.find(candidate => candidate.textContent?.includes('Walk-forward'));
+    const button = buttons.find(candidate => candidate.textContent?.includes('Walk-forward') && !candidate.closest('.data-guide'));
     expect(button).toBeTruthy();
     await act(async () => { button!.click(); });
     expect(mockedApi.historyBaselines).toHaveBeenCalledWith('BTCUSDT', '1m', 5, 5);
@@ -633,8 +633,42 @@ describe('App data preparation guide (0.1.54)', () => {
 
     const guide = container.querySelector('.data-guide');
     expect(guide).not.toBeNull();
-    expect(guide?.textContent).toContain('натискайте по черзі');
+    expect(guide?.textContent).toContain('натискайте кнопки кроків по черзі');
     expect(guide?.textContent).toContain('1,500 свічок для 1m');
-    expect(guide?.textContent).toContain('Зараз: натисніть «Експорт у Parquet (1m)»');
+
+    mockedApi.historyParquetExport.mockResolvedValue({
+      interval: '1m', results: [{symbol: 'BTCUSDT', interval: '1m', rows: 1500}], failed: [], skipped: [], source: 'test',
+    } as never);
+    const nowButton = guide?.querySelector<HTMLButtonElement>('.data-guide-now')!;
+    expect(nowButton.textContent).toBe('Експорт у Parquet (1m)');
+    await act(async () => { nowButton.click(); });
+    expect(mockedApi.historyParquetExport).toHaveBeenCalledWith('ALL', '1m');
+  });
+});
+
+describe('App data preparation guide stale parquet (0.1.55)', () => {
+  it('does not block on stale Parquet: next action is dataset, baseline stays disabled until dataset', async () => {
+    localStorage.setItem('crypto-ai-scalper.workspace.v1', JSON.stringify({
+      symbol: 'BTCUSDT', interval: '1m', sidebarOpen: true, page: 'Панель керування',
+    }));
+    mockedApi.historyStatus.mockResolvedValue({
+      entries: [{symbol: 'BTCUSDT', interval: '1m', candles: 1500, first_open_time_ms: 1, last_open_time_ms: 2, gaps_total: 0, gaps: [], conflicts: 0, updated_at: '2026-12-23T00:00:00+00:00'}],
+      total_candles: 1500, total_bytes: 100000, disk_limit_bytes: 536870912,
+      all_checksums_ok: true, supported_intervals: ['1m'], last_error: null,
+    } as never);
+    mockedApi.historyParquetStatus.mockResolvedValue({
+      entries: [{symbol: 'BTCUSDT', interval: '1m', rows: 1500, bytes: 100, sha256: 'x', source_sha256: 'y', exported_at: null, checksum_ok: true, stale: true}],
+      total_rows: 1500, total_bytes: 100, files: 1, stale_files: 1,
+      all_checksums_ok: true, last_error: null,
+    } as never);
+    mockedApi.historyDatasetStatus.mockResolvedValue({datasets: [], count: 0} as never);
+    await renderApp();
+
+    const guide = container.querySelector('.data-guide')!;
+    expect(guide.textContent).toContain('є застарілі');
+    expect(guide.querySelector('.data-guide-now')?.textContent).toBe('Зібрати датасет (1m)');
+    const baselineBtn = [...guide.querySelectorAll<HTMLButtonElement>('button')]
+      .find(button => button.textContent?.includes('Бейзлайн'))!;
+    expect(baselineBtn.disabled).toBe(true);
   });
 });
