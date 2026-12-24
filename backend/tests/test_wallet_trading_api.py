@@ -80,7 +80,10 @@ def test_buy_and_sell_at_fresh_prices_update_wallet(trading_client):
     assert Decimal(final["cash_usdt"]) == Decimal("9000.001") + Decimal("499.0005")
     assert Decimal(final["realized_gross_pnl_usdt"]) == Decimal("-0.5")
     assert Decimal(final["trading_fees_paid_usdt"]) == Decimal("1.4985")
-    assert Decimal(final["net_trading_result_usdt"]) == Decimal("-1.9985")
+    # AUD-04: net = закриті частини (gross − комісія продажу − розподілена вхідна).
+    assert Decimal(final["net_trading_result_usdt"]) == Decimal("-1.4995")
+    assert Decimal(final["net_result_closed_usdt"]) == Decimal("-1.4995")
+    assert Decimal(final["buy_fees_open_usdt"]) == Decimal("0.499")
     assert final["fee_assumptions"]["taker_rate"] == "0.001"
     assert "не перевірені тарифи Binance" in final["fee_assumptions"]["note"]
 

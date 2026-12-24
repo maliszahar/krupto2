@@ -85,6 +85,9 @@ async def watch_main_process(pid: int, expected_create_time: float, poll_interva
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     watchdog: asyncio.Task[None] | None = None
+    # AUD-01: SL/TP оцінюються backend-циклом незалежно від відкритої
+    # сторінки інтерфейсу (раніше — лише на сторінці гаманця).
+    protective_task = asyncio.create_task(_protective_background_loop())
     raw_main_pid = os.getenv("ELECTRON_MAIN_PID")
     if raw_main_pid is not None:
         try:
@@ -100,6 +103,11 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     try:
         yield
     finally:
+        protective_task.cancel()
+        try:
+            await protective_task
+        except asyncio.CancelledError:
+            pass
         if watchdog is not None:
             watchdog.cancel()
             try:
@@ -109,7 +117,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         await service.client.close()
 
 
-app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.1.38", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.1.39", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=list(ALLOWED_ORIGINS),
@@ -238,7 +246,10 @@ def _simulation_fee_policy() -> FeePolicy:
 
 def _wallet_payload(snapshot: SpotWalletSnapshot) -> dict:
     policy = _simulation_fee_policy()
-    net_result = snapshot.realized_gross_pnl_usdt - snapshot.trading_fees_paid_usdt
+    # AUD-04: єдине визначення — чистий результат ЗАКРИТИХ частин угод
+    # (сума realized_net по історії). Вхідні комісії відкритих позицій
+    # лежать окремо в buy_fees_open_usdt і визнаються при закритті.
+    net_result = snapshot.net_result_closed_usdt
     return {
         "initialized": snapshot.initialized,
         "quote_asset": snapshot.quote_asset,
@@ -258,6 +269,8 @@ def _wallet_payload(snapshot: SpotWalletSnapshot) -> dict:
         "trading_fees_paid_usdt": format(snapshot.trading_fees_paid_usdt, "f"),
         "realized_gross_pnl_usdt": format(snapshot.realized_gross_pnl_usdt, "f"),
         "net_trading_result_usdt": format(net_result, "f"),
+        "net_result_closed_usdt": format(snapshot.net_result_closed_usdt, "f"),
+        "buy_fees_open_usdt": format(snapshot.buy_fees_open_usdt, "f"),
         "fee_assumptions": {
             "maker_rate": format(policy.maker_rate, "f"),
             "taker_rate": format(policy.taker_rate, "f"),
@@ -301,6 +314,7 @@ def _trade_record_payload(record: TradeRecord) -> dict:
         "realized_gross_pnl_usdt": fmt(record.realized_gross_pnl_usdt),
         "realized_net_pnl_usdt": fmt(record.realized_net_pnl_usdt),
         "realized_pnl_pct": fmt(record.realized_pnl_pct),
+        "allocated_buy_fee_usdt": fmt(record.allocated_buy_fee_usdt),
         "created_at": record.created_at,
         "idempotency_key": record.idempotency_key,
     }
@@ -333,7 +347,7 @@ async def local_session_guard(request: Request, call_next):
 
 @app.get("/api/health")
 async def health():
-    return {"status": "ok", "app": "Crypto AI Scalper Pro  2 Z", "version": "0.1.38", "trading_mode": "PAPER_ONLY"}
+    return {"status": "ok", "app": "Crypto AI Scalper Pro  2 Z", "version": "0.1.39", "trading_mode": "PAPER_ONLY"}
 
 
 @app.get("/api/system/readiness")
@@ -455,7 +469,7 @@ def _market_service() -> MarketService:
 
 @app.get("/api/system/selfcheck")
 async def system_selfcheck():
-    """Plain-language diagnostics: what is broken and what to do (0.1.38)."""
+    """Plain-language diagnostics: what is broken and what to do (0.1.39)."""
     try:
         wallet = _get_wallet()
     except Exception:  # діагностика покаже це як помилку перевірки гаманця
@@ -762,7 +776,16 @@ async def _enforce_risk_gate(symbol: str, amount_usdt: Decimal, idempotency_key:
             status_code=503,
             detail="Модуль ризиків недоступний: не вдалося прочитати налаштування ризиків (risk.json).",
         ) from exc
-    equity, _basis = await _current_equity(snapshot)
+    equity, basis = await _current_equity(snapshot)
+    if snapshot.positions and basis in ("COST", "MIXED"):
+        # AUD-05: капітал частково оцінено за собівартістю — збиток може
+        # маскуватися. Fail-closed для НОВИХ входів; продажі не блокуються.
+        raise HTTPException(
+            status_code=403,
+            detail="Модуль ризиків блокує новий вхід [EQUITY_UNVERIFIED]: немає свіжих цін "
+                   "для всіх відкритих позицій, тому капітал для лімітів достовірно не оцінити. "
+                   "Продажі доступні завжди; зачекайте свіжих даних і спробуйте ще раз.",
+        )
     try:
         state = store.refresh(equity)
     except (RiskError, OSError) as exc:
@@ -1206,13 +1229,22 @@ async def protective_cancel(payload: ProtectiveCancelRequest):
     return {"symbol": symbol, "removed": removed, "mode": "PAPER_ONLY"}
 
 
-@app.post("/api/protective/evaluate")
-async def protective_evaluate():
-    """Execute triggered SL/TP as full-position paper sells at fresh bids.
+_protective_eval_lock = asyncio.Lock()
 
-    Never gated by risk limits: protective exits are exits. Orders whose
-    position no longer exists are cleaned up and reported, not hidden.
+
+async def _evaluate_protective_now() -> dict:
+    """One protective evaluation pass (route and background loop share it).
+
+    Serialized by _protective_eval_lock so the UI button and the backend
+    loop can never sell the same position twice. Never gated by risk
+    limits: protective exits are exits. Orders whose position no longer
+    exists are cleaned up and reported, not hidden.
     """
+    async with _protective_eval_lock:
+        return await _evaluate_protective_locked()
+
+
+async def _evaluate_protective_locked() -> dict:
     store = _get_protective_store()
     try:
         orders = store.list_orders()
@@ -1261,6 +1293,31 @@ async def protective_evaluate():
             pass  # позиція вже закрита; evaluate прибере залишок наступного разу
         executed.append({"symbol": order.symbol, "trigger": trigger, "trade": _trade_payload(result)})
     return {"executed": executed, "failed": failed, "cleaned": cleaned, "mode": "PAPER_ONLY"}
+
+
+@app.post("/api/protective/evaluate")
+async def protective_evaluate():
+    return await _evaluate_protective_now()
+
+
+async def _protective_background_tick() -> None:
+    """One background pass (AUD-01): evaluate only when orders stand.
+
+    Failures here must never kill the loop or surface as fake success —
+    the status endpoint reports store problems honestly; a missing fresh
+    price simply leaves the order standing for the next pass.
+    """
+    try:
+        if _get_protective_store().list_orders():
+            await _evaluate_protective_now()
+    except Exception:
+        pass
+
+
+async def _protective_background_loop() -> None:
+    while True:
+        await _protective_background_tick()
+        await asyncio.sleep(30)
 
 
 # --- Історія свічок: API (Stage 07, крок 1) ---

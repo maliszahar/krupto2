@@ -86,6 +86,8 @@ export type WalletStatus = {
   trading_fees_paid_usdt: string;
   realized_gross_pnl_usdt: string;
   net_trading_result_usdt: string;
+  net_result_closed_usdt: string;
+  buy_fees_open_usdt: string;
   fee_assumptions: {
     maker_rate: string;
     taker_rate: string;
@@ -107,6 +109,7 @@ export type TradeRecord = {
   realized_gross_pnl_usdt: string | null;
   realized_net_pnl_usdt: string | null;
   realized_pnl_pct: string | null;
+  allocated_buy_fee_usdt: string | null;
   created_at: string;
   idempotency_key: string;
 };

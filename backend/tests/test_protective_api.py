@@ -210,3 +210,19 @@ def test_evaluate_with_stale_price_keeps_order_and_reports_failure(protective_cl
     assert body["failed"][0]["symbol"] == "BTCUSDT"
     (p_status,) = call([_status()])
     assert p_status.json()["orders"][0]["state"] == "NO_FRESH_PRICE"
+
+
+def test_background_tick_executes_stop_without_http_evaluate(protective_client):
+    # AUD-01: фоновий backend-тік (той самий, що крутить lifespan-цикл)
+    # виконує SL без жодного POST /evaluate і без відкритої сторінки гаманця.
+    state, call = protective_client
+    call([_init(), _buy(stop_loss_price="99000")])
+    state["ticker"]["bid"] = "98000"  # свіжий Bid нижче стопа
+
+    asyncio.run(main_module._protective_background_tick())
+
+    (status,) = call([("GET", "/api/wallet/status", {"headers": AUTH})])
+    assert status.status_code == 200, status.text
+    assert status.json()["positions"] == []
+    (prot,) = call([_status()])
+    assert prot.json()["orders"] == []

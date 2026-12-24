@@ -4,7 +4,7 @@ Expected values are hand-computed from the §22 defaults:
 risk/trade 0.5%, daily loss 2%, max drawdown 10%, 3 positions, 1x.
 No network, no floats: Decimal everywhere.
 """
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
 import pytest
@@ -19,6 +19,7 @@ from backend.app.risk import (
     evaluate_entry,
     evaluate_exit,
     kyiv_today,
+    _kyiv_fallback_offset,
 )
 
 NOW = datetime(2026, 1, 15, 12, 0, tzinfo=timezone.utc)       # Kyiv 14:00, Jan 15
@@ -227,3 +228,31 @@ def test_kyiv_today_uses_kyiv_calendar_date():
     # 22:30 UTC у січні = 00:30 наступного дня за Києвом (UTC+2).
     assert kyiv_today(datetime(2026, 1, 15, 22, 30, tzinfo=timezone.utc)).isoformat() == "2026-01-16"
     assert kyiv_today(datetime(2026, 1, 15, 21, 59, tzinfo=timezone.utc)).isoformat() == "2026-01-15"
+
+
+def test_day_anchor_uses_yesterday_close_not_first_morning_value(tmp_path):
+    # AUD-02: учора останнє відоме значення 10000; сьогодні equity уже 9000
+    # до першого refresh — якір має бути 10000, денний збиток 10%, вхід заблоковано.
+    store = RiskStore(tmp_path / "risk.json")
+    store.initialize_anchors(Decimal("10000"), now=NOW)
+    store.refresh(Decimal("10000"), now=NOW)
+    rolled = RiskStore(tmp_path / "risk.json").refresh(Decimal("9000"), now=NEXT_DAY)
+    assert rolled.day_start_adjusted_equity == Decimal("10000")
+    assert rolled.last_adjusted_equity == Decimal("9000")
+    assert daily_loss_fraction(rolled, Decimal("9000")) == Decimal("0.10")
+    decision = evaluate_entry(
+        RiskConfig(), rolled, equity=Decimal("9000"), open_position_count=0,
+        is_new_position=True, proposed_notional_usdt=Decimal("100"),
+    )
+    assert not decision.allowed
+    assert "DAILY_LOSS_LIMIT" in decision.codes
+
+
+def test_kyiv_fallback_offset_follows_dst_rule():
+    # AUD-16: без tzdata — літній час UTC+3, зимовий UTC+2 (не фіксований +2).
+    assert _kyiv_fallback_offset(datetime(2026, 7, 1, 12, 0, tzinfo=timezone.utc)) == timedelta(hours=3)
+    assert _kyiv_fallback_offset(datetime(2026, 1, 15, 12, 0, tzinfo=timezone.utc)) == timedelta(hours=2)
+    # Перехід 2026: остання неділя березня = 29-те, о 01:00 UTC.
+    assert _kyiv_fallback_offset(datetime(2026, 3, 29, 0, 59, tzinfo=timezone.utc)) == timedelta(hours=2)
+    assert _kyiv_fallback_offset(datetime(2026, 3, 29, 1, 0, tzinfo=timezone.utc)) == timedelta(hours=3)
+    assert _kyiv_fallback_offset(datetime(2026, 10, 25, 1, 0, tzinfo=timezone.utc)) == timedelta(hours=2)

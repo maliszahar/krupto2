@@ -23,7 +23,7 @@ function trade(overrides: Partial<TradeRecord>): TradeRecord {
     side: 'SELL', symbol: 'BTCUSDT', price: '110000', quantity: '0.00499',
     gross_notional_usdt: '548.9', fee_usdt: '0.5489', cash_change_usdt: '548.3511',
     cost_basis_released_usdt: '499', realized_gross_pnl_usdt: '49.9',
-    realized_net_pnl_usdt: '49.3511', realized_pnl_pct: '9.89',
+    realized_net_pnl_usdt: '48.8521', realized_pnl_pct: '9.7802', allocated_buy_fee_usdt: '0.499',
     created_at: '2026-12-23T10:00:00+00:00', idempotency_key: 'k1',
     ...overrides,
   };
@@ -72,14 +72,14 @@ describe('TradeHistoryPanel (0.1.28)', () => {
   it('shows +/- results with percent from entry and a summary', async () => {
     await act(async () => { root.render(<TradeHistoryPanel />); });
     expect(container.textContent).toContain('Історія операцій');
-    expect(container.textContent).toContain('+49.35 USDT');
-    expect(container.textContent).toContain('+9.89%');
+    expect(container.textContent).toContain('+48.85 USDT');
+    expect(container.textContent).toContain('+9.78%');
     expect(container.textContent).toContain('-20.30 USDT');
     expect(container.textContent).toContain('-6.34%');
     // Зведення: 2 продажі, 1 прибутковий (50%), чистий результат 29.05 USDT.
     expect(container.textContent).toContain('Прибуткових');
     expect(container.textContent).toContain('50.0%');
-    expect(container.textContent).toContain('+29.05 USDT');
+    expect(container.textContent).toContain('+28.55 USDT');
     // Підсумкова таблиця за монетами впорядковує BTC вище ETH.
     const symbolRows = [...container.querySelectorAll('.th-by-symbol tbody tr')];
     expect(symbolRows.length).toBe(2);
@@ -94,16 +94,16 @@ describe('TradeHistoryPanel (0.1.28)', () => {
     const mainTableText = () => container.querySelector('.trade-history-panel table')?.textContent ?? '';
 
     await act(async () => { buttonWith('Тільки плюси')!.click(); });
-    expect(mainTableText()).toContain('+49.35 USDT');
+    expect(mainTableText()).toContain('+48.85 USDT');
     expect(mainTableText()).not.toContain('-20.30 USDT');
     expect(mainTableText()).not.toContain('Купівля');
 
     await act(async () => { buttonWith('Тільки мінуси')!.click(); });
     expect(mainTableText()).toContain('-20.30 USDT');
-    expect(mainTableText()).not.toContain('+49.35 USDT');
+    expect(mainTableText()).not.toContain('+48.85 USDT');
 
     await act(async () => { buttonWith('Усі угоди')!.click(); });
-    expect(mainTableText()).toContain('+49.35 USDT');
+    expect(mainTableText()).toContain('+48.85 USDT');
     expect(mainTableText()).toContain('-20.30 USDT');
     expect(mainTableText()).toContain('Купівля');
   });

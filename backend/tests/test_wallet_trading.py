@@ -156,11 +156,12 @@ def test_non_featured_usdt_pair_trades_and_appears_in_snapshot(tmp_path):
 
 
 def test_trade_history_newest_first_with_net_result_and_percent(tmp_path):
-    # Історія для UI: кожна угода з журналу; продаж — чистий результат
-    # (після комісії) і відсоток від собівартості. Числа рахуються вручну:
-    # купівля 1000 @100000 → qty 0.00999, собівартість 999, комісія 0.999;
+    # Історія для UI: кожна угода з журналу; продаж — ЄДИНИЙ чистий результат
+    # (AUD-04): gross − комісія продажу − розподілена частка вхідної комісії.
+    # Числа вручну: купівля 1000 @100000 → qty 0.00999, собівартість 999, комісія 0.999;
     # продаж 0.00499 @110000 → gross 548.9, комісія 0.5489, база 499,
-    # валовий результат 49.9, чистий 49.3511 = рівно 9.89% від бази.
+    # розподілена вхідна комісія 0.999×499/999 = 0.499;
+    # чистий = 49.9 − 0.5489 − 0.499 = 48.8521 (9.7802% від 499.499).
     ledger, wallet = _wallet(tmp_path)
     assert wallet.trade_history() == ()
     wallet.buy_market("BTCUSDT", D("1000"), D("100000"), POLICY, "hist-buy")
@@ -175,8 +176,9 @@ def test_trade_history_newest_first_with_net_result_and_percent(tmp_path):
     assert sell.fee_usdt == D("0.5489")
     assert sell.cost_basis_released_usdt == D("499")
     assert sell.realized_gross_pnl_usdt == D("49.9")
-    assert sell.realized_net_pnl_usdt == D("49.3511")
-    assert sell.realized_pnl_pct == D("9.89")
+    assert sell.allocated_buy_fee_usdt == D("0.499")
+    assert sell.realized_net_pnl_usdt == D("48.8521")
+    assert abs(sell.realized_pnl_pct - D("9.7802")) < D("0.0001")
     assert sell.created_at
     buy = history[1]
     assert buy.realized_gross_pnl_usdt is None
@@ -189,4 +191,35 @@ def test_trade_history_empty_for_uninitialized_wallet(tmp_path):
     ledger = Ledger(tmp_path / "fresh.sqlite3")
     wallet = SpotPaperWallet(ledger, tmp_path / "backups")
     assert wallet.trade_history() == ()
+    ledger.close()
+
+
+def test_net_result_closed_reconciles_with_trade_history(tmp_path):
+    # AUD-04: сума чистих результатів продажів == net_result_closed гаманця;
+    # незакрита частина вхідної комісії — окремо buy_fees_open.
+    ledger, wallet = _wallet(tmp_path)
+    wallet.buy_market("BTCUSDT", D("1000"), D("100000"), POLICY, "rec-buy")
+    wallet.sell_market("BTCUSDT", D("0.00499"), D("110000"), POLICY, "rec-sell-1")
+
+    snapshot = wallet.snapshot()
+    history_net = sum(
+        (r.realized_net_pnl_usdt for r in wallet.trade_history() if r.realized_net_pnl_usdt is not None),
+        D("0"),
+    )
+    assert snapshot.net_result_closed_usdt == history_net == D("48.8521")
+    assert snapshot.buy_fees_open_usdt == D("0.5")  # 0.999 − 0.499 ще не розподілено
+
+    # Повне закриття: весь розподіл завершено, розбіжності немає.
+    wallet.sell_market("BTCUSDT", D("0.005"), D("110000"), POLICY, "rec-sell-2")
+    snapshot = wallet.snapshot()
+    history_net = sum(
+        (r.realized_net_pnl_usdt for r in wallet.trade_history() if r.realized_net_pnl_usdt is not None),
+        D("0"),
+    )
+    assert snapshot.buy_fees_open_usdt == D("0")
+    assert snapshot.net_result_closed_usdt == history_net
+    # І збігається зі старою «gross − усі комісії» тепер, коли позицій відкритих немає.
+    assert snapshot.net_result_closed_usdt == (
+        snapshot.realized_gross_pnl_usdt - snapshot.trading_fees_paid_usdt
+    )
     ledger.close()

@@ -73,9 +73,12 @@ class PaperTradeResult:
 class TradeRecord:
     """One executed paper trade from the journal, for the history UI.
 
-    ``realized_net_pnl_usdt`` is the gross realized result minus the sell
-    fee (what actually stays in cash); ``realized_pnl_pct`` is that net
-    result in percent of the released cost basis (entry price level).
+    ``realized_net_pnl_usdt`` is THE net result definition used app-wide
+    (AUD-04): gross realized result minus the sell fee minus this sell's
+    allocated share of the entry (buy) fees; ``realized_pnl_pct`` is that
+    net result in percent of released basis plus the allocated entry fee.
+    Summing realized_net over sells equals the wallet's
+    ``net_result_closed_usdt`` exactly.
     """
 
     side: str
@@ -91,6 +94,7 @@ class TradeRecord:
     realized_pnl_pct: Decimal | None
     created_at: str
     idempotency_key: str
+    allocated_buy_fee_usdt: Decimal | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -103,6 +107,12 @@ class SpotWalletSnapshot:
     positions: tuple[PaperPosition, ...] = ()
     trading_fees_paid_usdt: Decimal = Decimal("0")
     realized_gross_pnl_usdt: Decimal = Decimal("0")
+    # AUD-04: єдине визначення чистого результату. net_result_closed =
+    # gross − комісії продажів − розподілені вхідні комісії закритих частин;
+    # buy_fees_open — ще не розподілені вхідні комісії відкритих позицій
+    # (їхня сума з net_result_closed дає старе «gross − усі комісії»).
+    net_result_closed_usdt: Decimal = Decimal("0")
+    buy_fees_open_usdt: Decimal = Decimal("0")
 
 
 class SpotPaperWallet:
@@ -223,11 +233,17 @@ class SpotPaperWallet:
             with localcontext() as context:
                 context.prec = 50
                 realized_gross = realized_income - realized_loss
+            allocated_buy_fees, open_buy_fees, sell_fees = self._buy_fee_allocation(entries)
+            with localcontext() as context:
+                context.prec = 50
+                net_result_closed = realized_gross - sell_fees - allocated_buy_fees
             return SpotWalletSnapshot(
                 opening_exists, "USDT", cash, reserved, available,
                 positions=positions,
                 trading_fees_paid_usdt=fees_paid,
                 realized_gross_pnl_usdt=realized_gross,
+                net_result_closed_usdt=net_result_closed,
+                buy_fees_open_usdt=open_buy_fees,
             )
 
 
@@ -283,16 +299,58 @@ class SpotPaperWallet:
         return None
 
     @staticmethod
-    def _net_realized(result: PaperTradeResult) -> tuple[Decimal | None, Decimal | None]:
+    def _net_realized(result: PaperTradeResult,
+                      allocated_buy_fee: Decimal | None = None) -> tuple[Decimal | None, Decimal | None]:
+        """AUD-04 single net definition: gross − sell fee − allocated buy fee."""
         basis = result.cost_basis_released_usdt
         gross = result.realized_gross_pnl_usdt
         if gross is None or basis is None or basis <= 0:
             return None, None
-        net = gross - result.fee_usdt
+        allocated = allocated_buy_fee or Decimal("0")
+        net = gross - result.fee_usdt - allocated
         with localcontext() as context:
             context.prec = 50
-            pct = net / basis * Decimal("100")
+            pct = net / (basis + allocated) * Decimal("100")
         return net, pct
+
+    def _buy_fee_allocation(self, entries) -> tuple[Decimal, Decimal, Decimal]:
+        """(розподілені вхідні комісії, нерозподілені, комісії продажів) по журналу.
+
+        Вхідні комісії розподіляються пропорційно проданій кількості
+        (той самий середньозважений принцип, що й собівартість): частка
+        продажу = buy_fees × sold_after / bought_total; при повному
+        закритті залишок округлення добирається до повної суми.
+        """
+        state: dict[str, dict[str, Decimal]] = {}
+        sell_fees_total = Decimal("0")
+        with localcontext() as context:
+            context.prec = 50
+            for entry in entries:
+                if entry.kind not in TRADE_KINDS:
+                    continue
+                try:
+                    result = self._parse_trade_memo(entry.memo)
+                except (KeyError, TypeError, ValueError, ArithmeticError) as exc:
+                    raise WalletError("Запис попередньої угоди пошкоджено; розподіл комісій заблоковано.") from exc
+                slot = state.setdefault(result.symbol, {
+                    "bought": Decimal("0"), "buy_fees": Decimal("0"),
+                    "sold": Decimal("0"), "allocated": Decimal("0"),
+                })
+                if result.side == "BUY":
+                    slot["bought"] += result.quantity
+                    slot["buy_fees"] += result.fee_usdt
+                else:
+                    sell_fees_total += result.fee_usdt
+                    sold_after = slot["sold"] + result.quantity
+                    if slot["bought"] > 0:
+                        if sold_after >= slot["bought"]:
+                            slot["allocated"] = slot["buy_fees"]  # добір залишку
+                        else:
+                            slot["allocated"] = slot["buy_fees"] * sold_after / slot["bought"]
+                    slot["sold"] = sold_after
+            allocated_total = sum((s["allocated"] for s in state.values()), Decimal("0"))
+            open_total = sum((s["buy_fees"] - s["allocated"] for s in state.values()), Decimal("0"))
+        return allocated_total, open_total, sell_fees_total
 
     def trade_history(self) -> tuple[TradeRecord, ...]:
         """All executed paper trades from the journal, newest first.
@@ -307,21 +365,42 @@ class SpotPaperWallet:
                 return ()
             self._require_known_journal(entries)
             records: list[TradeRecord] = []
-            for entry in entries[1:]:
-                try:
-                    result = self._parse_trade_memo(entry.memo)
-                except (KeyError, TypeError, ValueError, ArithmeticError) as exc:
-                    raise WalletError("Запис попередньої угоди пошкоджено; історію заблоковано.") from exc
-                net, pct = self._net_realized(result)
-                records.append(TradeRecord(
-                    side=result.side, symbol=result.symbol, price=result.price,
-                    quantity=result.quantity, gross_notional_usdt=result.gross_notional_usdt,
-                    fee_usdt=result.fee_usdt, cash_change_usdt=result.cash_change_usdt,
-                    cost_basis_released_usdt=result.cost_basis_released_usdt,
-                    realized_gross_pnl_usdt=result.realized_gross_pnl_usdt,
-                    realized_net_pnl_usdt=net, realized_pnl_pct=pct,
-                    created_at=entry.created_at, idempotency_key=result.idempotency_key,
-                ))
+            # AUD-04: розподіл вхідних комісій у хронологічному порядку.
+            buy_state: dict[str, dict[str, Decimal]] = {}
+            with localcontext() as context:
+                context.prec = 50
+                for entry in entries[1:]:
+                    try:
+                        result = self._parse_trade_memo(entry.memo)
+                    except (KeyError, TypeError, ValueError, ArithmeticError) as exc:
+                        raise WalletError("Запис попередньої угоди пошкоджено; історію заблоковано.") from exc
+                    allocated_now: Decimal | None = None
+                    slot = buy_state.setdefault(result.symbol, {
+                        "bought": Decimal("0"), "buy_fees": Decimal("0"),
+                        "sold": Decimal("0"), "allocated": Decimal("0"),
+                    })
+                    if result.side == "BUY":
+                        slot["bought"] += result.quantity
+                        slot["buy_fees"] += result.fee_usdt
+                    else:
+                        sold_after = slot["sold"] + result.quantity
+                        if slot["bought"] > 0:
+                            target = (slot["buy_fees"] if sold_after >= slot["bought"]
+                                      else slot["buy_fees"] * sold_after / slot["bought"])
+                            allocated_now = target - slot["allocated"]
+                            slot["allocated"] = target
+                        slot["sold"] = sold_after
+                    net, pct = self._net_realized(result, allocated_now)
+                    records.append(TradeRecord(
+                        side=result.side, symbol=result.symbol, price=result.price,
+                        quantity=result.quantity, gross_notional_usdt=result.gross_notional_usdt,
+                        fee_usdt=result.fee_usdt, cash_change_usdt=result.cash_change_usdt,
+                        cost_basis_released_usdt=result.cost_basis_released_usdt,
+                        realized_gross_pnl_usdt=result.realized_gross_pnl_usdt,
+                        realized_net_pnl_usdt=net, realized_pnl_pct=pct,
+                        created_at=entry.created_at, idempotency_key=result.idempotency_key,
+                        allocated_buy_fee_usdt=allocated_now,
+                    ))
             return tuple(reversed(records))
 
     def lookup_trade(self, trade_key: str, expected_kind: str) -> PaperTradeResult | None:

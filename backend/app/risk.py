@@ -72,6 +72,10 @@ class RiskState:
 
     day_date: str | None = None  # ISO date, Europe/Kyiv
     day_start_adjusted_equity: Decimal | None = None
+    # Остання відома adjusted-вартість (оновлюється кожним refresh): якір
+    # нового дня береться від неї («учорашнє закриття»), а не від поточного
+    # значення в момент першого ранкового виклику (AUD-02).
+    last_adjusted_equity: Decimal | None = None
     adjusted_high_water_mark: Decimal = Decimal("0")
     external_net_total: Decimal = Decimal("0")
     entries_stopped: bool = False
@@ -85,14 +89,29 @@ class RiskDecision:
     reasons: tuple[str, ...] = ()
 
 
-def kyiv_today(now: datetime | None = None) -> date:
-    """Current calendar date in Europe/Kyiv.
+def _kyiv_fallback_offset(moment_utc: datetime) -> timedelta:
+    """Europe/Kyiv offset without the IANA database (AUD-16).
 
-    Falls back to a fixed UTC+2 offset when the IANA database is absent
-    (plain Windows Python without tzdata); that can be off by one hour
-    during summer DST and only affects the day-boundary anchor, which the
-    status payload exposes honestly via `day_date`.
+    Ukraine follows the EU rule: UTC+3 from the last Sunday of March
+    01:00 UTC until the last Sunday of October 01:00 UTC, else UTC+2.
+    Deterministic and dependency-free, unlike a fixed UTC+2 fallback
+    that is wrong by an hour all summer.
     """
+    year = moment_utc.year
+
+    def _last_sunday(month: int) -> datetime:
+        day = date(year, month, 31)
+        while day.weekday() != 6:  # Sunday == 6
+            day -= timedelta(days=1)
+        return datetime(day.year, day.month, day.day, 1, 0, tzinfo=timezone.utc)
+
+    if _last_sunday(3) <= moment_utc < _last_sunday(10):
+        return timedelta(hours=3)
+    return timedelta(hours=2)
+
+
+def kyiv_today(now: datetime | None = None) -> date:
+    """Current calendar date in Europe/Kyiv (IANA first, DST-rule fallback)."""
     moment = now or datetime.now(timezone.utc)
     if moment.tzinfo is None:
         moment = moment.replace(tzinfo=timezone.utc)
@@ -100,7 +119,8 @@ def kyiv_today(now: datetime | None = None) -> date:
         from zoneinfo import ZoneInfo
         return moment.astimezone(ZoneInfo("Europe/Kyiv")).date()
     except Exception:
-        return moment.astimezone(timezone(timedelta(hours=2))).date()
+        utc = moment.astimezone(timezone.utc)
+        return utc.astimezone(timezone(_kyiv_fallback_offset(utc))).date()
 
 
 def _pct_text(fraction: Decimal) -> str:
@@ -233,6 +253,10 @@ class RiskStore:
             )
             state = RiskState(
                 day_date=stored_state.get("day_date"),
+                last_adjusted_equity=(
+                    Decimal(str(stored_state["last_adjusted_equity"]))
+                    if stored_state.get("last_adjusted_equity") is not None else None
+                ),
                 day_start_adjusted_equity=(
                     Decimal(str(stored_state["day_start_adjusted_equity"]))
                     if stored_state.get("day_start_adjusted_equity") is not None else None
@@ -266,6 +290,10 @@ class RiskStore:
                 "day_start_adjusted_equity": (
                     format(state.day_start_adjusted_equity, "f")
                     if state.day_start_adjusted_equity is not None else None
+                ),
+                "last_adjusted_equity": (
+                    format(state.last_adjusted_equity, "f")
+                    if state.last_adjusted_equity is not None else None
                 ),
                 "adjusted_high_water_mark": format(state.adjusted_high_water_mark, "f"),
                 "external_net_total": format(state.external_net_total, "f"),
@@ -326,10 +354,19 @@ class RiskStore:
             changed = False
             if state.day_date != today:
                 state.day_date = today
-                state.day_start_adjusted_equity = adjusted
+                # AUD-02: якір дня = остання відома вартість учора («закриття»),
+                # ніколи не поточне значення першого виклику нового дня —
+                # інакше ранкова втрата до першого refresh «обнулялася» б.
+                state.day_start_adjusted_equity = (
+                    state.last_adjusted_equity
+                    if state.last_adjusted_equity is not None else adjusted
+                )
                 changed = True
             if adjusted > state.adjusted_high_water_mark:
                 state.adjusted_high_water_mark = adjusted
+                changed = True
+            if state.last_adjusted_equity != adjusted:
+                state.last_adjusted_equity = adjusted
                 changed = True
             if changed:
                 self._save_unlocked(config, state)
@@ -347,6 +384,8 @@ class RiskStore:
             if state.day_date is None:
                 state.day_date = kyiv_today(now).isoformat()
                 state.day_start_adjusted_equity = adjusted
+            if state.last_adjusted_equity is None:
+                state.last_adjusted_equity = adjusted
             if adjusted > state.adjusted_high_water_mark:
                 state.adjusted_high_water_mark = adjusted
             self._save_unlocked(config, state)

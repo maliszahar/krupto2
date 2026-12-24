@@ -34,6 +34,7 @@ const statusWithBnbPosition = {
   available_usdt: '9900', mode: 'PAPER_ONLY',
   positions: [{ symbol: 'BNBUSDT', quantity: '0.22057871', cost_usdt: '99.9001', average_cost_usdt: '452.90' }],
   trading_fees_paid_usdt: '0.0999', realized_gross_pnl_usdt: '0', net_trading_result_usdt: '-0.0999',
+  net_result_closed_usdt: '0', buy_fees_open_usdt: '0.0999',
   fee_assumptions: {
     maker_rate: '0.001', taker_rate: '0.001', bnb_discount: '0',
     source: 'test', as_of: '2026-12-23', note: 'test fixture',

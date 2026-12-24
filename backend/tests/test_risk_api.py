@@ -214,3 +214,30 @@ def test_settings_validation_and_unknown_emergency_action(risk_client):
     assert huge_risk.status_code == 422
     assert zero_pct.status_code == 422
     assert unknown_action.status_code == 422
+
+
+def test_buy_blocked_when_open_position_cannot_be_freshly_valued(risk_client, monkeypatch):
+    # AUD-05: позиція без свіжої ціни → капітал за собівартістю маскує збиток;
+    # нові входи fail-closed (403 EQUITY_UNVERIFIED), продаж — ні.
+    state, call = risk_client
+    call([_init(), _buy(key="buy-btc")])
+
+    async def per_symbol_ticker(symbol):
+        base = dict(FRESH)
+        if symbol == "BTCUSDT":
+            base["status"] = "STALE"  # відкриту позицію свіжо не оцінити
+        return {**base, "symbol": symbol}
+
+    monkeypatch.setattr(main_module.service, "ticker", per_symbol_ticker)
+    (blocked,) = call([_buy(symbol="ETHUSDT", key="buy-eth")])
+    assert blocked.status_code == 403, blocked.text
+    assert "EQUITY_UNVERIFIED" in blocked.json()["detail"]
+
+    # Продаж ніколи не блокується гейтом: повертаємо свіжий BTC — продаж проходить.
+    monkeypatch.setattr(main_module.service, "ticker", lambda symbol: _fresh(symbol))
+    (sold,) = call([_sell()])
+    assert sold.status_code == 200, sold.text
+
+
+async def _fresh(symbol):
+    return {**FRESH, "symbol": symbol}
