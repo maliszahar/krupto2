@@ -36,6 +36,11 @@ def validate_usdt_symbol(symbol: str) -> str:
     return symbol
 POLL_INTERVAL_SECONDS = 5
 STALE_AFTER_SECONDS = 15
+# Лише для ВІДОБРАЖЕННЯ ціни вибраної монети: тонкі пари (напр. PEPE) можуть
+# не торгуватися секундами, і жорсткий 15-с поріг робив їхню ціну вічно
+# недоступною попри свіжі свічки. Виконання угод і захисні продажі цей
+# грейс НЕ використовують (там статус TIME_UNVERIFIED обов'язковий).
+DISPLAY_MAX_CLOSE_AGE_SECONDS = 600.0
 MAX_TIMESTAMP_MS = 8_640_000_000_000_000
 INTERVAL_MILLISECONDS = {
     "1m": 60_000,
@@ -235,7 +240,8 @@ class BinancePublicClient:
             self._server_time_cache = (server_time_ms, received)
             return server_time_ms, received
 
-    async def get_ticker(self, symbol: str) -> dict[str, Any]:
+    async def get_ticker(self, symbol: str, *,
+                         max_close_age_seconds: float | None = None) -> dict[str, Any]:
         validate_usdt_symbol(symbol)
         ticker_response, book_response, server_time = await asyncio.gather(
             self._get("/api/v3/ticker/24hr", params={"symbol": symbol}),
@@ -257,9 +263,10 @@ class BinancePublicClient:
         close_age_seconds = max(0.0, (server_time_ms - close_time_ms) / 1000)
         if close_time_ms > server_time_ms + CANDLE_SNAPSHOT_CLOCK_TOLERANCE_MS:
             raise BinanceAPIError("Binance повернув ticker closeTime з майбутнього відносно serverTime.")
-        if close_age_seconds > STALE_AFTER_SECONDS:
+        age_limit = STALE_AFTER_SECONDS if max_close_age_seconds is None else max_close_age_seconds
+        if close_age_seconds > age_limit:
             raise StaleMarketDataError(
-                f"Остання угода {symbol} застаріла: вік {close_age_seconds:.1f} с, поріг {STALE_AFTER_SECONDS} с."
+                f"Остання угода {symbol} застаріла: вік {close_age_seconds:.1f} с, поріг {age_limit:.0f} с."
             )
         high = decimal_value(ticker.get("highPrice"), "highPrice", positive=True)
         low = decimal_value(ticker.get("lowPrice"), "lowPrice", positive=True)
@@ -547,14 +554,31 @@ class MarketService:
         self._universe_fallback_at: float | None = None
         self._universe_last_error: str | None = None
 
-    async def ticker(self, symbol: str) -> dict[str, Any]:
+    async def ticker(self, symbol: str, *, for_display: bool = False) -> dict[str, Any]:
         try:
-            value = await self.client.get_ticker(symbol)
+            extra = ({"max_close_age_seconds": DISPLAY_MAX_CLOSE_AGE_SECONDS}
+                     if for_display else {})
+            value = await self.client.get_ticker(symbol, **extra)
             received_monotonic = time.monotonic()
             self._cache[symbol] = (received_monotonic, value)
             self._errors.pop(symbol, None)
-            return {**value, "status": "TIME_UNVERIFIED", "local_receive_age_seconds": 0.0,
-                    "freshness_note": "Час ринкової події Binance для цих REST відповідей не надається."}
+            close_age = value.get("exchange_close_age_seconds")
+            display_stale = (
+                for_display
+                and isinstance(close_age, (int, float))
+                and close_age > self.stale_after_seconds
+            )
+            result = {**value,
+                      "status": "STALE" if display_stale else "TIME_UNVERIFIED",
+                      "local_receive_age_seconds": (
+                          round(float(close_age), 1) if display_stale else 0.0),
+                      "freshness_note": "Час ринкової події Binance для цих REST відповідей не надається."}
+            if display_stale:
+                result["warning"] = (
+                    f"Остання угода Binance за {symbol} була приблизно "
+                    f"{float(close_age):.0f} с тому — ціну показано з позначкою "
+                    "«застаріла». Для віртуальних угод потрібна свіжа ціна.")
+            return result
         except UnsupportedSymbolError:
             raise
         except (httpx.HTTPError, BinanceAPIError, ValueError, KeyError, TypeError) as exc:

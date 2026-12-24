@@ -40,7 +40,7 @@ from __future__ import annotations
 import math
 
 from .dataset import EXPECTED_COLUMNS
-from .features import compute_features
+from .features import FeatureError, compute_features
 from .history import INTERVALS_MS
 from .logreg import predict as _logreg_predict
 from .logreg import predict_proba as _logreg_proba
@@ -150,7 +150,10 @@ def _build_labeled(columns: dict, horizon: int, step_ms: int | None):
             f"Замало свічок для чесної оцінки ({n}); треба щонайменше "
             f"{_MIN_LABELED + horizon + 30}."
         )
-    feature_rows = compute_features(columns, step_ms=step_ms)
+    try:
+        feature_rows = compute_features(columns, step_ms=step_ms)
+    except FeatureError as exc:
+        raise BaselineError(str(exc)) from exc
     labeled: list[tuple[int, dict, int]] = []  # (bar index, features, actual ±1)
     excluded_flat = 0
     for row in feature_rows:

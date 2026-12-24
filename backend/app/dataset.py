@@ -33,7 +33,7 @@ import threading
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .features import FEATURE_NAMES, compute_features, feature_completeness
+from .features import FEATURE_NAMES, FeatureError, compute_features, feature_completeness
 from .history import INTERVALS_MS
 from .market import is_usdt_pair
 from .parquet_store import ParquetError, ParquetStore
@@ -206,6 +206,19 @@ def _overall_status(series: list[dict]) -> str:
     return "OK"
 
 
+def _error_series_entry(symbol: str, interval: str, message: str) -> dict:
+    """One ERROR series row: a bad series never sinks the whole build."""
+    return {
+        "symbol": symbol, "interval": interval, "status": "ERROR",
+        "rows": 0, "sha256": None, "source_sha256": None,
+        "first_open_time_ms": None, "last_open_time_ms": None,
+        "expected_rows": 0, "missing_steps": 0, "coverage_pct": 0.0,
+        "issue_counts": {}, "issues": [message],
+        "excluded_after_as_of": 0,
+        "features": {"names": list(FEATURE_NAMES), "rows_total": 0, "rows_complete": 0},
+    }
+
+
 class DatasetStore:
     """Versioned dataset manifests under ``<data_dir>/datasets/``."""
 
@@ -247,34 +260,40 @@ class DatasetStore:
                     "features": {"names": list(FEATURE_NAMES), "rows_total": 0, "rows_complete": 0},
                 })
                 continue
-            columns = {name: table.column(name).to_pylist() for name in EXPECTED_COLUMNS}
-            excluded = 0
-            if as_of_ms is not None:
-                keep = []
-                for idx, value in enumerate(columns["received_at"]):
-                    received_ms = _received_at_ms(value)
-                    if received_ms is not None and received_ms <= as_of_ms:
-                        keep.append(idx)
-                    else:
-                        excluded += 1
-                columns = {name: [vals[i] for i in keep] for name, vals in columns.items()}
-            result = validate_columns(symbol, interval, columns)
-            result["excluded_after_as_of"] = excluded
-            if result["status"] in ("OK", "DEGRADED"):
-                # DATA-005: ознаки рахуються тією самою причинною функцією,
-                # що й онлайн-шлях; у маніфест іде лише повнота (сам ряд ознак
-                # детерміновано відновлюється з тих самих колонок).
-                result["features"] = feature_completeness(
-                    compute_features(columns, step_ms=INTERVALS_MS[interval]))
-            else:
-                result["features"] = {
-                    "names": list(FEATURE_NAMES),
-                    "rows_total": result["rows"], "rows_complete": 0,
-                }
-            entry = self._manifest_entry(symbol, interval)
-            result["sha256"] = entry.get("sha256")
-            result["source_sha256"] = entry.get("source_sha256")
-            series.append(result)
+            try:
+                columns = {name: table.column(name).to_pylist() for name in EXPECTED_COLUMNS}
+                excluded = 0
+                if as_of_ms is not None:
+                    keep = []
+                    for idx, value in enumerate(columns["received_at"]):
+                        received_ms = _received_at_ms(value)
+                        if received_ms is not None and received_ms <= as_of_ms:
+                            keep.append(idx)
+                        else:
+                            excluded += 1
+                    columns = {name: [vals[i] for i in keep] for name, vals in columns.items()}
+                result = validate_columns(symbol, interval, columns)
+                result["excluded_after_as_of"] = excluded
+                if result["status"] in ("OK", "DEGRADED"):
+                    # DATA-005: ознаки рахуються тією самою причинною функцією,
+                    # що й онлайн-шлях; у маніфест іде лише повнота (сам ряд ознак
+                    # детерміновано відновлюється з тих самих колонок).
+                    result["features"] = feature_completeness(
+                        compute_features(columns, step_ms=INTERVALS_MS[interval]))
+                else:
+                    result["features"] = {
+                        "names": list(FEATURE_NAMES),
+                        "rows_total": result["rows"], "rows_complete": 0,
+                    }
+                entry = self._manifest_entry(symbol, interval)
+                result["sha256"] = entry.get("sha256")
+                result["source_sha256"] = entry.get("source_sha256")
+                series.append(result)
+            except (FeatureError, KeyError, TypeError, ValueError, OSError) as exc:
+                if single:
+                    raise DatasetError(f"Серія {symbol} не пройшла обробку: {exc}") from exc
+                series.append(_error_series_entry(                    symbol, interval, f"Помилка обробки серії: {exc}"))
+                continue
 
         if not any(s["status"] != "ERROR" for s in series):
             raise DatasetError(

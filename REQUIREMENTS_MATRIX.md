@@ -17,7 +17,7 @@
 | DATA-001 | P0 / 02 | Показати received-with-unknown-event-time/stale/unavailable | TESTED | API/UI відокремлюють локальний receive time від невідомого event time; live integration UNVERIFIED |
 | DATA-002 | P0 / 02 | UTC timestamps і Kyiv display | IMPLEMENTED | API ISO UTC; UI Kyiv clock |
 | SYS-003 | P0 / 01 | Показувати системні ресурси без вигаданого GPU | IMPLEMENTED | psutil; GPU показує «не перевірено» |
-| TEST-001 | P0 / 01–03 | API, security, market і ledger tests | TESTED | Linux sandbox 2026-12-24 (0.1.42): backend/tests 315 passed (Golden 01–09 + wallet/risk/protective/history/dataset/features/baselines/logreg); Vitest 41 + Node 34 passed; typecheck/build passed; див. TEST_REPORT.md |
+| TEST-001 | P0 / 01–03 | API, security, market і ledger tests | TESTED | Linux sandbox 2026-12-24 (0.1.43): backend/tests 317 passed (Golden 01–09 + wallet/risk/protective/history/dataset/features/baselines/logreg/market); Vitest 42 + Node 34 passed; typecheck/build passed; див. TEST_REPORT.md |
 | WIN-001 | P0 / 01 | Подвійне натискання SETUP/START/DIAGNOSTICS на Windows | IMPLEMENTED | scripts/*.bat; фізично на Windows не перевірено |
 | LEDGER-001 | P0 / 03 | Double-entry Decimal ledger з exact balances і rebuild | TESTED | Fraction-oracle regressions cover signed balances under precision 8/28; 27 ledger tests pass; Windows target UNVERIFIED |
 | FEE-001 | P0 / 04 | Spot/Futures maker/taker і BNB | IN_PROGRESS | Fee Engine підключено до paper Market угод гаманця (0.1.17, комісія в USDT за умовними §17 параметрами); Golden Cases 01–09 проходять; оплата в BNB, Futures/funding і перевірені тарифи відсутні |

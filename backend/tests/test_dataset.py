@@ -238,3 +238,45 @@ def test_validator_rejects_off_grid_open_times():
     result = validate_columns("BTCUSDT", "1m", cols)
     assert result["status"] == "INVALID"
     assert result["issue_counts"]["off_grid"] == 3
+
+
+def test_build_isolates_series_whose_feature_step_fails(tmp_path, monkeypatch):
+    """0.1.43: one bad series -> ERROR row; the whole build must not 500."""
+    import backend.app.dataset as dataset_module
+    from backend.app.features import FeatureError
+
+    store, parquet = _seeded(tmp_path)
+
+    def poisoned_candle(open_time: int, close: int) -> dict:
+        return {
+            "open_time_ms": open_time,
+            "close_time_ms": open_time + STEP - 1,
+            "open": str(close - 1), "high": str(close + 105),
+            "low": str(close - 95), "close": str(close), "volume": "10",
+        }
+
+    store.append_candles(
+        "ETHUSDT", "1m",
+        [poisoned_candle(BASE + i * STEP, 2_000_000_000 + i) for i in range(3)],
+        received_at=RECEIVED,
+    )
+    parquet.export("ETHUSDT", "1m")
+
+    original = dataset_module.compute_features
+
+    def flaky(columns, step_ms=None, **_kw):
+        if columns["close"] and float(columns["close"][0]) > 10 ** 9:
+            raise FeatureError("отруєна серія")
+        return original(columns, step_ms=step_ms)
+
+    monkeypatch.setattr(dataset_module, "compute_features", flaky)
+    datasets = DatasetStore(parquet, tmp_path)
+
+    report = datasets.build(["BTCUSDT", "ETHUSDT"], "1m")
+    by_symbol = {s["symbol"]: s for s in report["series"]}
+    assert by_symbol["BTCUSDT"]["status"] == "OK"
+    assert by_symbol["ETHUSDT"]["status"] == "ERROR"
+    assert "отруєна серія" in by_symbol["ETHUSDT"]["issues"][0]
+
+    with pytest.raises(DatasetError, match="отруєна серія"):
+        datasets.build(["ETHUSDT"], "1m", single=True)

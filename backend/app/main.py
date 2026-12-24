@@ -14,6 +14,8 @@ from decimal import Decimal, InvalidOperation
 from typing import AsyncIterator
 from uuid import uuid4
 
+import logging
+
 import httpx
 import psutil
 from fastapi import FastAPI, HTTPException, Query, Request
@@ -119,7 +121,25 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         await service.client.close()
 
 
-app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.1.42", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.1.43", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+
+logger = logging.getLogger(__name__)
+
+
+@app.exception_handler(Exception)
+async def _unhandled_exception_handler(request: Request, exc: Exception):
+    """Never leak Starlette's plain-text 500 to the desktop shell.
+
+    Electron parses every backend answer as JSON; a plain-text body made
+    failures cryptic ("некоректний JSON"). Log the traceback locally and
+    answer with an honest JSON 500 instead.
+    """
+    logger.exception("Необроблена помилка backend на %s", request.url.path)
+    return JSONResponse(
+        status_code=500,
+        content={"detail": "Внутрішня помилка локального сервера. Спробуйте ще раз; "
+                           "докладний запис збережено в журналі програми."},
+    )
 app.add_middleware(
     CORSMiddleware,
     allow_origins=list(ALLOWED_ORIGINS),
@@ -349,7 +369,7 @@ async def local_session_guard(request: Request, call_next):
 
 @app.get("/api/health")
 async def health():
-    return {"status": "ok", "app": "Crypto AI Scalper Pro  2 Z", "version": "0.1.42", "trading_mode": "PAPER_ONLY"}
+    return {"status": "ok", "app": "Crypto AI Scalper Pro  2 Z", "version": "0.1.43", "trading_mode": "PAPER_ONLY"}
 
 
 @app.get("/api/system/readiness")
@@ -471,7 +491,7 @@ def _market_service() -> MarketService:
 
 @app.get("/api/system/selfcheck")
 async def system_selfcheck():
-    """Plain-language diagnostics: what is broken and what to do (0.1.42)."""
+    """Plain-language diagnostics: what is broken and what to do (0.1.43)."""
     try:
         wallet = _get_wallet()
     except Exception:  # діагностика покаже це як помилку перевірки гаманця
@@ -510,7 +530,10 @@ async def prices():
 async def price(symbol: str):
     symbol = symbol.upper()
     try:
-        return await service.ticker(symbol)
+        # Display path: a thin pair whose last trade is older than the
+        # execution-grade 15 s still shows its last price, marked STALE.
+        # Execution/protective paths keep the strict ticker() untouched.
+        return await service.ticker(symbol, for_display=True)
     except UnsupportedSymbolError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except BinanceRateLimitError as exc:

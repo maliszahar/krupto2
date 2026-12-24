@@ -54,7 +54,8 @@ function requestLocalBackend(port, route, { headers = {}, timeoutMs = 900, maxRe
           const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
           finish(null, { statusCode: response.statusCode || 0, body });
         } catch (error) {
-          finish(new Error(`Локальний backend повернув некоректний JSON: ${error.message}`));
+          const snippet = Buffer.concat(chunks).toString('utf8').trim().replace(/\s+/g, ' ').slice(0, 160);
+          finish(new Error(`Локальний backend повернув некоректний JSON (HTTP ${response.statusCode || 0})${snippet ? `: ${snippet}` : ''}: ${error.message}`));
         }
       });
     });

@@ -587,7 +587,7 @@ def test_prices_route_returns_aggregated_state_and_malformed_payload_is_controll
     class ValidSnapshotService:
         async def snapshot(self):
             return {"quotes": [{"symbol":"BTCUSDT","status":"TIME_UNVERIFIED"}], "status":"DEGRADED", "last_cycle_success":False}
-        async def ticker(self, symbol):
+        async def ticker(self, symbol, **_kwargs):
             raise BinanceAPIError("bad exchange value")
     monkeypatch.setattr(main_module, "service", ValidSnapshotService())
     monkeypatch.setenv("SESSION_TOKEN", "test-secret")
@@ -1045,3 +1045,40 @@ def test_universe_route_uses_module_service_when_app_state_unset(monkeypatch):
     body = response.json()
     assert body["symbols"] == ["BTCUSDT", "NEWCOINUSDT"]
     assert body["source"] == "BINANCE_EXCHANGEINFO"
+
+
+def test_display_ticker_tolerates_old_last_trade_but_marks_stale():
+    """PEPE-style thin pair: display shows last price marked STALE (0.1.43).
+
+    The strict execution path must never receive the display grace, and a
+    STALE-marked quote can never pass the TIME_UNVERIFIED checks that buy,
+    sell and protective evaluation depend on.
+    """
+    import asyncio
+
+    from backend.app.market import DISPLAY_MAX_CLOSE_AGE_SECONDS, MarketService
+
+    class _StubClient:
+        def __init__(self):
+            self.calls = []
+
+        async def get_ticker(self, symbol, **kwargs):
+            self.calls.append(kwargs)
+            return {"symbol": symbol, "price": "0.0000042",
+                    "exchange_close_age_seconds": 120.0}
+
+    async def run():
+        client = _StubClient()
+        service = MarketService(client, stale_after_seconds=15)
+        shown = await service.ticker("PEPEUSDT", for_display=True)
+        strict = await service.ticker("PEPEUSDT")
+        return client, shown, strict
+
+    client, shown, strict = asyncio.run(run())
+    assert client.calls[0] == {"max_close_age_seconds": DISPLAY_MAX_CLOSE_AGE_SECONDS}
+    assert client.calls[1] == {}
+    assert shown["price"] == "0.0000042"
+    assert shown["status"] == "STALE"
+    assert "120" in shown["warning"]
+    assert shown["local_receive_age_seconds"] == 120.0
+    assert strict["status"] == "TIME_UNVERIFIED"

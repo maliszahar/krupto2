@@ -28,6 +28,11 @@ test('candle HTTP operation budget is shorter than Electron IPC timeout', () => 
 
 test('local backend requests connect directly to loopback and parse bounded JSON responses', async () => {
   const server = http.createServer((request, response) => {
+    if (request.url === '/plain-text-error') {
+      response.writeHead(500, { 'content-type': 'text/plain' });
+      response.end('Internal Server Error');
+      return;
+    }
     if (request.url === '/large') {
       response.writeHead(200, { 'content-type': 'application/json' });
       response.end(JSON.stringify({ payload: 'x'.repeat(120_000) }));
@@ -56,6 +61,8 @@ test('local backend requests connect directly to loopback and parse bounded JSON
     assert.equal(large.body.payload.length, 120_000);
     await assert.rejects(requestLocalBackend(port, '//attacker.invalid/path'), TypeError);
     await assert.rejects(requestLocalBackend(port, '/api/system/readiness', { maxResponseBytes: 2 }));
+    // 0.1.43: plain-text 500 must surface HTTP status + body snippet, not a bare parse error.
+    await assert.rejects(requestLocalBackend(port, '/plain-text-error'), /HTTP 500.*Internal Server Error/);
   } finally {
     if (oldHttpProxy === undefined) delete process.env.HTTP_PROXY;
     else process.env.HTTP_PROXY = oldHttpProxy;

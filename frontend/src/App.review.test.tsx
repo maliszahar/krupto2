@@ -425,3 +425,22 @@ describe('walk-forward button (0.1.42, ML-002)', () => {
     expect(container.textContent).toContain('Brier 0.238');
   });
 });
+
+describe('price refresh never blanks last good values (0.1.43)', () => {
+  it('keeps the previous price when the next snapshot quote is unavailable', async () => {
+    await renderApp();
+    const btcCard = [...container.querySelectorAll<HTMLElement>('.coin-card')]
+      .find(card => card.textContent?.includes('XRP/USDT'))!;
+
+    mockedApi.prices.mockResolvedValue({
+      ...snapshot,
+      quotes: [{ symbol: 'XRPUSDT', status: 'UNAVAILABLE', error: 'немає даних цього разу' }],
+    } as never);
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+
+    const btcCardAfter = [...container.querySelectorAll<HTMLElement>('.coin-card')]
+      .find(card => card.textContent?.includes('XRP/USDT'))!;
+    expect(btcCardAfter.textContent).toContain('2.35 USDT');
+    expect(btcCardAfter.querySelector('.coin-price')?.textContent).not.toBe('—');
+  });
+});

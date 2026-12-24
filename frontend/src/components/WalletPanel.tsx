@@ -153,7 +153,14 @@ export function WalletPanel({symbols}: {symbols?: string[]} = {}) {
   const loadPrices = useCallback(async () => {
     try {
       const snapshot = await api.prices();
-      setPrices(Object.fromEntries(snapshot.quotes.map(quote => [quote.symbol, quote])));
+      setPrices(previous => {
+        const merged = { ...previous };
+        for (const quote of snapshot.quotes) {
+          const prior = merged[quote.symbol];
+          merged[quote.symbol] = !quote.price && prior?.price ? prior : quote;
+        }
+        return merged;
+      });
     } catch { /* ціни для підказки необов'язкові; виконання перевіряє backend */ }
   }, []);
 
