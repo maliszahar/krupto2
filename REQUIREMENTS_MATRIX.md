@@ -60,7 +60,7 @@
 | RISK-003 | P0 / 06 | Daily loss, HWM drawdown, external flow adjustment | TESTED | Скоригований капітал (equity − external net) для денного якоря (Europe/Kyiv) і HWM; межові тести рівно на лімітах 2%/10% та зовнішніх рухів; у гаманці зовнішніх рухів після відкриття ще немає (механіка готова і протестована). Windows UNVERIFIED |
 | RISK-004 | P0 / 06 | Кореляція, відкриті ордери, ліквідність, stale/latency gates | NOT_STARTED | Захисні SL/TP ордери (відкриті ордери) та stale-гейт виконання додані в 0.1.22; кореляція та ліквідність ще попереду |
 | DATA-004 | P0 / 07 | Chunked history, контроль диска/checksum/пропусків | NOT_STARTED | — |
-| DATA-005 | P0 / 07 | Online/offline однакові ознаки та доступність даних | NOT_STARTED | — |
+| DATA-005 | P0 / 07 | Online/offline однакові ознаки та доступність даних | TESTED | `backend/app/features.py` (0.1.38): одна причинна `compute_features` для офлайн-датасету й майбутнього онлайну; префіксна тотожність та анти-look-ahead у тестах; повнота ознак у маніфесті датасету. Живий онлайн-шлях — Stage 08+ |
 | BACKTEST-002 | P0 / 08 | Event-clock, повторний прогін відтворюваний | NOT_STARTED | — |
 | BACKTEST-003 | P0 / 08 | Без свічкової майбутньої інформації, неоднозначний TP/SL | NOT_STARTED | — |
 | LABEL-001 | P0 / 10 | Triple Barrier: TP_FIRST/SL_FIRST/TIMEOUT/AMBIGUOUS | NOT_STARTED | — |
@@ -118,5 +118,5 @@
 Підсумок нижче генерується та перевіряється `scripts/check_requirements.py`; не редагуйте його вручну.
 
 <!-- generated-requirements-summary:start -->
-**Згенеровано перевіркою:** 101 унікальних ID. IMPLEMENTED 16; TESTED 24; IN_PROGRESS 6; NOT_STARTED 31; DEFERRED 20; BLOCKED 2; VERIFIED 2.
+**Згенеровано перевіркою:** 101 унікальних ID. IMPLEMENTED 16; TESTED 25; IN_PROGRESS 6; NOT_STARTED 30; DEFERRED 20; BLOCKED 2; VERIFIED 2.
 <!-- generated-requirements-summary:end -->

@@ -95,7 +95,8 @@ beforeEach(() => {
     dataset_id: 'abc123abc123abcd', format: 'stage07-data003-v1', interval: '1m',
     as_of_ms: null, built_at: '2026-12-24T10:00:00+00:00', status: 'DEGRADED',
     series_count: 5, ok_count: 3, degraded_count: 2, invalid_count: 0, error_count: 0,
-    total_rows: 7542, total_missing_steps: 17, total_excluded_after_as_of: 0, series: [],
+    total_rows: 7542, total_missing_steps: 17, total_excluded_after_as_of: 0,
+    total_feature_rows: 7400, series: [],
   } as never);
   mockedApi.systemSelfcheck.mockResolvedValue({
     status: 'warn', checked_at: '2026-12-24T10:00:00+00:00',
@@ -360,5 +361,6 @@ describe('dataset build button (0.1.37, DATA-003)', () => {
     expect(mockedApi.historyDatasetBuild).toHaveBeenCalledWith('ALL', '1m');
     expect(container.textContent).toContain('Датасет abc123abc123abcd (1m): є прогалини в даних');
     expect(container.textContent).toContain('Пропущено свічок загалом: 17');
+    expect(container.textContent).toContain('Повних рядків ознак: 7,400');
   });
 });

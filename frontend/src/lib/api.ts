@@ -255,6 +255,7 @@ export type DatasetReport = {
   total_rows: number;
   total_missing_steps: number;
   total_excluded_after_as_of: number;
+  total_feature_rows: number;
   series: DatasetSeriesResult[];
 };
 export type DatasetStatusEntry = {
@@ -270,6 +271,7 @@ export type DatasetStatusEntry = {
   error_count: number;
   total_rows: number;
   total_missing_steps: number;
+  total_feature_rows: number | null;
 };
 export type HistoryDatasetStatus = {
   datasets: DatasetStatusEntry[];

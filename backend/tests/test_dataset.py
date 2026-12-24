@@ -113,7 +113,10 @@ def test_build_ok_pins_versioned_manifest_and_is_deterministic(tmp_path):
     assert report["status"] == "OK"
     assert report["ok_count"] == 1
     assert report["total_rows"] == 3
+    assert report["total_feature_rows"] == 0  # 3 бари — усередині прогріву ознак
     series = report["series"][0]
+    assert series["features"]["rows_total"] == 3
+    assert len(series["features"]["names"]) == 11
     assert series["sha256"] == parquet.manifest_entry("BTCUSDT", "1m")["sha256"]
     assert series["source_sha256"]
 
@@ -202,3 +205,27 @@ def test_build_rejects_bad_symbol_and_interval(tmp_path):
         datasets.build(["BTC"], "1m", single=True)
     with pytest.raises(DatasetError, match="інтервал"):
         datasets.build(["BTCUSDT"], "30m", single=True)
+
+
+def test_build_reports_feature_completeness_on_longer_series(tmp_path):
+    store = HistoryStore(tmp_path)
+    longer = []
+    for i in range(30):
+        candle = _candle(BASE + i * STEP, close=str(100 + i))
+        candle["high"] = str(102 + i)  # тримати OHLC межі при зростаючому close
+        candle["volume"] = str(10 + (i % 5))  # сталий обсяг → vol_z_20 завжди None (std=0)
+        longer.append(candle)
+    # RECEIVED = BASE+20 кроків: свічки 20..29 були б «ще формуються» — беремо пізніший момент.
+    received_later = datetime.fromtimestamp((BASE + 40 * STEP) / 1000, tz=timezone.utc)
+    store.append_candles("BTCUSDT", "1m", longer, received_at=received_later)
+    parquet = ParquetStore(store, tmp_path)
+    parquet.export("BTCUSDT", "1m")
+    datasets = DatasetStore(parquet, tmp_path)
+
+    report = datasets.build(["BTCUSDT"], "1m", single=True)
+    series = report["series"][0]
+    assert series["status"] == "OK"
+    assert series["features"]["rows_complete"] == 5  # 30 барів мінус прогрів до 25
+    assert report["total_feature_rows"] == 5
+    status = datasets.status()
+    assert status["datasets"][0]["total_feature_rows"] == 5

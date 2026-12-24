@@ -33,6 +33,7 @@ import threading
 from datetime import datetime, timezone
 from pathlib import Path
 
+from .features import FEATURE_NAMES, compute_features, feature_completeness
 from .history import INTERVALS_MS
 from .market import is_usdt_pair
 from .parquet_store import ParquetError, ParquetStore
@@ -238,6 +239,7 @@ class DatasetStore:
                     "expected_rows": 0, "missing_steps": 0, "coverage_pct": 0.0,
                     "issue_counts": {}, "issues": [str(exc)],
                     "excluded_after_as_of": 0,
+                    "features": {"names": list(FEATURE_NAMES), "rows_total": 0, "rows_complete": 0},
                 })
                 continue
             columns = {name: table.column(name).to_pylist() for name in EXPECTED_COLUMNS}
@@ -253,6 +255,16 @@ class DatasetStore:
                 columns = {name: [vals[i] for i in keep] for name, vals in columns.items()}
             result = validate_columns(symbol, interval, columns)
             result["excluded_after_as_of"] = excluded
+            if result["status"] in ("OK", "DEGRADED"):
+                # DATA-005: ознаки рахуються тією самою причинною функцією,
+                # що й онлайн-шлях; у маніфест іде лише повнота (сам ряд ознак
+                # детерміновано відновлюється з тих самих колонок).
+                result["features"] = feature_completeness(compute_features(columns))
+            else:
+                result["features"] = {
+                    "names": list(FEATURE_NAMES),
+                    "rows_total": result["rows"], "rows_complete": 0,
+                }
             entry = self._manifest_entry(symbol, interval)
             result["sha256"] = entry.get("sha256")
             result["source_sha256"] = entry.get("source_sha256")
@@ -290,6 +302,7 @@ class DatasetStore:
             "total_rows": sum(s["rows"] for s in series),
             "total_missing_steps": sum(s["missing_steps"] for s in series),
             "total_excluded_after_as_of": sum(s["excluded_after_as_of"] for s in series),
+            "total_feature_rows": sum(s["features"]["rows_complete"] for s in series),
             "series": series,
         }
         with self._lock:
@@ -331,6 +344,7 @@ class DatasetStore:
                     "error_count": raw.get("error_count"),
                     "total_rows": raw.get("total_rows"),
                     "total_missing_steps": raw.get("total_missing_steps"),
+                    "total_feature_rows": raw.get("total_feature_rows"),
                 })
         datasets.sort(key=lambda d: str(d.get("built_at") or ""), reverse=True)
         return {"datasets": datasets[:50], "count": len(datasets)}

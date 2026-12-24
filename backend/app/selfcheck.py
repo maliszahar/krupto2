@@ -177,6 +177,8 @@ def _dataset_check(dataset_store) -> dict:
     counts = (f"серій: {latest.get('series_count')}, рядків: {latest.get('total_rows')}, "
               f"валідних: {latest.get('ok_count')}, із прогалинами: {latest.get('degraded_count')}, "
               f"невалідних: {latest.get('invalid_count')}, помилок: {latest.get('error_count')}")
+    if latest.get('total_feature_rows') is not None:
+        counts += f", рядків із повними ознаками: {latest.get('total_feature_rows')}"
     if overall == "INVALID":
         return _check("dataset", "Датасет даних (DATA-003)", "error",
                       f"Останній датасет НЕВАЛІДНИЙ ({counts}).",
