@@ -209,6 +209,27 @@ def _overall_status(series: list[dict]) -> str:
     return "OK"
 
 
+def _representative_errors(series: list[dict], limit: int = 3) -> list[dict]:
+    """First errors worth showing a human.
+
+    For an ALL build over the whole universe, hundreds of series are
+    simply missing Parquet files -- those are expected, not news. Show
+    series that HAVE data but failed processing first (or the missing
+    ones when nothing else failed), so the UI note names the real cause.
+    """
+    errors = [s for s in series if s.get("status") == "ERROR"]
+    present = [
+        s for s in errors
+        if not any("відсутній" in issue for issue in s.get("issues", []))
+    ]
+    chosen = (present or errors)[:limit]
+    return [
+        {"symbol": s["symbol"],
+         "issue": s["issues"][0] if s.get("issues") else "невідома помилка"}
+        for s in chosen
+    ]
+
+
 def _error_series_entry(symbol: str, interval: str, message: str) -> dict:
     """One ERROR series row: a bad series never sinks the whole build."""
     return {
@@ -301,10 +322,9 @@ class DatasetStore:
 
         if not any(s["status"] != "ERROR" for s in series):
             reasons = [
-                f"{s['symbol']}: {s['issues'][0]}"
-                for s in series
-                if s["status"] == "ERROR" and s.get("issues")
-            ][:3]
+                f"{item['symbol']}: {item['issue']}"
+                for item in _representative_errors(series)
+            ]
             hint = (" Перші причини: " + "; ".join(reasons) + ".") if reasons else ""
             raise DatasetError(
                 "Немає жодної серії для датасету: жодну серію не вдалося "
@@ -340,11 +360,7 @@ class DatasetStore:
             "total_missing_steps": sum(s["missing_steps"] for s in series),
             "total_excluded_after_as_of": sum(s["excluded_after_as_of"] for s in series),
             "total_feature_rows": sum(s["features"]["rows_complete"] for s in series),
-            "first_errors": [
-                {"symbol": s["symbol"],
-                 "issue": s["issues"][0] if s.get("issues") else "невідома помилка"}
-                for s in series if s["status"] == "ERROR"
-            ][:3],
+            "first_errors": _representative_errors(series),
             "series": series,
         }
         with self._lock:

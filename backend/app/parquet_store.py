@@ -261,8 +261,13 @@ class ParquetStore:
                 raise ParquetError(
                     f"Контрольна сума Parquet {symbol} {interval} не збігається з маніфестом; читання зупинено."
                 )
-            table = pq.read_table(path)
-            open_times = table.column("open_time_ms").to_pylist()
+            try:
+                table = pq.read_table(path)
+                open_times = table.column("open_time_ms").to_pylist()
+            except Exception as exc:  # pyarrow surface varies by version/platform
+                raise ParquetError(
+                    f"Не вдалося прочитати Parquet {symbol} {interval}: {exc}"
+                ) from exc
             if any(b <= a for a, b in zip(open_times, open_times[1:])):
                 raise ParquetError(
                     f"Час відкриття у Parquet {symbol} {interval} не монотонно зростає."

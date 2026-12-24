@@ -272,7 +272,9 @@ def test_build_isolates_series_whose_feature_step_fails(tmp_path, monkeypatch):
     monkeypatch.setattr(dataset_module, "compute_features", flaky)
     datasets = DatasetStore(parquet, tmp_path)
 
-    report = datasets.build(["BTCUSDT", "ETHUSDT"], "1m")
+    # DOGEUSDT (немає Parquet) іде першим у списку цілей -- first_errors
+    # все одно має назвати отруєну ETHUSDT, а не відсутню серію (0.1.45).
+    report = datasets.build(["DOGEUSDT", "BTCUSDT", "ETHUSDT"], "1m")
     by_symbol = {s["symbol"]: s for s in report["series"]}
     assert by_symbol["BTCUSDT"]["status"] == "OK"
     assert by_symbol["ETHUSDT"]["status"] == "ERROR"

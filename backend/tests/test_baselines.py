@@ -99,3 +99,19 @@ def test_walk_forward_validation():
         evaluate_columns(_columns(closes), horizon=5, folds=13)
     with pytest.raises(BaselineError, match="walk-forward"):
         evaluate_columns(_columns([100.0 + i for i in range(120)]), horizon=5, folds=3)
+
+
+def test_evaluate_parquet_missing_column_is_honest_baseline_error():
+    """0.1.45: schema mismatch must surface as 422 text, never a bare 500."""
+    from backend.app.baselines import BaselineError, evaluate_parquet
+
+    class _FakeTable:
+        def column(self, name):
+            raise KeyError(name)
+
+    class _FakeStore:
+        def load(self, symbol, interval):
+            return _FakeTable()
+
+    with pytest.raises(BaselineError, match="схеми колонок"):
+        evaluate_parquet(_FakeStore(), "BTCUSDT", "1m")

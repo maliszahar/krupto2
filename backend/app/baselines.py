@@ -152,8 +152,8 @@ def _build_labeled(columns: dict, horizon: int, step_ms: int | None):
         )
     try:
         feature_rows = compute_features(columns, step_ms=step_ms)
-    except FeatureError as exc:
-        raise BaselineError(str(exc)) from exc
+    except (FeatureError, KeyError, TypeError, ValueError) as exc:
+        raise BaselineError(f"Не вдалося обчислити ознаки для цієї серії: {exc}") from exc
     labeled: list[tuple[int, dict, int]] = []  # (bar index, features, actual ±1)
     excluded_flat = 0
     for row in feature_rows:
@@ -308,7 +308,12 @@ def evaluate_parquet(parquet_store: ParquetStore, symbol: str, interval: str,
         table = parquet_store.load(symbol, interval)
     except ParquetError:
         raise  # відсутній pyarrow (503 на API) або контрольна сума — чесно нагору
-    columns = {name: table.column(name).to_pylist() for name in EXPECTED_COLUMNS}
+    try:
+        columns = {name: table.column(name).to_pylist() for name in EXPECTED_COLUMNS}
+    except (KeyError, TypeError, ValueError, AttributeError) as exc:
+        raise BaselineError(
+            f"Parquet {symbol} {interval} не має очікуваної схеми колонок: {exc}"
+        ) from exc
     report = evaluate_columns(
         columns, horizon=horizon, step_ms=INTERVALS_MS[interval], folds=folds)
     return {
