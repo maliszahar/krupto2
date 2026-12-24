@@ -287,4 +287,25 @@ describe('history block on dashboard (Stage 07 step 1)', () => {
     expect(mockedApi.historyParquetExport).toHaveBeenCalledWith('ALL', '1m');
     expect(container.textContent).toContain('Експортовано в Parquet (1m): 0 файлів, 0 рядків.');
   });
+
+  it('shows per-series history details on toggle (0.1.30)', async () => {
+    await renderApp();
+    const toggle = [...container.querySelectorAll<HTMLButtonElement>('button')]
+      .find(item => item.textContent?.includes('Деталі історії'));
+    expect(toggle).toBeTruthy();
+    await act(async () => { toggle!.click(); });
+    const details = container.querySelector('.history-details');
+    expect(details?.textContent).toContain('BTCUSDT');
+    expect(details?.textContent).toContain('1,500');
+    expect(details?.textContent).toContain('1m');
+  });
+
+  it('keep-awake toggle persists the preference (0.1.30)', async () => {
+    await renderApp();
+    const checkbox = container.querySelector<HTMLInputElement>('.keep-awake-row input[type="checkbox"]');
+    expect(checkbox).toBeTruthy();
+    expect(container.textContent).toContain('Не давати ПК засинати');
+    await act(async () => { checkbox!.click(); });
+    expect(localStorage.getItem('crypto-ai-scalper.keep-awake.v1')).toBe('1');
+  });
 });

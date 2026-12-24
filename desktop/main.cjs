@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, dialog } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, powerSaveBlocker } = require('electron');
 const { spawn } = require('node:child_process');
 const { randomBytes } = require('node:crypto');
 const fs = require('node:fs');
@@ -10,6 +10,10 @@ const { registerSingleInstance } = require('./single-instance.cjs');
 const { waitForBoundPort } = require('./process-ready.cjs');
 const { createFailureThresholdMonitor } = require('./backend-watchdog.cjs');
 const { ownedChildHasExited, terminateOwnedChild } = require('./owned-child.cjs');
+const { createKeepAwake } = require('./keep-awake.cjs');
+
+// ПК не засинає, поки увімкнено (екран може гаснути): для довгого навчання.
+const keepAwake = createKeepAwake(powerSaveBlocker);
 
 let backend;
 let backendPort;
@@ -298,6 +302,8 @@ async function callLocalBackend(event, route, options = {}) {
 
 ipcMain.handle('market:get', async (event, route) => callLocalBackend(event, route));
 
+ipcMain.handle('power:set-keep-awake', async (_event, enabled) => keepAwake.setEnabled(enabled === true));
+
 ipcMain.handle('wallet:post', async (event, route, body) => {
   const bodyAllowed = typeof route === 'string' && route.startsWith('/api/risk/')
     ? isAllowedRiskPostBody(route, body)
@@ -331,6 +337,7 @@ app.on('before-quit', event => {
     return;
   }
   isQuitting = true;
+  keepAwake.stop();
   stopBackendWatchdog?.();
   stopBackendWatchdog = undefined;
   if (restartTimer) clearTimeout(restartTimer);

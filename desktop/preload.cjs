@@ -5,4 +5,6 @@ contextBridge.exposeInMainWorld('marketApi', Object.freeze({
   // Лише для дозволених POST віртуального гаманця (рахунок, paper купівля/продаж);
   // Main додатково перевіряє маршрут і тіло, токен renderer не бачить.
   post: (path, body) => ipcRenderer.invoke('wallet:post', path, body),
+  // ПК не засинає під час навчання (екран може гаснути); лише boolean.
+  setKeepAwake: (enabled) => ipcRenderer.invoke('power:set-keep-awake', enabled === true),
 }));

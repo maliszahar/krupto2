@@ -226,7 +226,7 @@ export type ProtectiveEvaluateResult = {
   cleaned: { symbol: string; reason: string }[];
   mode: string;
 };
-declare global { interface Window { marketApi?: { request: (path: string) => Promise<unknown>; post?: (path: string, body: unknown) => Promise<unknown> } } }
+declare global { interface Window { marketApi?: { request: (path: string) => Promise<unknown>; post?: (path: string, body: unknown) => Promise<unknown>; setKeepAwake?: (enabled: boolean) => Promise<unknown> } } }
 
 export function formatApiError(status: number, body: unknown): string {
   const detail = typeof body === 'object' && body !== null && 'detail' in body
