@@ -1,0 +1,117 @@
+"""0.1.36 self-diagnostics: plain-language checks with what-to-do advice."""
+import asyncio
+from decimal import Decimal
+
+import pytest
+
+from backend.app.history import HistoryStore
+from backend.app.parquet_store import ParquetStore
+from backend.app.selfcheck import build_selfcheck
+from backend.app.wallet import SpotWalletSnapshot, WalletError
+
+
+class _FakeClient:
+    def __init__(self, *, fail=False):
+        self._fail = fail
+
+    async def _get_server_time_ms(self, *, timeout_seconds=None):
+        if self._fail:
+            raise ConnectionError("simulated outage")
+        return (1_700_000_000_000, 0.0)
+
+
+class _FakeMarket:
+    def __init__(self, *, ping_fail=False, connection="CONNECTED", universe_cache=None,
+                 universe_error=None):
+        self.client = _FakeClient(fail=ping_fail)
+        self._connection = connection
+        self._universe_cache = universe_cache
+        self._universe_last_error = universe_error
+
+    def status(self):
+        return {"connection": self._connection, "quotes_received": 5, "quotes_total": 5}
+
+
+class _FakeWalletOk:
+    def snapshot(self):
+        return SpotWalletSnapshot(initialized=True, quote_asset="USDT",
+                                  cash=Decimal("9900"), reserved=Decimal("0"),
+                                  available=Decimal("9900"))
+
+
+class _FakeWalletBroken:
+    def snapshot(self):
+        raise WalletError("Журнал позиції не сходиться.")
+
+
+def _stores(tmp_path):
+    history = HistoryStore(tmp_path)
+    return history, ParquetStore(history, tmp_path)
+
+
+def _by_id(report):
+    return {check["id"]: check for check in report["checks"]}
+
+
+def test_selfcheck_all_ok_when_everything_healthy(tmp_path):
+    history, parquet = _stores(tmp_path)
+    market = _FakeMarket(universe_cache=(("BTCUSDT", "ETHUSDT"), 100.0, "2026-12-24T00:00:00+00:00"))
+
+    async def run():
+        return await build_selfcheck(market_service=market, wallet=_FakeWalletOk(),
+                                     history_store=history, parquet_store=parquet,
+                                     data_dir=tmp_path)
+
+    report = asyncio.run(run())
+    checks = _by_id(report)
+    assert report["status"] == "ok"
+    assert checks["binance"]["status"] == "ok"
+    assert checks["universe"]["status"] == "ok"
+    assert "529" not in checks["universe"]["detail"]  # лише 2 пари у фейку
+    assert checks["universe"]["detail"].startswith("Завантажено 2 USDT-пар")
+    assert checks["history"]["status"] == "ok"
+    assert checks["wallet"]["status"] == "ok"
+    assert checks["disk"]["status"] == "ok"
+    for check in report["checks"]:
+        assert check["advice"] == ""  # здорові перевірки порад не потребують
+
+
+def test_selfcheck_reports_problems_with_advice(tmp_path):
+    history, parquet = _stores(tmp_path)
+    market = _FakeMarket(ping_fail=True, connection="DISCONNECTED",
+                         universe_error="ConnectionError: reset")
+
+    async def run():
+        return await build_selfcheck(market_service=market, wallet=_FakeWalletBroken(),
+                                     history_store=history, parquet_store=parquet,
+                                     data_dir=tmp_path)
+
+    report = asyncio.run(run())
+    checks = _by_id(report)
+    assert report["status"] == "error"
+    assert checks["binance"]["status"] == "error"
+    assert "Що робити" not in checks["binance"]["detail"]
+    assert "інтернет" in checks["binance"]["advice"]
+    assert checks["universe"]["status"] == "warn"
+    assert "ConnectionError: reset" in checks["universe"]["detail"]
+    assert checks["universe"]["advice"]
+    assert checks["prices"]["status"] == "error"
+    assert checks["wallet"]["status"] == "error"
+    assert "не сходиться" in checks["wallet"]["detail"]
+    assert checks["wallet"]["advice"]
+
+
+def test_selfcheck_warns_when_pyarrow_missing(tmp_path, monkeypatch):
+    history, parquet = _stores(tmp_path)
+    monkeypatch.setattr("backend.app.selfcheck.importlib.util.find_spec", lambda _name: None)
+
+    async def run():
+        return await build_selfcheck(market_service=_FakeMarket(), wallet=_FakeWalletOk(),
+                                     history_store=history, parquet_store=parquet,
+                                     data_dir=tmp_path)
+
+    report = asyncio.run(run())
+    checks = _by_id(report)
+    assert checks["parquet"]["status"] == "warn"
+    assert "SETUP.bat" in checks["parquet"]["advice"]
+    assert report["status"] == "warn"

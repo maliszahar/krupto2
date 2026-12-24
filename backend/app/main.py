@@ -40,6 +40,7 @@ from .fee_engine import FeePolicy
 from .history import INTERVALS_MS as HISTORY_INTERVALS_MS
 from .history import HistoryError, HistoryStore
 from .parquet_store import ParquetError, ParquetStore
+from .selfcheck import build_selfcheck
 from .protective import ProtectiveError, ProtectiveOrder, ProtectiveStore, new_order, position_risk_usdt
 from .risk import RiskConfig, RiskError, RiskStore, daily_loss_fraction, drawdown_fraction, evaluate_entry
 from .wallet import (
@@ -107,7 +108,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         await service.client.close()
 
 
-app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.1.35", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.1.36", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=list(ALLOWED_ORIGINS),
@@ -318,7 +319,7 @@ async def local_session_guard(request: Request, call_next):
 
 @app.get("/api/health")
 async def health():
-    return {"status": "ok", "app": "Crypto AI Scalper Pro  2 Z", "version": "0.1.35", "trading_mode": "PAPER_ONLY"}
+    return {"status": "ok", "app": "Crypto AI Scalper Pro  2 Z", "version": "0.1.36", "trading_mode": "PAPER_ONLY"}
 
 
 @app.get("/api/system/readiness")
@@ -436,6 +437,22 @@ def _market_service() -> MarketService:
     # відсутності універс мовчки падав у fallback (знайдено за скріншотом
     # користувача: «market service недоступний»).
     return getattr(app.state, "market_service", None) or service
+
+
+@app.get("/api/system/selfcheck")
+async def system_selfcheck():
+    """Plain-language diagnostics: what is broken and what to do (0.1.36)."""
+    try:
+        wallet = _get_wallet()
+    except Exception:  # діагностика покаже це як помилку перевірки гаманця
+        wallet = None
+    return await build_selfcheck(
+        market_service=_market_service(),
+        wallet=wallet,
+        history_store=_get_history_store(),
+        parquet_store=_get_parquet_store(),
+        data_dir=default_data_dir(),
+    )
 
 
 @app.get("/api/market/universe")

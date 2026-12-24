@@ -1,0 +1,193 @@
+"""Plain-language self-diagnostics (0.1.36).
+
+Every check answers three things for the user: what is wrong (if
+anything), in ordinary words, and what to do about it. Checks:
+
+- Binance reachability (server-time ping, 6 s budget);
+- coin universe discovery state (from cache — never triggers a fetch);
+- featured-five price polling health;
+- candle history integrity (checksums, disk budget);
+- Parquet export health (pyarrow presence, checksums, staleness);
+- paper wallet journal integrity;
+- free disk space for all of the above.
+
+The frontend merges two local rows on top (selected coin's price and
+candles), because the backend does not know the UI selection.
+"""
+from __future__ import annotations
+
+import importlib.util
+import shutil
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+_BINANCE_ADVICE = (
+    "Перевірте інтернет. Якщо помилка повторюється кілька хвилин — "
+    "Binance може тимчасово обмежувати запити: зачекайте 5–10 хвилин, "
+    "програма сама повторить запит."
+)
+
+
+def _check(check_id: str, title: str, status: str, detail: str, advice: str = "") -> dict:
+    return {"id": check_id, "title": title, "status": status,
+            "detail": detail, "advice": advice}
+
+
+def _universe_check(market_service) -> dict:
+    cached = getattr(market_service, "_universe_cache", None)
+    if cached:
+        symbols, fetched_at, _discovered_at = cached
+        age_hours = (time.monotonic() - fetched_at) / 3600
+        return _check(
+            "universe", "Список монет (універс)", "ok",
+            f"Завантажено {len(symbols)} USDT-пар Binance "
+            f"(оновлюється автоматично приблизно раз на годину; стан на момент: {age_hours:.1f} год тому).",
+        )
+    error = getattr(market_service, "_universe_last_error", None)
+    detail = "Поки доступні лише 5 основних монет."
+    if error:
+        detail += f" Причина: {error}"
+    return _check(
+        "universe", "Список монет (універс)", "warn", detail,
+        "Зачекайте близько хвилини — програма повторить запит сама. "
+        "Якщо триває довше — перевірте інтернет і надішліть скріншот.",
+    )
+
+
+def _prices_check(market_service) -> dict:
+    try:
+        status = market_service.status()
+    except Exception as exc:  # діагностика не повинна падати сама
+        return _check("prices", "Ціни основних монет", "error",
+                      f"Не вдалося прочитати стан цін: {type(exc).__name__}: {exc}"[:220],
+                      "Перезапустіть програму через START.bat; якщо повторюється — надішліть скріншот.")
+    connection = str(status.get("connection", "")).upper()
+    received = status.get("quotes_received", 0)
+    total = status.get("quotes_total", 0)
+    if connection == "CONNECTED" and received:
+        return _check("prices", "Ціни основних монет", "ok",
+                      f"Усі {total} монет оновлюються в реальному часі.")
+    if connection == "DEGRADED":
+        return _check("prices", "Ціни основних монет", "warn",
+                      f"Отримано свіжі ціни лише {received} із {total} монет; інші — з кешу.",
+                      "Зачекайте кілька секунд і натисніть «Перевірити ще раз». Якщо триває — перевірте інтернет.")
+    return _check("prices", "Ціни основних монет", "error",
+                  "Свіжі ціни зараз не надходять.",
+                  "Перевірте інтернет і зачекайте хвилину. " + _BINANCE_ADVICE)
+
+
+def _history_check(history_store) -> dict:
+    try:
+        status = history_store.status()
+    except Exception as exc:
+        return _check("history", "Історія свічок", "error",
+                      f"Не вдалося прочитати історію: {exc}"[:300],
+                      "Не видаляйте файли даних вручну. Надішліть скріншот цієї помилки розробнику.")
+    mb = status["total_bytes"] / 1024 / 1024
+    if not status["all_checksums_ok"]:
+        return _check("history", "Історія свічок", "error",
+                      "Контрольна сума файлу історії не збігається з маніфестом — дані пошкоджено або змінено вручну.",
+                      "Не видаляйте й не правте файли історії вручну. Надішліть скріншот; історію можна дозібрати заново кнопками вище.")
+    if status.get("last_error"):
+        return _check("history", "Історія свічок", "warn",
+                      f"Історія загалом ціла ({status['total_candles']} свічок, {mb:.1f} МБ), але: {status['last_error']}"[:300],
+                      "Зверніть увагу на повідомлення; за потреби перезапустіть програму.")
+    limit = history_store.disk_limit_bytes
+    if limit and status["total_bytes"] / limit > 0.9:
+        pct = round(status["total_bytes"] / limit * 100)
+        return _check("history", "Історія свічок", "warn",
+                      f"Історія ціла ({status['total_candles']} свічок, {mb:.1f} МБ), але займає {pct}% від ліміту диска.",
+                      "Місце закінчується: нові добори можуть відхилятися. Звільніть місце на диску.")
+    return _check("history", "Історія свічок", "ok",
+                  f"Історія ціла: {status['total_candles']:,} свічок, {mb:.1f} МБ.")
+
+
+def _parquet_check(parquet_store) -> dict:
+    if importlib.util.find_spec("pyarrow") is None:
+        return _check("parquet", "Parquet-експорт", "warn",
+                      "Бібліотеку pyarrow не встановлено, експорт недоступний (решта програми працює).",
+                      "Один раз запустіть SETUP.bat у папці програми й перезапустіть її через START.bat.")
+    try:
+        status = parquet_store.status()
+    except Exception as exc:
+        return _check("parquet", "Parquet-експорт", "error",
+                      f"Не вдалося прочитати стан Parquet: {exc}"[:300],
+                      "Надішліть скріншот цієї помилки розробнику; вихідна історія від цього не страждає.")
+    if not status["all_checksums_ok"]:
+        return _check("parquet", "Parquet-експорт", "error",
+                      "Контрольна сума Parquet-файлу не збігається з маніфестом.",
+                      "Натисніть «Експорт у Parquet» ще раз — файл буде створено заново з цілої історії.")
+    if status["stale_files"]:
+        return _check("parquet", "Parquet-експорт", "warn",
+                      f"Застарілих файлів Parquet: {status['stale_files']} (історія поповнилась після експорту).",
+                      "Натисніть «Експорт у Parquet (інтервал)» — копія оновиться за кілька секунд.")
+    if status["files"] == 0:
+        return _check("parquet", "Parquet-експорт", "ok",
+                      "Файлів Parquet ще немає — це нормально до першого експорту.")
+    return _check("parquet", "Parquet-експорт", "ok",
+                  f"Parquet цілий: {status['files']} файлів, {status['total_rows']:,} рядків.")
+
+
+def _wallet_check(wallet) -> dict:
+    try:
+        snapshot = wallet.snapshot()
+    except Exception as exc:
+        return _check("wallet", "Віртуальний гаманець", "error",
+                      f"Журнал гаманця не читається або не сходиться: {exc}"[:300],
+                      "Не видаляйте файли даних вручну. Надішліть скріншот цієї помилки розробнику.")
+    if not snapshot.initialized:
+        return _check("wallet", "Віртуальний гаманець", "ok",
+                      "Рахунок ще не створено — це нормально до першої купівлі.")
+    return _check("wallet", "Віртуальний гаманець", "ok",
+                  f"Журнал цілий, баланс сходиться (готівка: {snapshot.cash} USDT).")
+
+
+def _disk_check(data_dir: Path) -> dict:
+    try:
+        free_gb = shutil.disk_usage(data_dir).free / 1024 ** 3
+    except OSError as exc:
+        return _check("disk", "Місце на диску", "error",
+                      f"Не вдалося перевірити диск: {exc}"[:220],
+                      "Перевірте, чи доступний диск із програмою, і перезапустіть програму.")
+    if free_gb < 0.5:
+        return _check("disk", "Місце на диску", "error",
+                      f"Вільно лише {free_gb:.1f} ГБ.",
+                      "Звільніть місце на диску — інакше історія та гаманець не зможуть записуватись.")
+    if free_gb < 2:
+        return _check("disk", "Місце на диску", "warn",
+                      f"Вільно лише {free_gb:.1f} ГБ.",
+                      "Незабаром може забракнути місця для історії; звільніть кілька гігабайтів.")
+    return _check("disk", "Місце на диску", "ok",
+                  f"Вільно {free_gb:.1f} ГБ — достатньо.")
+
+
+async def build_selfcheck(*, market_service, wallet, history_store, parquet_store,
+                          data_dir) -> dict:
+    """Run all checks; the report itself never raises for a failed check."""
+    checks: list[dict] = []
+
+    try:
+        await market_service.client._get_server_time_ms(timeout_seconds=6.0)
+        checks.append(_check("binance", "Зв’язок із Binance", "ok",
+                              "Binance відповідає (серверний час отримано щойно)."))
+    except Exception as exc:
+        checks.append(_check("binance", "Зв’язок із Binance", "error",
+                              f"Binance не відповів: {type(exc).__name__}: {exc}"[:300],
+                              _BINANCE_ADVICE))
+
+    checks.append(_universe_check(market_service))
+    checks.append(_prices_check(market_service))
+    checks.append(_history_check(history_store))
+    checks.append(_parquet_check(parquet_store))
+    checks.append(_wallet_check(wallet))
+    checks.append(_disk_check(Path(data_dir)))
+
+    overall = ("error" if any(c["status"] == "error" for c in checks)
+               else "warn" if any(c["status"] == "warn" for c in checks)
+               else "ok")
+    return {
+        "status": overall,
+        "checked_at": datetime.now(timezone.utc).isoformat(),
+        "checks": checks,
+    }

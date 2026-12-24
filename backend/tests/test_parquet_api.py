@@ -109,3 +109,28 @@ def test_export_validation_auth_and_empty(parquet_client):
     assert bad_interval.status_code == 422
     # Валідна пара, але без збережених свічок — чесна 422, а не порожній файл.
     assert empty_symbol.status_code == 422
+
+
+def test_selfcheck_endpoint_shape_and_auth(parquet_client, monkeypatch):
+    # 0.1.36: самоперевірка — лише за токеном; пінг Binance замінено фейком виклику.
+    from backend.app import main as main_module
+
+    async def _fake_ping(*, timeout_seconds=None):
+        return (1_700_000_000_000, 0.0)
+
+    monkeypatch.setattr(main_module.service.client, "_get_server_time_ms", _fake_ping)
+    no_token, report = parquet_client([
+        ("GET", "/api/system/selfcheck", {}),
+        ("GET", "/api/system/selfcheck", {"headers": AUTH}),
+    ])
+    assert no_token.status_code == 401
+    assert report.status_code == 200, report.text
+    body = report.json()
+    assert body["status"] in ("ok", "warn", "error")
+    ids = {check["id"] for check in body["checks"]}
+    assert {"binance", "universe", "prices", "history", "parquet", "wallet", "disk"} <= ids
+    for check in body["checks"]:
+        assert check["status"] in ("ok", "warn", "error")
+        assert check["title"] and check["detail"]
+        if check["status"] != "ok":
+            assert check["advice"]  # кожна проблема каже, що робити

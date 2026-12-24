@@ -10,6 +10,7 @@ const USDT_SYMBOL_SOURCE = '[A-Z0-9]{2,20}USDT';
 const ALLOWED_API_ROUTES = [
   /^\/api\/health$/,
   /^\/api\/system\/status$/,
+  /^\/api\/system\/selfcheck$/,
   /^\/api\/market\/symbols$/,
   /^\/api\/market\/status$/,
   /^\/api\/market\/prices$/,

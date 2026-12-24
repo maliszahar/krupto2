@@ -19,6 +19,7 @@ vi.mock('./lib/api', async importOriginal => {
       historyParquetExport: vi.fn(),
       universe: vi.fn(),
       price: vi.fn(),
+      systemSelfcheck: vi.fn(),
     },
   };
 });
@@ -86,6 +87,13 @@ beforeEach(() => {
   } as never);
   mockedApi.historyParquetExport.mockResolvedValue({
     interval: '1m', results: [], failed: [], skipped: [], source: 'test',
+  } as never);
+  mockedApi.systemSelfcheck.mockResolvedValue({
+    status: 'warn', checked_at: '2026-12-24T10:00:00+00:00',
+    checks: [
+      { id: 'binance', title: 'Зв’язок із Binance', status: 'ok', detail: 'Binance відповідає.', advice: '' },
+      { id: 'universe', title: 'Список монет (універс)', status: 'warn', detail: 'Поки доступні лише 5 основних монет.', advice: 'Зачекайте близько хвилини — програма повторить запит сама.' },
+    ],
   } as never);
   mockedApi.universe.mockResolvedValue({
     symbols: ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'XRPUSDT', 'PEPEUSDT'],
@@ -320,5 +328,15 @@ describe('non-featured coin price diagnostics (0.1.35)', () => {
     expect(container.textContent).toContain('Не вдалося отримати свіжу ціну PEPEUSDT');
     expect(container.textContent).toContain('Binance тимчасово обмежив запити');
     expect(container.textContent).toContain('кожні 5 секунд');
+  });
+});
+
+describe('selfcheck block (0.1.36)', () => {
+  it('shows plain-language problems with what-to-do advice', async () => {
+    await renderApp();
+    expect(container.textContent).toContain('Самоперевірка:');
+    expect(container.textContent).toContain('Список монет (універс)');
+    expect(container.textContent).toContain('Що робити: Зачекайте близько хвилини');
+    expect(container.textContent).toContain('є зауваження');
   });
 });

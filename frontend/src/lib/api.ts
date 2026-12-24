@@ -24,6 +24,18 @@ export type PriceSnapshot = {
   retry_after_seconds?: number | null;
   event_time_verified: boolean;
 };
+export type SelfCheckItem = {
+  id: string;
+  title: string;
+  status: 'ok' | 'warn' | 'error';
+  detail: string;
+  advice: string;
+};
+export type SelfCheckReport = {
+  status: 'ok' | 'warn' | 'error';
+  checked_at: string;
+  checks: SelfCheckItem[];
+};
 export type Universe = {
   symbols: string[];
   count: number;
@@ -267,6 +279,7 @@ async function post<T>(path: string, body: unknown): Promise<T> {
 }
 export const api = {
   health: () => get<{status:string;version:string;trading_mode:string}>('/api/health'),
+  systemSelfcheck: () => get<SelfCheckReport>('/api/system/selfcheck'),
   system: () => get<SystemStatus>('/api/system/status'),
   symbols: () => get<{symbols:string[]}>('/api/market/symbols'),
   prices: () => get<PriceSnapshot>('/api/market/prices'),
