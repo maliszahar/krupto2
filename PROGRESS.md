@@ -44,6 +44,11 @@
 - pylist_columns(table) у parquet_store.py: timestamp-колонки через cast(int64) → aware UTC datetime без tz-бази; dataset.py і baselines.py переведено. risk.py мав власний DST-fallback (AUD-16) — він не був причиною.
 - tzdata==2026.6 у requirements.txt + requirements-lock.txt + requirements-dev-lock.txt (хеші PyPI wheel+sdist, перевірено pip install --require-hashes у sandbox).
 
+## 0.1.52 — Зелена поточна ціна; інтервальні підказки датасету
+
+- .position-current-price (зелений жирний) у positions-bar (App) і детальних позиціях WalletPanel.
+- parquet_store.load(): відсутній інтервал → перелік наявних інтервалів символу з маніфесту; dataset.build(): усі серії missing → «наявні експорти: …» + точні кроки (історія → експорт → датасет) або зміна інтервалу на графіку.
+
 ## Важливі обмеження
 
 - Тільки відкриті Spot REST endpoints; event time для ціни/Bid/Ask не підтверджений.

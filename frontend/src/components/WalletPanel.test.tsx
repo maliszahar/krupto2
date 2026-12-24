@@ -239,6 +239,7 @@ describe('WalletPanel open positions on top + tiny prices (0.1.49)', () => {
     expect(text.indexOf('Відкриті позиції')).toBeLessThan(text.indexOf('Доступно'));
     expect(text).toContain('середня ціна купівлі 0.00000389 USDT');
     expect(text).toContain('зараз ≈ 0.00000389 USDT');
+    expect(container.querySelector('.position-current-price')?.textContent).toBe('0.00000389 USDT');
     expect(text).not.toContain('середня ціна купівлі 0.00 USDT');
 
     const symbolButton = [...container.querySelectorAll<HTMLButtonElement>('button.coin-link')]

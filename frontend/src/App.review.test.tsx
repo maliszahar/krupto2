@@ -576,6 +576,7 @@ describe('App open positions bar + click-to-chart (0.1.49)', () => {
     expect(bar).not.toBeNull();
     expect(bar?.textContent).toContain('Відкриті позиції');
     expect(bar?.textContent).toContain('0.00000389 USDT');
+    expect(bar?.querySelector('.position-current-price')?.textContent).toContain('USDT');
 
     const coinButton = [...container.querySelectorAll<HTMLButtonElement>('button.coin-link')]
       .find(button => button.textContent === 'PEPEUSDT')!;

@@ -500,7 +500,7 @@ export function WalletPanel({symbols, activeSymbol, onTradeSymbolChange, onOpenC
                     <span>собівартість ≈ {fmt(position.cost_usdt, 2)} USDT</span>
                     {pnl ? (
                       <span className={pnl.pct > 0 ? 'up' : pnl.pct < 0 ? 'down' : ''}>
-                        {'зараз ≈ '}{fmtPrice(pnl.current)}{' · '}
+                        {'зараз ≈ '}<span className="position-current-price">{fmtPrice(pnl.current)}</span>{' · '}
                         {pnl.usdt > 0 ? '+' : pnl.usdt < 0 ? '-' : ''}{fmt(Math.abs(pnl.usdt), 2)}{' USDT ('}
                         {pnl.pct > 0 ? '+' : pnl.pct < 0 ? '-' : ''}{fmt(Math.abs(pnl.pct), 2)}{'%)'}
                       </span>

@@ -242,7 +242,7 @@ export default function App() {
       <div className="brand"><div className="brand-mark"><Activity size={19}/></div>{sidebarOpen&&<div className="brand-copy"><b>CRYPTO<span>AI</span></b><small>SCALPER PRO 2 Z</small></div>}<button className="sidebar-toggle has-tooltip" data-tooltip={sidebarOpen?'Згорнути меню: лишити тільки значки.':'Розгорнути меню з назвами розділів.'} onClick={()=>setSidebarOpen(!sidebarOpen)} aria-label={sidebarOpen?'Згорнути меню':'Розгорнути меню'}><Menu size={17}/></button></div>
       <div className="demo-indicator"><span className="pulse-dot"/>{sidebarOpen&&<><span>РЕЖИМ СПОСТЕРЕЖЕННЯ</span><CircleHelp size={14} onClick={()=>setHelp(true)}/></>}</div>
       <nav>{menuItems.map(section=><div className="nav-section" key={section.label}>{sidebarOpen&&<div className="nav-label">{section.label}</div>}{section.items.map(([label,Icon,description])=><button key={label} className={`nav-item has-tooltip ${activePage===label?'selected':''}`} data-tooltip={description} onClick={()=>setActivePage(label)}><Icon size={17}/>{sidebarOpen&&<span>{label}</span>}{activePage===label&&sidebarOpen&&<i/>}</button>)}</div>)}</nav>
-      <div className="sidebar-bottom"><div className="safety-card"><ShieldCheck size={17}/>{sidebarOpen&&<div><b>Віртуальні угоди</b><small>Реальні кошти не використовуються</small></div>}</div><button className="nav-item help-link has-tooltip" data-tooltip="Проста інструкція: що вміє програма і як нею користуватись." onClick={()=>setHelp(true)}><BookOpen size={17}/>{sidebarOpen&&<span>Проста інструкція</span>}</button><div className="version">{sidebarOpen?'Версія 0.1.51 · ранній доступ':'0.1.51'}</div></div>
+      <div className="sidebar-bottom"><div className="safety-card"><ShieldCheck size={17}/>{sidebarOpen&&<div><b>Віртуальні угоди</b><small>Реальні кошти не використовуються</small></div>}</div><button className="nav-item help-link has-tooltip" data-tooltip="Проста інструкція: що вміє програма і як нею користуватись." onClick={()=>setHelp(true)}><BookOpen size={17}/>{sidebarOpen&&<span>Проста інструкція</span>}</button><div className="version">{sidebarOpen?'Версія 0.1.52 · ранній доступ':'0.1.52'}</div></div>
     </aside>
 
     <main className="main-area">
@@ -270,7 +270,7 @@ export default function App() {
                 <button type="button" className="coin-link" onClick={()=>openCoin(position.symbol)} title="Відкрити графік монети">{position.symbol}</button>
                 <span>{fmt(position.quantity,8)} · середня {position.average_cost_usdt?fmtPrice(position.average_cost_usdt):'—'}</span>
                 <span>собівартість ≈ {fmt(position.cost_usdt,2)} USDT</span>
-                <span>{currentRaw?`зараз ≈ ${fmtPrice(currentRaw)}`:'зараз: немає даних'}</span>
+                {currentRaw?<span>зараз ≈ <span className="position-current-price">{fmtPrice(currentRaw)}</span></span>:<span>зараз: немає даних</span>}
                 {pnlUsdt!=null&&<span className={pnlUsdt>0?'up':pnlUsdt<0?'down':''}>{pnlUsdt>0?'+':pnlUsdt<0?'-':''}{fmt(Math.abs(pnlUsdt),2)} USDT ({pnlUsdt>0?'+':pnlUsdt<0?'-':''}{fmt(Math.abs(pnlUsdt/cost*100),2)}%)</span>}
                 <span>{order?`стоп ${fmtPrice(order.stop_loss_price)} · тейк ${fmtPrice(order.take_profit_price)}`:'без захисного ордера'}</span>
               </div>;

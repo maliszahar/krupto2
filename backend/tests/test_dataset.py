@@ -304,3 +304,15 @@ def test_build_no_surviving_series_names_first_reasons(tmp_path, monkeypatch):
     assert "Немає жодної серії" in message
     assert "BTCUSDT" in message
     assert "отруєна серія" in message
+
+
+def test_build_wrong_interval_names_available_exports(tmp_path):
+    """0.1.52: exporting only 1m but building 5m must say so plainly."""
+    _store, parquet = _seeded(tmp_path)  # BTCUSDT 1m exported
+    datasets = DatasetStore(parquet, tmp_path)
+    with pytest.raises(DatasetError) as caught:
+        datasets.build(["BTCUSDT"], "5m")
+    message = str(caught.value)
+    assert "інтервалу 5m" in message
+    assert "наявні експорти: 1m" in message
+    assert "Експорт у Parquet (5m)" in message

@@ -157,3 +157,11 @@ def test_pylist_columns_avoids_pyarrow_tz_localization(tmp_path):
     assert columns["open_time_ms"] == [BASE, BASE + STEP]
     assert columns["received_at"] == [precise, None]
     assert columns["received_at"][0].tzinfo is not None
+
+
+def test_load_missing_interval_names_available_intervals(tmp_path):
+    """0.1.52: load() for a missing interval lists the symbol's real ones."""
+    _store, parquet = _seeded(tmp_path)
+    parquet.export("BTCUSDT", "1m")
+    with pytest.raises(ParquetError, match="наявні інтервали BTCUSDT: 1m"):
+        parquet.load("BTCUSDT", "5m")

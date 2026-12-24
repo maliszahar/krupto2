@@ -288,8 +288,21 @@ class ParquetStore:
             entry = manifest["files"].get(f"{symbol}_{interval}")
             path = self._file_for(symbol, interval)
             if entry is None or not path.exists():
+                available = sorted({
+                    str(e.get("interval"))
+                    for e in manifest["files"].values()
+                    if e.get("symbol") == symbol and e.get("interval")
+                })
+                if available:
+                    raise ParquetError(
+                        f"Parquet для {symbol} {interval} відсутній; наявні інтервали "
+                        f"{symbol}: {'/'.join(available)}. Зберіть історію для {interval} "
+                        f"і натисніть «Експорт у Parquet ({interval})», або оберіть "
+                        "наявний інтервал на графіку."
+                    )
                 raise ParquetError(
-                    f"Parquet для {symbol} {interval} відсутній; спершу експортуйте історію."
+                    f"Parquet для {symbol} {interval} відсутній; спершу зберіть історію "
+                    f"({symbol}, {interval}) і натисніть «Експорт у Parquet ({interval})»."
                 )
             # Verified read: хеш рахуємо ЗАВЖДИ свіжим (кеш за mtime міг би
             # пропустити підміну того самого розміру в межах гранулярності

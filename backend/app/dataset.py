@@ -322,6 +322,31 @@ class DatasetStore:
                 continue
 
         if not any(s["status"] != "ERROR" for s in series):
+            errors = [s for s in series if s.get("status") == "ERROR"]
+            all_missing = bool(errors) and all(
+                any("відсутній" in issue for issue in s.get("issues", [])) for s in errors
+            )
+            if all_missing:
+                # Немає жодного експорту саме для цього інтервалу (типово:
+                # дані/parquet є для іншого інтервалу) — кажемо прямо, які
+                # інтервали наявні, замість списку відсутніх монет.
+                try:
+                    available = sorted({
+                        str(e.get("interval"))
+                        for e in self._parquet.status()["entries"]
+                        if e.get("sha256") and e.get("interval")
+                    })
+                except Exception:
+                    available = []
+                have = ", ".join(available) if available else "немає жодного"
+                raise DatasetError(
+                    f"Немає жодної серії для інтервалу {interval}: жодного експортованого "
+                    f"Parquet не знайдено (наявні експорти: {have}). Спочатку зберіть "
+                    f"історію для інтервалу {interval} кнопками «Історія основних "
+                    f"5 монет»/«Історія всього універсу», потім «Експорт у Parquet "
+                    f"({interval})» і «Зібрати датасет» — або оберіть на графіку "
+                    "інтервал, для якого експорт уже є."
+                )
             reasons = [
                 f"{item['symbol']}: {item['issue']}"
                 for item in _representative_errors(series)
@@ -330,7 +355,7 @@ class DatasetStore:
             raise DatasetError(
                 "Немає жодної серії для датасету: жодну серію не вдалося "
                 "завантажити чи обробити." + hint +
-                " Спершу натисніть «Експорт у Parquet»; якщо помилка "
+                f" Спершу натисніть «Експорт у Parquet ({interval})»; якщо помилка "
                 "повторюється, надішліть цей текст розробнику."
             )
 
