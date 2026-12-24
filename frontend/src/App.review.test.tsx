@@ -364,3 +364,18 @@ describe('dataset build button (0.1.37, DATA-003)', () => {
     expect(container.textContent).toContain('Повних рядків ознак: 7,400');
   });
 });
+
+describe('stale universe cache honesty (AUD-18)', () => {
+  it('marks a cached universe as possibly stale instead of fresh', async () => {
+    mockedApi.universe.mockResolvedValue({
+      symbols: ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'XRPUSDT', 'PEPEUSDT'],
+      count: 6, featured: ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'XRPUSDT'],
+      source: 'BINANCE_EXCHANGEINFO_CACHE', discovered_at: '2026-12-23T00:00:00+00:00',
+      error: 'ConnectionError: reset',
+    } as never);
+    await renderApp();
+    expect(container.textContent).toContain('кеш — список може бути застарілим');
+    expect(container.textContent).toContain('Список монет застарів (показано кеш)');
+    expect(container.textContent).toContain('ConnectionError: reset');
+  });
+});

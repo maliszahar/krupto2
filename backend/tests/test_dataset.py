@@ -229,3 +229,12 @@ def test_build_reports_feature_completeness_on_longer_series(tmp_path):
     assert report["total_feature_rows"] == 5
     status = datasets.status()
     assert status["datasets"][0]["total_feature_rows"] == 5
+
+
+def test_validator_rejects_off_grid_open_times():
+    # AUD-08: зсув на :30 (30000 мс) при кроці 60000 — поза сіткою, INVALID.
+    cols = _columns(opens=[BASE + 30_000 + i * STEP for i in range(3)],
+                    closes=[BASE + 30_000 + i * STEP + STEP - 1 for i in range(3)])
+    result = validate_columns("BTCUSDT", "1m", cols)
+    assert result["status"] == "INVALID"
+    assert result["issue_counts"]["off_grid"] == 3

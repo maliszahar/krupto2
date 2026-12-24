@@ -241,3 +241,21 @@ def test_buy_blocked_when_open_position_cannot_be_freshly_valued(risk_client, mo
 
 async def _fresh(symbol):
     return {**FRESH, "symbol": symbol}
+
+
+def test_parallel_buys_cannot_both_pass_max_positions(risk_client):
+    # AUD-21: max_positions=1; два паралельні POST на різні монети — рівно один проходить.
+    _state, call = risk_client
+    call([_init(), _settings(max_positions="1")])
+
+    async def run_parallel():
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            return await asyncio.gather(
+                client.post("/api/wallet/trades/buy", headers=AUTH, json={
+                    "symbol": "ETHUSDT", "amount_usdt": "100", "idempotency_key": "par-eth"}),
+                client.post("/api/wallet/trades/buy", headers=AUTH, json={
+                    "symbol": "SOLUSDT", "amount_usdt": "100", "idempotency_key": "par-sol"}),
+            )
+
+    results = asyncio.run(run_parallel())
+    assert sorted(r.status_code for r in results) == [200, 403]

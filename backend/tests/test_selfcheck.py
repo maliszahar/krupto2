@@ -54,7 +54,14 @@ def _by_id(report):
     return {check["id"]: check for check in report["checks"]}
 
 
-def test_selfcheck_all_ok_when_everything_healthy(tmp_path):
+def _fake_disk(free_bytes):
+    from types import SimpleNamespace
+    return lambda _path: SimpleNamespace(total=free_bytes * 2, used=free_bytes, free=free_bytes)
+
+
+def test_selfcheck_all_ok_when_everything_healthy(tmp_path, monkeypatch):
+    # AUD-15: «здоровий» сценарій не залежить від реального диска хоста.
+    monkeypatch.setattr("backend.app.selfcheck.shutil.disk_usage", _fake_disk(50 * 1024 ** 3))
     history, parquet = _stores(tmp_path)
     market = _FakeMarket(universe_cache=(("BTCUSDT", "ETHUSDT"), 100.0, "2026-12-24T00:00:00+00:00"))
 
@@ -147,3 +154,19 @@ def test_selfcheck_dataset_warns_on_gaps(tmp_path):
     assert checks["dataset"]["status"] == "warn"
     assert "прогалинами" in checks["dataset"]["detail"]
     assert "Дозберіть історію" in checks["dataset"]["advice"]
+
+
+def test_disk_check_warns_when_space_is_low(tmp_path, monkeypatch):
+    # AUD-15 (окрема параметризація): <2 ГБ вільно → warn із порадою.
+    monkeypatch.setattr("backend.app.selfcheck.shutil.disk_usage", _fake_disk(1024 ** 3))
+    history, parquet = _stores(tmp_path)
+
+    async def run():
+        return await build_selfcheck(market_service=_FakeMarket(), wallet=_FakeWalletOk(),
+                                     history_store=history, parquet_store=parquet,
+                                     data_dir=tmp_path, dataset_store=DatasetStore(parquet, tmp_path))
+
+    report = asyncio.run(run())
+    checks = _by_id(report)
+    assert checks["disk"]["status"] == "warn"
+    assert "звільніть" in checks["disk"]["advice"]

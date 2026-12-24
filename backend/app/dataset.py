@@ -75,6 +75,7 @@ def validate_columns(symbol: str, interval: str, columns: dict) -> dict:
         "non_finite": 0, "bad_price": 0, "bad_volume": 0, "ohlc_range": 0,
         "close_time_mismatch": 0, "received_before_close": 0,
         "missing_received_at": 0, "non_monotonic": 0, "irregular_spacing": 0,
+        "off_grid": 0,
     }
     issues: list[str] = []
 
@@ -121,6 +122,9 @@ def validate_columns(symbol: str, interval: str, columns: dict) -> dict:
             if float(l) > min(float(o), float(c)) or float(h) < max(float(o), float(c)) or float(h) < float(l):
                 counts["ohlc_range"] += 1
                 note("ohlc_range")
+        if opens[i] % step != 0:
+            counts["off_grid"] += 1
+            note("off_grid")
         if closes[i] - opens[i] + 1 != step:
             counts["close_time_mismatch"] += 1
             note("close_time_mismatch")
@@ -151,7 +155,7 @@ def validate_columns(symbol: str, interval: str, columns: dict) -> dict:
     broken = any(counts[k] for k in (
         "non_finite", "bad_price", "bad_volume", "ohlc_range",
         "close_time_mismatch", "received_before_close",
-        "missing_received_at", "non_monotonic", "irregular_spacing",
+        "missing_received_at", "non_monotonic", "irregular_spacing", "off_grid",
     ))
     if broken:
         status = "INVALID"
@@ -170,6 +174,7 @@ def validate_columns(symbol: str, interval: str, columns: dict) -> dict:
         "missing_received_at": "немає received_at",
         "non_monotonic": "час відкриття не зростає",
         "irregular_spacing": "нерівні кроки часової сітки",
+        "off_grid": "час відкриття поза сіткою інтервалу",
     }
     issue_texts = [
         f"{labels[code]}: {counts[code]}" for code in issues if counts.get(code)
@@ -259,7 +264,8 @@ class DatasetStore:
                 # DATA-005: ознаки рахуються тією самою причинною функцією,
                 # що й онлайн-шлях; у маніфест іде лише повнота (сам ряд ознак
                 # детерміновано відновлюється з тих самих колонок).
-                result["features"] = feature_completeness(compute_features(columns))
+                result["features"] = feature_completeness(
+                    compute_features(columns, step_ms=INTERVALS_MS[interval]))
             else:
                 result["features"] = {
                     "names": list(FEATURE_NAMES),

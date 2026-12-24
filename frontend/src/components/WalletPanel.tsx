@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertCircle, CheckCircle2, RefreshCw, ShieldCheck, Wallet } from 'lucide-react';
-import { api, fmt, type Price, type ProtectiveOrderInfo, type RiskCloseAllResult, type RiskStatus, type WalletStatus } from '../lib/api';
+import { api, fmt, type Price, type ProtectiveOrderInfo, type RiskCloseAllResult, type RiskStatus, type WalletSnapshotItem, type WalletStatus } from '../lib/api';
 
 const AMOUNT_PATTERN = /^\d+(\.\d+)?$/;
 // Українська десяткова кома в числових полях ("10,5") нормалізується в крапку до валідації.
@@ -61,6 +61,9 @@ export function WalletPanel({symbols}: {symbols?: string[]} = {}) {
   const [protTp, setProtTp] = useState('');
   const [buyStop, setBuyStop] = useState('');
   const [buyTp, setBuyTp] = useState('');
+  const [snapshots, setSnapshots] = useState<WalletSnapshotItem[] | null>(null);
+  const [restoreBusy, setRestoreBusy] = useState<string | null>(null);
+  const [restoreNote, setRestoreNote] = useState<string | null>(null);
 
   const applyRisk = useCallback((data: RiskStatus) => {
     setRisk(data);
@@ -210,7 +213,8 @@ export function WalletPanel({symbols}: {symbols?: string[]} = {}) {
       setTradeResult(
         `${result.side === 'BUY' ? 'Куплено' : 'Продано'} ${fmt(result.quantity, 8)} ${result.symbol} ` +
         `за ${fmt(result.price, 2)} USDT · комісія ${fmt(result.fee_usdt, 4)} USDT` +
-        (result.replayed ? ' (повторна відповідь, угоду не дубльовано)' : '') + '.',
+        (result.replayed ? ' (повторна відповідь, угоду не дубльовано)' : '') + '.' +
+        (result.protective_warning ? ` УВАГА: ${result.protective_warning}` : ''),
       );
       setStatus(await api.walletStatus());
       void loadPrices();
@@ -737,6 +741,41 @@ export function WalletPanel({symbols}: {symbols?: string[]} = {}) {
             Баланс і позиції відновлюються з фінансового журналу при кожному запуску; перед
             кожною зміною програма зберігає резервну копію журналу.
           </p>
+          <div className="wallet-backups">
+            <h3>Резервні копії журналу</h3>
+            <p className="wallet-price-hint">
+              Відновлення повертає журнал до стану копії: спершу копія перевіряється,
+              поточний стан зберігається страхувальною копією. Новіші угоди після копії зникнуть.
+            </p>
+            <button type="button" className="refresh-button" onClick={() => void (async () => {
+              try { setSnapshots((await api.walletSnapshots()).snapshots); }
+              catch (cause) { setRestoreNote(errorText(cause, 'Не вдалося отримати список копій.')); }
+            })()}>
+              <RefreshCw size={14} /> {snapshots ? 'Оновити список копій' : 'Показати копії'}
+            </button>
+            {snapshots && (snapshots.length === 0
+              ? <p className="wallet-note">Копій іще немає.</p>
+              : snapshots.slice(0, 8).map(item => (
+                <div key={item.name} className="wallet-protective-row">
+                  <span>{item.name.replace('spot-paper-', '').replace('.sqlite3', '')} · {(item.bytes / 1024).toFixed(1)} КБ</span>
+                  <button type="button" disabled={restoreBusy !== null} onClick={() => void (async () => {
+                    if (!window.confirm(`Відновити журнал із копії ${item.name}? Поточний стан теж збережеться копією.`)) return;
+                    setRestoreBusy(item.name); setRestoreNote(null);
+                    try {
+                      const restored = await api.walletRestore(item.name);
+                      setRestoreNote(`Відновлено зі стану ${restored.restored_from}; страхувальна копія поточного стану: ${restored.safety_backup}.`);
+                      await load(); void loadPrices(); void loadRisk(); void loadProtective();
+                      setSnapshots((await api.walletSnapshots()).snapshots);
+                    } catch (cause) {
+                      setRestoreNote(errorText(cause, 'Відновлення не вдалося; журнал не змінено.'));
+                    } finally { setRestoreBusy(null); }
+                  })()}>
+                    {restoreBusy === item.name ? 'Відновлюємо…' : 'Відновити'}
+                  </button>
+                </div>
+              )))}
+            {restoreNote && <p className="wallet-result">{restoreNote}</p>}
+          </div>
           <button type="button" className="refresh-button" onClick={() => { void load(); void loadPrices(); }} disabled={loading}>
             <RefreshCw size={15} className={loading ? 'spin' : ''} /> Оновити баланс
           </button>

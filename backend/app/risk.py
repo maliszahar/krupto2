@@ -372,6 +372,23 @@ class RiskStore:
                 self._save_unlocked(config, state)
             return replace(state)
 
+    def reanchor(self, adjusted: Decimal, now: datetime | None = None) -> RiskState:
+        """Reset day/HWM anchors to an adjusted equity (post wallet-restore, AUD-10).
+
+        Without this, anchors from the discarded journal timeline could
+        permanently block entries (HWM above the restored equity).
+        """
+        if not isinstance(adjusted, Decimal) or not adjusted.is_finite() or adjusted < 0:
+            raise RiskError("Якір ризику має бути невід'ємним скінченним Decimal.")
+        with self._lock:
+            config, state = self._load_unlocked()
+            state.day_date = kyiv_today(now).isoformat()
+            state.day_start_adjusted_equity = adjusted
+            state.adjusted_high_water_mark = adjusted
+            state.last_adjusted_equity = adjusted
+            self._save_unlocked(config, state)
+            return replace(state)
+
     def initialize_anchors(self, equity: Decimal, now: datetime | None = None) -> RiskState:
         """Anchor day start and HWM at wallet creation (opening balance)."""
         if not isinstance(equity, Decimal) or not equity.is_finite() or equity <= 0:

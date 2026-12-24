@@ -67,7 +67,7 @@ def _pstd(values: list[float], mean: float) -> float:
     return math.sqrt(sum((v - mean) ** 2 for v in values) / len(values))
 
 
-def compute_features(columns: dict) -> list[dict]:
+def compute_features(columns: dict, *, step_ms: int | None = None) -> list[dict]:
     """Compute causal features for every bar of one series.
 
     ``columns`` maps the eight dataset column names to equal-length
@@ -76,6 +76,12 @@ def compute_features(columns: dict) -> list[dict]:
     ``{index, open_time_ms, close_time_ms, received_at_ms, features}``
     where ``features`` maps every name in :data:`FEATURE_NAMES` to a
     float or ``None`` (warm-up / zero-variance window).
+
+    AUD-07: when ``step_ms`` is given (dataset builds pass the interval
+    grid), the series is split into contiguous segments wherever the
+    open-time diff differs from the step; every rolling/EMA/RSI window
+    restarts per segment, so features never silently span a gap.
+    Single-bar features (range_pct) are still reported at seams.
     """
     missing = [c for c in _REQUIRED_COLUMNS if c not in columns]
     if missing:
@@ -175,6 +181,29 @@ def compute_features(columns: dict) -> list[dict]:
             "received_at_ms": _received_at_ms(columns["received_at"][i]),
             "features": feats,
         })
+    if step_ms is not None and rows:
+        # AUD-07: сегментація за сіткою — вікна не перетинають прогалин.
+        opens_col = columns["open_time_ms"]
+        segments: list[tuple[int, int]] = []
+        seg_start = 0
+        for i in range(1, rows):
+            if opens_col[i] - opens_col[i - 1] != step_ms:
+                segments.append((seg_start, i))
+                seg_start = i
+        segments.append((seg_start, rows))
+        if len(segments) > 1:
+            merged: list[dict] = []
+            for seg_a, seg_b in segments:
+                sub_columns = {name: vals[seg_a:seg_b] for name, vals in columns.items()}
+                for j, sub_row in enumerate(compute_features(sub_columns)):
+                    merged.append({
+                        "index": seg_a + j,
+                        "open_time_ms": sub_row["open_time_ms"],
+                        "close_time_ms": sub_row["close_time_ms"],
+                        "received_at_ms": sub_row["received_at_ms"],
+                        "features": sub_row["features"],
+                    })
+            return merged
     return out
 
 

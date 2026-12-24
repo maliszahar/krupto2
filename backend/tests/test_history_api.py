@@ -47,6 +47,11 @@ def history_client(tmp_path, monkeypatch):
 
     monkeypatch.setattr(main_module.service, "fetch_history_page", fake_fetch_page)
 
+    async def fake_server_time(*, timeout_seconds=None):
+        return (state.get("server_now_ms") or int(time.time() * 1000), 0.0)
+
+    monkeypatch.setattr(main_module.service.client, "_get_server_time_ms", fake_server_time)
+
     async def run(actions):
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
             results = []
@@ -170,3 +175,18 @@ def test_backfill_fills_past_gap_when_count_below_initial_window(history_client)
     assert result["duplicates"] == 3
     first_start = min(start for _symbol, start in state["starts"])
     assert first_start <= BASE - 100 * STEP  # старт від початкового вікна, не від watermark
+
+
+def test_backfill_never_stores_candle_still_forming_on_exchange_clock(history_client):
+    # AUD-06: серверний час у середині третьої свічки — вона ще формується
+    # за біржею (навіть якщо локальний годинник показує пізніше), тож
+    # зберігаються лише перші дві закриті.
+    state, call = history_client
+    state["server_now_ms"] = BASE + 2 * STEP + STEP // 2
+    state["pages"]["BTCUSDT"] = [_raw_candle(BASE + i * STEP) for i in range(5)]
+
+    (response,) = call([_backfill()])
+    assert response.status_code == 200, response.text
+    result = response.json()["results"][0]
+    assert result["added"] == 2
+    assert result["last_open_time_ms"] == BASE + STEP

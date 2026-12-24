@@ -76,6 +76,11 @@ class HistoryStore:
         self._disk_limit_bytes = disk_limit_bytes
         self._lock = threading.RLock()
         self._indexes: dict[str, _FileIndex] = {}
+        # AUD-11: кеш SHA-256 за (шлях, розмір, mtime_ns) — статус/selfcheck
+        # не перечитують незмінні файли цілком кожні 30 с; індексів у RAM
+        # тримаємо щонайбільше _MAX_INDEXES (витіснення найстаршого).
+        self._sha_cache: dict[tuple[str, int, int], str] = {}
+        self._MAX_INDEXES = 64
         self.last_error: str | None = None
 
     # -- paths / manifest -------------------------------------------------
@@ -114,6 +119,10 @@ class HistoryStore:
         key = f"{symbol}_{interval}"
         index = self._indexes.get(key)
         if index is not None:
+            # LRU-refresh: щойно використаний індекс — найновіший у черзі витіснення.
+            self._indexes[key] = self._indexes.pop(key)
+            return index
+        if index is not None:
             return index
         index = _FileIndex(records={})
         path = self._file_for(symbol, interval)
@@ -132,6 +141,14 @@ class HistoryStore:
                 raise HistoryError(
                     f"Файл історії {path.name} пошкоджено (рядок {line_no}); запис зупинено."
                 ) from exc
+        # AUD-14: лічильник конфліктів переживає перезапуск (із маніфесту).
+        try:
+            manifest_entry = self._load_manifest()["files"].get(key, {})
+            index.conflicts = int(manifest_entry.get("conflicts", 0))
+        except (HistoryError, ValueError, TypeError):
+            index.conflicts = 0  # пошкоджений маніфест покаже наступний запис/статус
+        while len(self._indexes) >= self._MAX_INDEXES:
+            self._indexes.pop(next(iter(self._indexes)))
         self._indexes[key] = index
         return index
 
@@ -221,6 +238,12 @@ class HistoryStore:
         if conflicts:
             index.conflicts += conflicts
         if not new_records:
+            if conflicts:
+                # AUD-14: пакет без нових свічок, але з конфліктами все одно
+                # персистить лічильник у маніфест (інакше конфлікт губиться).
+                manifest = self._load_manifest()
+                self._refresh_manifest_entry(manifest, symbol, interval, index)
+                self._save_manifest(manifest)
             return AppendReport(added=0, duplicates=duplicates, conflicts=conflicts, skipped_forming=skipped)
 
         lines = "".join(json.dumps(record, separators=(",", ":"), sort_keys=True) + "\n"
@@ -327,14 +350,25 @@ class HistoryStore:
         if interval not in INTERVALS_MS:
             raise HistoryError(f"Непідтримуваний інтервал історії: {interval!r}.")
         with self._lock:
-            path = self._file_for(symbol, interval)
-            if not path.exists():
-                return None
-            digest = hashlib.sha256()
-            with path.open("rb") as handle:
-                for chunk in iter(lambda: handle.read(65536), b""):
-                    digest.update(chunk)
-            return digest.hexdigest()
+            return self._sha256_of(self._file_for(symbol, interval))
+
+    def _sha256_of(self, path: Path) -> str | None:
+        """Кешований SHA-256 (AUD-11): перерахунок лише коли size/mtime змінились."""
+        if not path.exists():
+            return None
+        stat = path.stat()
+        cache_key = (str(path), stat.st_size, stat.st_mtime_ns)
+        cached = self._sha_cache.get(cache_key)
+        if cached is not None:
+            return cached
+        digest = hashlib.sha256()
+        with path.open("rb") as handle:
+            for chunk in iter(lambda: handle.read(65536), b""):
+                digest.update(chunk)
+        result = digest.hexdigest()
+        self._sha_cache = {k: v for k, v in self._sha_cache.items() if k[0] != cache_key[0]}
+        self._sha_cache[cache_key] = result
+        return result
 
     def candle_count(self, symbol: str, interval: str) -> int:
         """Stored candle count for one series (backfill gap-fill decision)."""

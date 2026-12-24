@@ -257,6 +257,11 @@ test('history routes (Stage 07) follow the same IPC allowlist pattern', () => {
   // Експорт Parquet (Stage 07 крок 2): той самий формат тіла, окремий маршрут.
   assert.equal(isAllowedApiRoute('/api/history/parquet/status'), true);
   assert.equal(isAllowedPostApiRoute('/api/history/parquet'), true);
+  assert.equal(isAllowedApiRoute('/api/wallet/snapshots'), true);
+  assert.equal(isAllowedPostApiRoute('/api/wallet/restore'), true);
+  assert.equal(isAllowedWalletPostBody('/api/wallet/restore', { snapshot: 'spot-paper-20261224T120000000000Z-0123456789abcdef0123456789abcdef.sqlite3' }), true);
+  assert.equal(isAllowedWalletPostBody('/api/wallet/restore', { snapshot: '../evil.sqlite3' }), false);
+  assert.equal(isAllowedWalletPostBody('/api/wallet/restore', { snapshot: 'spot-paper-x.sqlite3', extra: 1 }), false);
   assert.equal(isAllowedApiRoute('/api/history/dataset/status'), true);
   assert.equal(isAllowedPostApiRoute('/api/history/dataset'), true);
   assert.equal(isAllowedApiRoute('/api/history/dataset'), false);

@@ -72,6 +72,7 @@ class ParquetStore:
         self._root = Path(data_dir).expanduser() / "history_parquet"
         self._lock = threading.RLock()
         self.last_error: str | None = None
+        self._sha_cache: dict[tuple[str, int, int], str] = {}
 
     # -- paths / manifest ---------------------------------------------------
 
@@ -110,6 +111,20 @@ class ParquetStore:
             )
         if interval not in INTERVALS_MS:
             raise ParquetError(f"Непідтримуваний інтервал Parquet: {interval!r}.")
+
+    def _sha256_cached(self, path: Path) -> str | None:
+        """Кешований SHA-256 за (path, size, mtime_ns) — AUD-11."""
+        if not path.exists():
+            return None
+        stat = path.stat()
+        cache_key = (str(path), stat.st_size, stat.st_mtime_ns)
+        cached = self._sha_cache.get(cache_key)
+        if cached is not None:
+            return cached
+        result = hashlib.sha256(path.read_bytes()).hexdigest()
+        self._sha_cache = {k: v for k, v in self._sha_cache.items() if k[0] != cache_key[0]}
+        self._sha_cache[cache_key] = result
+        return result
 
     def _total_bytes(self) -> int:
         """JSONL + Parquet bytes on disk — the shared storage budget."""
@@ -236,7 +251,12 @@ class ParquetStore:
                 raise ParquetError(
                     f"Parquet для {symbol} {interval} відсутній; спершу експортуйте історію."
                 )
+            # Verified read: хеш рахуємо ЗАВЖДИ свіжим (кеш за mtime міг би
+            # пропустити підміну того самого розміру в межах гранулярності
+            # файлової системи); свіже значення оновлює кеш для статусів.
             digest = hashlib.sha256(path.read_bytes()).hexdigest()
+            stat = path.stat()
+            self._sha_cache = {(str(path), stat.st_size, stat.st_mtime_ns): digest}
             if digest != entry.get("sha256"):
                 raise ParquetError(
                     f"Контрольна сума Parquet {symbol} {interval} не збігається з маніфестом; читання зупинено."
@@ -271,10 +291,7 @@ class ParquetStore:
                     })
                     continue
                 path = self._file_for(symbol, interval)
-                checksum_ok = (
-                    path.exists()
-                    and hashlib.sha256(path.read_bytes()).hexdigest() == entry.get("sha256")
-                )
+                checksum_ok = self._sha256_cached(path) == entry.get("sha256")
                 all_checksums_ok = all_checksums_ok and checksum_ok
                 stale = self._store.file_sha256(symbol, interval) != entry.get("source_sha256")
                 total_rows += int(entry.get("rows", 0))

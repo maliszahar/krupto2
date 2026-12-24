@@ -223,3 +223,74 @@ def test_net_result_closed_reconciles_with_trade_history(tmp_path):
         snapshot.realized_gross_pnl_usdt - snapshot.trading_fees_paid_usdt
     )
     ledger.close()
+
+
+def test_snapshots_are_rotated_to_the_cap(tmp_path):
+    # AUD-09: кількість снепшотів не росте безмежно.
+    from backend.app.wallet import MAX_SNAPSHOTS
+
+    ledger, wallet = _wallet(tmp_path)
+    for i in range(15):
+        wallet.buy_market("BTCUSDT", D("10"), D("100000"), POLICY, f"rot-buy-{i}")
+    files = list((tmp_path / "backups").glob("spot-paper-*.sqlite3"))
+    assert 0 < len(files) <= MAX_SNAPSHOTS
+    assert ledger.audit().balanced is True
+    ledger.close()
+
+
+def test_after_write_snapshot_failure_does_not_fail_the_trade(tmp_path, monkeypatch):
+    # AUD-22: падіння снепшота ПІСЛЯ запису не скасовує виконану угоду.
+    ledger, wallet = _wallet(tmp_path)
+    original_backup = ledger.backup
+    calls = {"n": 0}
+
+    def flaky_backup(target):
+        calls["n"] += 1
+        if calls["n"] == 2:  # перший (before) проходить, другий (after) падає
+            raise OSError("simulated disk failure")
+        return original_backup(target)
+
+    monkeypatch.setattr(ledger, "backup", flaky_backup)
+    result = wallet.buy_market("BTCUSDT", D("100"), D("100000"), POLICY, "snap-buy")
+    assert result.side == "BUY"
+    assert wallet.last_snapshot_error is not None
+    assert wallet.snapshot().positions  # угода в журналі є
+    ledger.close()
+
+
+def test_restore_from_snapshot_rewinds_journal_safely(tmp_path):
+    # AUD-10: відновлення до копії після першої купівлі; страхувальна копія існує.
+    ledger, wallet = _wallet(tmp_path)
+    wallet.buy_market("BTCUSDT", D("1000"), D("100000"), POLICY, "restore-buy-1")
+    after_first = wallet.list_snapshots()[0]["name"]  # список — від найновішої
+    cash_after_first = wallet.snapshot().cash
+    wallet.buy_market("BTCUSDT", D("1000"), D("100000"), POLICY, "restore-buy-2")
+
+    result = wallet.restore_from_snapshot(after_first)
+    assert result["restored_from"] == after_first
+    assert (tmp_path / "backups" / result["safety_backup"]).exists()
+    snapshot = wallet.snapshot()
+    assert snapshot.cash == cash_after_first
+    assert len(snapshot.positions) == 1
+    # Wallet перевідкрив Ledger усередині restore; перевіряємо новим підключенням нижче через snapshot.
+    ledger.close()
+
+
+def test_restore_rejects_bad_name_and_tampered_copy(tmp_path):
+    ledger, wallet = _wallet(tmp_path)
+    wallet.buy_market("BTCUSDT", D("100"), D("100000"), POLICY, "restore-x")
+    cash_before = wallet.snapshot().cash
+
+    with pytest.raises(WalletError, match="Некоректна назва"):
+        wallet.restore_from_snapshot("../evil.sqlite3")
+
+    good = wallet.list_snapshots()[0]["name"]
+    target = tmp_path / "backups" / good
+    data = bytearray(target.read_bytes())
+    for offset in range(4096, 4396):
+        data[offset] ^= 0xFF  # псуємо дані другої сторінки (перші — вільний простір/хедер)
+    target.write_bytes(bytes(data))
+    with pytest.raises(WalletError, match="цілісності|не вдалося|SQLite"):
+        wallet.restore_from_snapshot(good)
+    assert wallet.snapshot().cash == cash_before  # журнал недоторканий
+    ledger.close()

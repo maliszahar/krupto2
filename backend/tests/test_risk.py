@@ -256,3 +256,14 @@ def test_kyiv_fallback_offset_follows_dst_rule():
     assert _kyiv_fallback_offset(datetime(2026, 3, 29, 0, 59, tzinfo=timezone.utc)) == timedelta(hours=2)
     assert _kyiv_fallback_offset(datetime(2026, 3, 29, 1, 0, tzinfo=timezone.utc)) == timedelta(hours=3)
     assert _kyiv_fallback_offset(datetime(2026, 10, 25, 1, 0, tzinfo=timezone.utc)) == timedelta(hours=2)
+
+
+def test_reanchor_resets_day_and_hwm(tmp_path):
+    # AUD-10: після restore якорі не блокують входи вічно.
+    store = RiskStore(tmp_path / "risk.json")
+    store.initialize_anchors(Decimal("10000"), now=NOW)
+    store.refresh(Decimal("15000"), now=NOW)
+    state = store.reanchor(Decimal("9000"), now=NOW)
+    assert state.day_start_adjusted_equity == Decimal("9000")
+    assert state.adjusted_high_water_mark == Decimal("9000")
+    assert daily_loss_fraction(state, Decimal("9000")) == Decimal("0")

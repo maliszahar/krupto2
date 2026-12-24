@@ -97,6 +97,12 @@ export type WalletStatus = {
     note: string;
   };
 };
+export type WalletSnapshotItem = { name: string; bytes: number };
+export type WalletSnapshots = { snapshots: WalletSnapshotItem[]; count: number; mode: string };
+export type WalletRestoreResult = {
+  restored_from: string; safety_backup: string; initialized: boolean;
+  cash_usdt: string; positions: number; mode: string;
+};
 export type TradeRecord = {
   side: 'BUY' | 'SELL';
   symbol: string;
@@ -131,6 +137,7 @@ export type PaperTradeResult = {
   realized_gross_pnl_usdt: string | null;
   idempotency_key: string;
   replayed: boolean;
+  protective_warning?: string | null;
   mode: string;
 };
 export type RiskStatus = {
@@ -341,6 +348,8 @@ export const api = {
   prices: () => get<PriceSnapshot>('/api/market/prices'),
   candles: (symbol:string, interval:string) => get<CandleSnapshot>(`/api/market/candles/${symbol}?interval=${interval}&limit=90`),
   walletStatus: () => get<WalletStatus>('/api/wallet/status'),
+  walletSnapshots: () => get<WalletSnapshots>('/api/wallet/snapshots'),
+  walletRestore: (snapshot:string) => post<WalletRestoreResult>('/api/wallet/restore', {snapshot}),
   walletTrades: () => get<TradeHistory>('/api/wallet/trades'),
   walletInitialize: (amountUsdt:string) => post<WalletStatus>('/api/wallet/initialize', {amount_usdt: amountUsdt}),
   walletBuy: (symbol:string, amountUsdt:string, idempotencyKey:string, stopLossPrice?:string, takeProfitPrice?:string) =>

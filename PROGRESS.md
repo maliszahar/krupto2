@@ -12,20 +12,19 @@
 - Один backend-власник: Electron Main; Vite loopback-only у локальному dev без token-injecting proxy. Public preview роздає лише UI.
 - Dev orchestration запускає Electron CLI через Node argv без Windows `.cmd` shell shim; шляхи проєкту з пробілами не розбиваються на частини. Vite автоматично обирає наступний вільний loopback порт, а Electron і CSP отримують саме фактичний `127.0.0.1` origin.
 - Authenticated readiness, backend log та bounded supervised restart із backoff 1, 2, 4, 8, 16 секунд (максимум п'ять повторних спроб).
-- Етап 03: ізольований SQLite double-entry journal на Decimal — атомарні per-asset проводки, унікальні idempotency keys, незмінні journal rows, audit/rebuild похідних балансів і reopen recovery. Немає trading API, exchange інтеграції чи UI інтеграції.
+- Етап 03: SQLite double-entry journal на Decimal (атомарні per-asset проводки, idempotency, audit/rebuild). З 0.1.17 журнал підключено як paper-гаманець (Stage 05: API/UI, ручні Market купівля/продаж, історія операцій, відновлення зі снепшотів з 0.1.40).
 - Регресійні backend/frontend/security тести й оновлені документи/матриця.
 - Golden Financial Cases 01–09 із розділу 18 Master Specification V3.0 як незалежні тести (`backend/tests/test_golden_fee_cases.py`): усі проходять; тарифи в них — умовні параметри специфікації, не тарифи Binance.
 - Збереження робочого простору фронтенду (монета, інтервал, меню, сторінка) із валідацією при відновленні.
 
 ## Перевірено в sandbox (не Windows, не live Binance)
 
-- Python: 132 tests, включно з 10 Golden/fee тестами та ledger набором (останній прогін 2026-12-23 — `docs/testing/TEST_REPORT.md`).
-- Frontend: 21 Vitest тест; Desktop/security: 24 Node tests.
+- Python: 298 tests, Vitest 39, Node 34 (останній прогін 0.1.40 — `docs/testing/TEST_REPORT.md`).
 - `npm run typecheck`, `npm run build`, syntax checks; живий backend у sandbox: health 200, без токена 401, ціни без доступу до Binance — чесний DISCONNECTED/UNAVAILABLE.
 - Binance live, Electron binary/runtime, Windows GUI та installer не перевірені.
 
 ## Важливі обмеження
 
 - Тільки відкриті Spot REST endpoints; event time для ціни/Bid/Ask не підтверджений.
-- Немає WebSocket, інтегрованого paper wallet/order simulator, комісійного engine, risk, ШІ чи Futures. Ledger — лише ізольоване ядро без користувацького гаманця.
+- Немає WebSocket, ML/backtest/Futures (Stage 08+, NOT_STARTED у матриці). Paper wallet, risk-гейт, захисні SL/TP (фоновий цикл), історія/Parquet/датасет/ознаки реалізовані (Stage 05–07, sandbox TESTED; Windows — USER PROVIDED за чеклистом).
 - Публічне preview — лише frontend, не запускає backend і не проксить токен.

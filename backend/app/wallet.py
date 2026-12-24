@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import sys
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
@@ -38,6 +39,9 @@ _FEES_ACCOUNT = "EXPENSE:FEES"
 _REALIZED_INCOME_ACCOUNT = "INCOME:REALIZED_PNL"
 _REALIZED_LOSS_ACCOUNT = "EXPENSE:REALIZED_LOSS"
 _QUANTUM_8DP = Decimal("0.00000001")
+# AUD-09: снепшоти не ростуть необмежено — тримаємо останні N копій журналу.
+MAX_SNAPSHOTS = 20
+SNAPSHOT_NAME_RE = re.compile(r"^spot-paper-\d{8}T\d{6}\d{6}Z-[0-9a-f]{32}\.sqlite3$")
 _IDEMPOTENCY_KEY_RE = re.compile(r"^[A-Za-z0-9:_-]{1,128}$")
 
 
@@ -124,16 +128,35 @@ class SpotPaperWallet:
         self._ledger = ledger
         self._backup_directory = Path(backup_directory).expanduser().resolve()
         self._lock = RLock()
+        self.last_snapshot_error: str | None = None
 
-    def _create_snapshot(self, *, after_write: bool = False) -> Path:
+    def _create_snapshot(self, *, after_write: bool = False) -> Path | None:
         timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
         backup_path = self._backup_directory / f"spot-paper-{timestamp}-{uuid4().hex}.sqlite3"
         try:
-            return self._ledger.backup(backup_path)
+            created = self._ledger.backup(backup_path)
         except Exception as exc:
             if after_write:
-                raise WalletError(f"Баланс уже записано, але snapshot не створено: {exc}") from exc
+                # AUD-22: запис уже в журналі — не перетворювати успішну угоду
+                # на помилку; фіксуємо для діагностики, угода лишається валідною.
+                self.last_snapshot_error = f"snapshot після запису не створено: {exc}"
+                return None
             raise WalletError(f"Не вдалося створити snapshot; зміни не записано: {exc}") from exc
+        self.last_snapshot_error = None
+        self._prune_snapshots()
+        return created
+
+    def _prune_snapshots(self) -> None:
+        """AUD-09: лишаємо останні MAX_SNAPSHOTS снепшотів (за часом у назві)."""
+        try:
+            files = sorted(self._backup_directory.glob("spot-paper-*.sqlite3"))
+            for stale in files[:-MAX_SNAPSHOTS] if len(files) > MAX_SNAPSHOTS else []:
+                try:
+                    stale.unlink(missing_ok=True)
+                except OSError:
+                    pass  # ротація — best effort; журнал не чіпаємо
+        except OSError:
+            pass
 
     @staticmethod
     def _require_known_journal(entries) -> bool:
@@ -246,6 +269,80 @@ class SpotPaperWallet:
                 buy_fees_open_usdt=open_buy_fees,
             )
 
+
+    def list_snapshots(self) -> tuple[dict, ...]:
+        """Journal backups available for restore (AUD-10), newest first."""
+        with self._lock:
+            items = []
+            for path in sorted(self._backup_directory.glob("spot-paper-*.sqlite3"), reverse=True):
+                if not SNAPSHOT_NAME_RE.fullmatch(path.name):
+                    continue
+                try:
+                    size = path.stat().st_size
+                except OSError:
+                    continue
+                items.append({"name": path.name, "bytes": size})
+            return tuple(items)
+
+    def restore_from_snapshot(self, name: str) -> dict:
+        """Restore the journal from a verified snapshot (AUD-10).
+
+        Order matters: (1) verify a throwaway copy (audit + known-journal
+        snapshot validation), (2) safety-backup the CURRENT journal,
+        (3) swap files and reopen. Any failure before the swap leaves the
+        live journal untouched; the safety backup is always kept.
+        """
+        with self._lock:
+            if not isinstance(name, str) or not SNAPSHOT_NAME_RE.fullmatch(name):
+                raise WalletError("Некоректна назва резервної копії журналу.")
+            source = (self._backup_directory / name).resolve()
+            if source.parent != self._backup_directory or not source.is_file():
+                raise WalletError("Резервну копію не знайдено.")
+            db_path = self._ledger.database_path
+            if db_path is None:
+                raise WalletError("Відновлення можливе лише для постійного журналу.")
+            verify_path = self._backup_directory / f".restore-verify-{uuid4().hex}.sqlite3"
+            try:
+                shutil.copyfile(source, verify_path)
+                probe_ledger = Ledger(verify_path)
+                try:
+                    SpotPaperWallet(probe_ledger, self._backup_directory).snapshot()
+                finally:
+                    probe_ledger.close()
+            except WalletError:
+                raise
+            except Exception as exc:
+                raise WalletError(f"Резервна копія не пройшла перевірку цілісності: {exc}") from exc
+            finally:
+                for suffix in ("", "-wal", "-shm"):
+                    Path(str(verify_path) + suffix).unlink(missing_ok=True)
+            safety = self._create_snapshot()
+            if safety is None:
+                raise WalletError("Страхувальну копію поточного журналу не створено; відновлення зупинено.")
+            self._ledger.close()
+            try:
+                for suffix in ("", "-wal", "-shm"):
+                    Path(str(db_path) + suffix).unlink(missing_ok=True)
+                shutil.copyfile(source, db_path)
+            except OSError as exc:
+                # Основний файл уже прибрано: підіймаємо страхувальну копію назад.
+                try:
+                    shutil.copyfile(safety, db_path)
+                    self._ledger = Ledger(db_path)
+                except Exception:
+                    pass
+                raise WalletError(
+                    f"Відновлення не вдалося ({exc}); поточний журнал повернуто зі страхувальної копії {safety.name}."
+                ) from exc
+            self._ledger = Ledger(db_path)
+            restored = self.snapshot()
+            return {
+                "restored_from": name,
+                "safety_backup": safety.name,
+                "initialized": restored.initialized,
+                "cash_usdt": format(restored.cash, "f"),
+                "positions": len(restored.positions),
+            }
 
     # --- Ручні paper Market угоди (Stage 05 крок 2) ---
     # Проводки журналу балансуються окремо по кожному активу (вимога Ledger):

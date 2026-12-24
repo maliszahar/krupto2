@@ -5,7 +5,7 @@
 | ID | Пріоритет / етап | Критерій приймання | Статус | Доказ / обмеження |
 |---|---|---|---|---|
 | SYS-001 | P0 / 00 | Описати доступ і обмеження середовища | IMPLEMENTED | HARDWARE_PROFILE.md; sandbox Linux |
-| SYS-002 | P0 / 01 | Стартова архітектура Electron/React/Python | VERIFIED | `docs/testing/evidence/WINDOWS_ACCEPTANCE_2026-12-22.md`: два Windows source-build 0.1.14 прогони пройшли startup/single-instance/cleanup. Не підтверджує installer/ACL чи інші Windows gates. |
+| SYS-002 | P0 / 01 | Стартова архітектура Electron/React/Python (scope: 0.1.14 source-build startup/single-instance/cleanup) | VERIFIED | `docs/testing/evidence/WINDOWS_ACCEPTANCE_2026-12-22.md`: два Windows source-build 0.1.14 прогони пройшли startup/single-instance/cleanup. Не підтверджує installer/ACL чи інші Windows gates. |
 | UI-001 | P0 / 01 | Українська dark UI з простими поясненнями | IMPLEMENTED | frontend/src/App.tsx, styles.css |
 | UI-002 | P0 / 01 | Початкова допомога та безпечний банер | IMPLEMENTED | модалка й постійний disclaimer |
 | SEC-001 | P0 / 01 | Electron context isolation, sandbox, nodeIntegration off | IMPLEMENTED | desktop/main.cjs |
@@ -17,7 +17,7 @@
 | DATA-001 | P0 / 02 | Показати received-with-unknown-event-time/stale/unavailable | TESTED | API/UI відокремлюють локальний receive time від невідомого event time; live integration UNVERIFIED |
 | DATA-002 | P0 / 02 | UTC timestamps і Kyiv display | IMPLEMENTED | API ISO UTC; UI Kyiv clock |
 | SYS-003 | P0 / 01 | Показувати системні ресурси без вигаданого GPU | IMPLEMENTED | psutil; GPU показує «не перевірено» |
-| TEST-001 | P0 / 01–03 | API, security, market і ledger tests | TESTED | Linux sandbox 2026-12-23 (0.1.17): backend/tests 152 passed (Golden 01–09 + wallet API/trading); Vitest 21 + Node 26 passed; typecheck/build passed; див. TEST_REPORT.md |
+| TEST-001 | P0 / 01–03 | API, security, market і ledger tests | TESTED | Linux sandbox 2026-12-24 (0.1.40): backend/tests 298 passed (Golden 01–09 + wallet/risk/protective/history/dataset/features); Vitest 39 + Node 34 passed; typecheck/build passed; див. TEST_REPORT.md |
 | WIN-001 | P0 / 01 | Подвійне натискання SETUP/START/DIAGNOSTICS на Windows | IMPLEMENTED | scripts/*.bat; фізично на Windows не перевірено |
 | LEDGER-001 | P0 / 03 | Double-entry Decimal ledger з exact balances і rebuild | TESTED | Fraction-oracle regressions cover signed balances under precision 8/28; 27 ledger tests pass; Windows target UNVERIFIED |
 | FEE-001 | P0 / 04 | Spot/Futures maker/taker і BNB | IN_PROGRESS | Fee Engine підключено до paper Market угод гаманця (0.1.17, комісія в USDT за умовними §17 параметрами); Golden Cases 01–09 проходять; оплата в BNB, Futures/funding і перевірені тарифи відсутні |
@@ -38,15 +38,15 @@
 
 ## Статуси вимог
 
-Матриця має 99 унікальних ID на момент цього знімка. Автоматичний підсумок унизу перевіряє обидві секції; після правки статусів запускайте `python3 scripts/check_requirements.py --update`.
+Кількість ID і статусів рахує лише згенерований підсумок унизу (не тримати ручні числа тут); після правки статусів запускайте `python3 scripts/check_requirements.py --update`.
 
 ## Додаткове покриття повної специфікації
 
 | ID | Пріоритет / етап | Критерій приймання | Статус | Доказ / обмеження |
 |---|---|---|---|---|
 | RES-001 | P0 / 01 | Профілі CPU/RAM/GPU з пріоритетами завдань | NOT_STARTED | До ресурсних worker-ів |
-| STOR-001 | P0 / 07 | Бюджет диска, вільний резерв, захист фінансових даних | NOT_STARTED | Ліміти/очистка лише з політикою |
-| TIME-001 | P0 / 07,10 | `event_time`, `available_at`, UTC та no-lookahead | NOT_STARTED | — |
+| STOR-001 | P0 / 07 | Бюджет диска, вільний резерв, захист фінансових даних | IN_PROGRESS | Бюджет 512 МБ (історія+Parquet) і ротація снепшотів журналу (0.1.40) є; політики вільного резерву диска та очищення ще немає — чесно IN_PROGRESS |
+| TIME-001 | P0 / 07,10 | `event_time`, `available_at`, UTC та no-lookahead | IN_PROGRESS | received_at=available_at в історії/датасеті, причинні ознаки, серверний час у графіку й доборі (AUD-06, 0.1.40); локальний receive-час у JSONL лишається — повна серверна шкала попереду |
 | INSTRUMENT-001 | P0 / 07 | Point-in-time реєстр лістингів/делістингів/фільтрів | NOT_STARTED | — |
 | LATENCY-001 | P0 / 02,14 | Вимірювати локальну затримку без хибної оцінки RTT | NOT_STARTED | — |
 | LEDGER-002 | P0 / 03 | Атомарні подвійні проводки, типізовані рахунки й баланс per asset | TESTED | SQLite BEGIN IMMEDIATE; asset-by-asset double-entry tests |
@@ -59,7 +59,7 @@
 | RISK-002 | P0 / 06 | Нові входи зупиняються за лімітами; виходи доступні | TESTED | Купівля при порушенні → 403 із причинами; продаж і CLOSE_ALL не гейтяться; ідемпотентний replay не блокується; повідомлення блокування містить суми ризику/ліміту (0.1.23); тести `test_risk_api.py` + `test_risk.py` (0.1.21). Windows UNVERIFIED |
 | RISK-003 | P0 / 06 | Daily loss, HWM drawdown, external flow adjustment | TESTED | Скоригований капітал (equity − external net) для денного якоря (Europe/Kyiv; з 0.1.39 якір = останнє значення попереднього дня, fallback без tzdata за DST-правилом) і HWM; межові тести рівно на лімітах 2%/10% та зовнішніх рухів; у гаманці зовнішніх рухів після відкриття ще немає (механіка готова і протестована). Windows UNVERIFIED |
 | RISK-004 | P0 / 06 | Кореляція, відкриті ордери, ліквідність, stale/latency gates | NOT_STARTED | Захисні SL/TP ордери (відкриті ордери) та stale-гейт виконання додані в 0.1.22; кореляція та ліквідність ще попереду |
-| DATA-004 | P0 / 07 | Chunked history, контроль диска/checksum/пропусків | NOT_STARTED | — |
+| DATA-004 | P0 / 07 | Chunked history, контроль диска/checksum/пропусків | TESTED | Сторінковий добір (1000×20), JSONL+Parquet спільний бюджет диска, SHA-256 маніфести (кешовані хеші AUD-11), прогалини в статусі/деталях; тести sandbox 0.1.26–0.1.40. Політика очищення/резерву — STOR-001 окремо |
 | DATA-005 | P0 / 07 | Online/offline однакові ознаки та доступність даних | TESTED | `backend/app/features.py` (0.1.38): одна причинна `compute_features` для офлайн-датасету й майбутнього онлайну; префіксна тотожність та анти-look-ahead у тестах; повнота ознак у маніфесті датасету. Живий онлайн-шлях — Stage 08+ |
 | BACKTEST-002 | P0 / 08 | Event-clock, повторний прогін відтворюваний | NOT_STARTED | — |
 | BACKTEST-003 | P0 / 08 | Без свічкової майбутньої інформації, неоднозначний TP/SL | NOT_STARTED | — |
@@ -87,7 +87,7 @@
 | STRESS-001 | P2 / 22 | Комісії/затримки/ліквідність тестуються прозоро | DEFERRED | — |
 | RESEARCH-002 | P2 / 22 | Лабораторія має жорсткі CPU/RAM/VRAM/disk/time caps | DEFERRED | — |
 | REC-001 | P0 / 14,24 | Аварійне відновлення блокує новий вхід до звірки | NOT_STARTED | — |
-| REC-002 | P0 / 24 | Узгоджені backup/restore, SQLite WAL врахований | NOT_STARTED | — |
+| REC-002 | P0 / 24 | Узгоджені backup/restore, SQLite WAL врахований | TESTED | Снепшоти журналу перед/після кожної зміни з ротацією останніх 20 (AUD-09, 0.1.40); `restore_from_snapshot`: перевірка копії (audit+snapshot) → страхувальна копія → заміна → reopen; API GET/POST + allowlist + UI у гаманці; тести roundtrip/tamper. Windows — USER PROVIDED попереду |
 | NOTIFY-001 | P1 / 23 | Сповіщення мають пріоритет/тихий режим/anti-spam | DEFERRED | — |
 | EXPORT-001 | P3 / 23 | CSV/JSON/PDF реальні й симуляційні записи розділені | DEFERRED | — |
 | FINACCT-001 | P3 / 23 | Ручний реальний облік не змішується з paper PnL | DEFERRED | — |
@@ -108,7 +108,7 @@
 | UI-006 | P0 / 02 | Старі candle responses не підміняють вибрані symbol/interval | TESTED | selection/version guards + frontend tests |
 | SYS-004 | P0 / 02 | poll interval відокремлений від stale threshold | TESTED | `/api/system/status` schema test |
 | SYS-005 | P0 / 02 | Невдалий quote cycle не зупиняє наступне опитування | TESTED | failure-then-recovery snapshot test |
-| SYS-006 | P0 / 01 | Electron supervises backend with capped exponential restart | VERIFIED | Helper tests cover 1–16 s/5 attempts; two Windows source-build 0.1.14 runs injected a crash into the revalidated app-owned Uvicorn child and confirmed replacement PID plus authenticated readiness; see `docs/testing/evidence/WINDOWS_ACCEPTANCE_2026-12-22.md`. Does not cover installer, repeated failure exhaustion, or soak. |
+| SYS-006 | P0 / 01 | Electron supervises backend with capped exponential restart (scope: helper + crash→restart, 0.1.14) | VERIFIED | Helper tests cover 1–16 s/5 attempts; two Windows source-build 0.1.14 runs injected a crash into the revalidated app-owned Uvicorn child and confirmed replacement PID plus authenticated readiness; see `docs/testing/evidence/WINDOWS_ACCEPTANCE_2026-12-22.md`. Does not cover installer, repeated failure exhaustion, or soak. |
 | SEC-006 | P0 / 01 | Відхиляти неперевірені origin, new windows deny-by-default | TESTED | exact-origin tests; Electron runtime UNVERIFIED |
 | TIME-002 | P0 / 02 | Kline closure uses Binance server clock, not local wall clock | TESTED | fake exchange-time regression test |
 | DOC-003 | P0 / усі | Вимоги унікальні, статуси допустимі, підсумок матриці generated | TESTED | `python3 scripts/check_requirements.py` |
@@ -118,5 +118,5 @@
 Підсумок нижче генерується та перевіряється `scripts/check_requirements.py`; не редагуйте його вручну.
 
 <!-- generated-requirements-summary:start -->
-**Згенеровано перевіркою:** 101 унікальних ID. IMPLEMENTED 16; TESTED 25; IN_PROGRESS 6; NOT_STARTED 30; DEFERRED 20; BLOCKED 2; VERIFIED 2.
+**Згенеровано перевіркою:** 101 унікальних ID. IMPLEMENTED 16; TESTED 27; IN_PROGRESS 8; NOT_STARTED 26; DEFERRED 20; BLOCKED 2; VERIFIED 2.
 <!-- generated-requirements-summary:end -->

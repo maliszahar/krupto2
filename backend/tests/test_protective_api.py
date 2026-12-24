@@ -226,3 +226,32 @@ def test_background_tick_executes_stop_without_http_evaluate(protective_client):
     assert status.json()["positions"] == []
     (prot,) = call([_status()])
     assert prot.json()["orders"] == []
+
+
+def test_buy_rejects_stop_inside_the_spread(protective_client):
+    # AUD-19: Bid 99900 < SL 99950 < Ask 100000 — тригер від Bid спрацював би
+    # миттєво; купівля відхиляється валідацією від Bid.
+    _state, call = protective_client
+    call([_init()])
+    (response,) = call([_buy(stop_loss_price="99950")])
+    assert response.status_code == 422, response.text
+    assert "Bid" in response.json()["detail"]
+
+
+def test_buy_succeeds_with_warning_when_protective_store_fails(protective_client, monkeypatch):
+    # AUD-22: купівля вже в журналі — падаючий upsert не перетворює її на 503.
+    from backend.app.protective import ProtectiveError
+
+    _state, call = protective_client
+
+    class _FailingStore:
+        def upsert(self, order):
+            raise ProtectiveError("simulated store failure")
+
+    monkeypatch.setattr(main_module, "_get_protective_store", lambda: _FailingStore())
+    call([_init()])
+    (response,) = call([_buy(stop_loss_price="99000")])
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["side"] == "BUY"
+    assert "захисний ордер зберегти не вдалося" in body["protective_warning"]

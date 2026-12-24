@@ -18,6 +18,7 @@ const ALLOWED_API_ROUTES = [
   new RegExp(`^/api/market/candles/${USDT_SYMBOL_SOURCE}\\?interval=(1m|3m|5m|15m|30m|1h|2h|4h|1d)&limit=([1-9]\\d|[1-4]\\d{2}|500)$`),
   /^\/api\/market\/universe$/,
   /^\/api\/wallet\/status$/,
+  /^\/api\/wallet\/snapshots$/,
   /^\/api\/wallet\/trades$/,
   /^\/api\/risk\/status$/,
   /^\/api\/protective\/status$/,
@@ -33,6 +34,7 @@ const ALLOWED_API_ROUTES = [
 const ALLOWED_POST_API_ROUTES = [
   /^\/api\/wallet\/initialize$/,
   /^\/api\/wallet\/trades\/buy$/,
+  /^\/api\/wallet\/restore$/,
   /^\/api\/wallet\/trades\/sell$/,
   /^\/api\/risk\/settings$/,
   /^\/api\/risk\/emergency$/,
@@ -117,6 +119,12 @@ function isAllowedWalletPostBody(route, body) {
       && WALLET_KEY_PATTERN.test(body.idempotency_key ?? '')
       && (body.stop_loss_price === undefined || isWalletAmount(body.stop_loss_price))
       && (body.take_profit_price === undefined || isWalletAmount(body.take_profit_price));
+  }
+  if (route === '/api/wallet/restore') {
+    // AUD-10: лише точне імʼя снепшота формату spot-paper-<ts>-<hex>.sqlite3.
+    return keys === 'snapshot'
+      && typeof body.snapshot === 'string'
+      && /^spot-paper-\d{8}T\d{6}\d{6}Z-[0-9a-f]{32}\.sqlite3$/.test(body.snapshot);
   }
   if (route === '/api/wallet/trades/sell') {
     return keys === 'idempotency_key,quantity,symbol'

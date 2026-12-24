@@ -155,3 +155,36 @@ def test_trade_history_endpoint_lists_trades_newest_first(trading_client):
     assert sell["created_at"]
     assert buy["realized_net_pnl_usdt"] is None
     assert buy["realized_pnl_pct"] is None
+
+
+def test_wallet_snapshots_list_and_restore_roundtrip(trading_client):
+    # AUD-10: список копій + відновлення до стану після першої купівлі.
+    _state, call = trading_client
+    call([
+        _init(),
+        ("POST", "/api/wallet/trades/buy", {"headers": AUTH, "json": {
+            "symbol": "BTCUSDT", "amount_usdt": "1000", "idempotency_key": "snap-buy-1"}}),
+    ])
+    (listing,) = call([("GET", "/api/wallet/snapshots", {"headers": AUTH})])
+    assert listing.status_code == 200, listing.text
+    names = [item["name"] for item in listing.json()["snapshots"]]
+    assert names
+    newest_after_first_buy = names[0]
+
+    (second_buy,) = call([("POST", "/api/wallet/trades/buy", {"headers": AUTH, "json": {
+        "symbol": "BTCUSDT", "amount_usdt": "1000", "idempotency_key": "snap-buy-2"}})])
+    assert second_buy.status_code == 200, second_buy.text
+
+    bad, restored, status = call([
+        ("POST", "/api/wallet/restore", {"headers": AUTH, "json": {"snapshot": "../evil.sqlite3"}}),
+        ("POST", "/api/wallet/restore", {"headers": AUTH, "json": {"snapshot": newest_after_first_buy}}),
+        ("GET", "/api/wallet/status", {"headers": AUTH}),
+    ])
+    assert bad.status_code == 422
+    assert restored.status_code == 200, restored.text
+    body = restored.json()
+    assert body["restored_from"] == newest_after_first_buy
+    assert body["safety_backup"]
+    # Стан після першої купівлі, не другої.
+    assert Decimal(status.json()["cash_usdt"]) == Decimal("9000.001")
+    assert Decimal(status.json()["positions"][0]["quantity"]) == Decimal("0.00999")

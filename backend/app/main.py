@@ -45,6 +45,7 @@ from .selfcheck import build_selfcheck
 from .protective import ProtectiveError, ProtectiveOrder, ProtectiveStore, new_order, position_risk_usdt
 from .risk import RiskConfig, RiskError, RiskStore, daily_loss_fraction, drawdown_fraction, evaluate_entry
 from .wallet import (
+    SNAPSHOT_NAME_RE,
     PaperTradeResult,
     TradeRecord,
     SpotPaperWallet,
@@ -117,7 +118,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         await service.client.close()
 
 
-app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.1.39", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.1.40", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=list(ALLOWED_ORIGINS),
@@ -337,7 +338,7 @@ async def local_session_guard(request: Request, call_next):
                 return JSONResponse({"detail": "Локальна сесія не авторизована."}, status_code=401)
         else:
             supplied = request.headers.get("x-session-token", "")
-            if not expected or supplied != expected:
+            if not expected or not hmac.compare_digest(supplied, expected):
                 return JSONResponse({"detail": "Локальна сесія не авторизована."}, status_code=401)
         origin = request.headers.get("origin")
         if origin and origin not in ALLOWED_ORIGINS:
@@ -347,7 +348,7 @@ async def local_session_guard(request: Request, call_next):
 
 @app.get("/api/health")
 async def health():
-    return {"status": "ok", "app": "Crypto AI Scalper Pro  2 Z", "version": "0.1.39", "trading_mode": "PAPER_ONLY"}
+    return {"status": "ok", "app": "Crypto AI Scalper Pro  2 Z", "version": "0.1.40", "trading_mode": "PAPER_ONLY"}
 
 
 @app.get("/api/system/readiness")
@@ -469,7 +470,7 @@ def _market_service() -> MarketService:
 
 @app.get("/api/system/selfcheck")
 async def system_selfcheck():
-    """Plain-language diagnostics: what is broken and what to do (0.1.39)."""
+    """Plain-language diagnostics: what is broken and what to do (0.1.40)."""
     try:
         wallet = _get_wallet()
     except Exception:  # діагностика покаже це як помилку перевірки гаманця
@@ -660,7 +661,8 @@ def _parse_trade_key(text: object) -> str:
     return text
 
 
-async def _fresh_execution_price(symbol: str, side: str) -> Decimal:
+async def _fresh_execution_prices(symbol: str, side: str) -> tuple[Decimal, Decimal, Decimal]:
+    """(execution price, bid, ask) from one fresh ticker answer (AUD-19)."""
     """Execution price from a just-received Binance answer only.
 
     CACHED/STALE answers are never used for a (paper) execution: without a
@@ -694,6 +696,11 @@ async def _fresh_execution_price(symbol: str, side: str) -> Decimal:
         raise HTTPException(status_code=503, detail="Binance повернув некоректні ціни bid/ask.") from exc
     if not (price.is_finite() and bid.is_finite() and ask.is_finite()) or price <= 0 or bid <= 0 or ask < bid:
         raise HTTPException(status_code=503, detail="Binance повернув некоректні ціни bid/ask.")
+    return price, bid, ask
+
+
+async def _fresh_execution_price(symbol: str, side: str) -> Decimal:
+    price, _bid, _ask = await _fresh_execution_prices(symbol, side)
     return price
 
 
@@ -880,6 +887,49 @@ async def _risk_status_payload() -> dict:
     }
 
 
+class WalletRestoreRequest(BaseModel):
+    snapshot: str
+
+
+@app.get("/api/wallet/snapshots")
+async def wallet_snapshots():
+    """AUD-10: list journal backups available for verified restore."""
+    try:
+        items = _get_wallet().list_snapshots()
+    except WalletError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    return {"snapshots": list(items), "count": len(items), "mode": "PAPER_ONLY"}
+
+
+@app.post("/api/wallet/restore")
+async def wallet_restore(payload: WalletRestoreRequest):
+    """AUD-10: restore journal from a verified snapshot (safety backup first)."""
+    name = payload.snapshot.strip()
+    if not SNAPSHOT_NAME_RE.fullmatch(name):
+        raise HTTPException(status_code=422, detail="Некоректна назва резервної копії журналу.")
+    wallet = _get_wallet()
+    try:
+        result = wallet.restore_from_snapshot(name)
+    except WalletError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except OSError as exc:
+        raise HTTPException(status_code=503, detail=f"Не вдалося виконати відновлення журналу: {exc}") from exc
+    # Якорі ризику мають відповідати відновленому капіталу, інакше HWM
+    # старої часової лінії міг би назавжди блокувати входи.
+    try:
+        snapshot = wallet.snapshot()
+        equity, _basis = await _current_equity(snapshot)
+        risk_store = _get_risk_store()
+        _config, state = risk_store.get()
+        risk_store.reanchor(equity - state.external_net_total)
+    except Exception:
+        pass  # відновлення журналу вже відбулося; refresh виправить якорі при наступному вході
+    return {**result, "mode": "PAPER_ONLY"}
+
+
+_buy_lock = asyncio.Lock()
+
+
 @app.post("/api/wallet/trades/buy")
 async def wallet_buy(payload: WalletBuyRequest):
     symbol = payload.symbol.strip().upper()
@@ -892,11 +942,13 @@ async def wallet_buy(payload: WalletBuyRequest):
     key = _parse_trade_key(payload.idempotency_key)
     stop_loss = _parse_optional_price(payload.stop_loss_price, "Стоп-лос")
     take_profit = _parse_optional_price(payload.take_profit_price, "Тейк-профіт")
-    price = await _fresh_execution_price(symbol, "BUY")
-    if stop_loss is not None and stop_loss >= price:
+    price, bid_now, _ask_now = await _fresh_execution_prices(symbol, "BUY")
+    if stop_loss is not None and stop_loss >= bid_now:
+        # AUD-19: тригер стопа працює від Bid — SL у спреді Bid..Ask був би
+        # «пробитий» уже першою оцінкою; валідуємо від Bid, як і окреме встановлення.
         raise HTTPException(
             status_code=422,
-            detail=f"Стоп-лос ({format(stop_loss, 'f')}) має бути нижчим за ціну купівлі ({format(price, 'f')}).",
+            detail=f"Стоп-лос ({format(stop_loss, 'f')}) має бути нижчим за поточний Bid ({format(bid_now, 'f')}).",
         )
     if take_profit is not None and take_profit <= price:
         raise HTTPException(
@@ -906,9 +958,6 @@ async def wallet_buy(payload: WalletBuyRequest):
     # Оцінка ризику для ліміту 0.5%: кількість без урахування комісії —
     # навмисно трохи консервативна (верхня межа) оцінка до виконання.
     proposed_risk = (amount / price) * (price - stop_loss) if stop_loss is not None else None
-    # Stage 06: модуль ризиків може заблокувати НОВИЙ вхід (403).
-    # Продажі цим шлюзом не проходять — захисні виходи доступні завжди.
-    await _enforce_risk_gate(symbol, amount, key, proposed_risk_usdt=proposed_risk)
     wallet = _get_wallet()
     executed: list[PaperTradeResult] = []
 
@@ -917,18 +966,25 @@ async def wallet_buy(payload: WalletBuyRequest):
         executed.append(result)
         return result
 
-    payload = _run_wallet_trade(_buy_call)
+    # AUD-21: гейт (snapshot → equity → рішення) і виконання — під одним
+    # локом, щоб паралельні купівлі не проходили за одним застарілим станом.
+    async with _buy_lock:
+        # Stage 06: модуль ризиків може заблокувати НОВИЙ вхід (403).
+        # Продажі цим шлюзом не проходять — захисні виходи доступні завжди.
+        await _enforce_risk_gate(symbol, amount, key, proposed_risk_usdt=proposed_risk)
+        payload = _run_wallet_trade(_buy_call)
     result = executed[0] if executed else None
     if result is not None and not result.replayed and (stop_loss is not None or take_profit is not None):
         store = _get_protective_store()
         try:
             store.upsert(new_order(symbol, stop_loss, take_profit, price))
         except (ProtectiveError, OSError) as exc:
-            raise HTTPException(
-                status_code=503,
-                detail="Купівлю виконано, але захисний ордер зберегти не вдалося; "
-                       "встановіть його вручну для цієї позиції.",
-            ) from exc
+            # AUD-22: купівля ВЖЕ в журналі — не маскуємо успіх під 503;
+            # повертаємо угоду з явним попередженням для UI.
+            payload["protective_warning"] = (
+                "Купівлю виконано, але захисний ордер зберегти не вдалося; "
+                "встановіть його вручну для цієї позиції."
+            )
     return payload
 
 
@@ -1482,9 +1538,22 @@ async def history_dataset_build(payload: HistoryDatasetRequest):
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
+async def _exchange_now_ms() -> int:
+    """Binance server time for backfill discipline (AUD-06).
+
+    Falls back to the local clock only when the exchange clock cannot be
+    read at all (then the klines fetch itself will fail honestly).
+    """
+    try:
+        server_ms, _receive = await service.client._get_server_time_ms(timeout_seconds=10.0)
+        return int(server_ms)
+    except Exception:
+        return int(datetime.now(timezone.utc).timestamp() * 1000)
+
+
 async def _backfill_symbol(store: HistoryStore, symbol: str, interval: str) -> dict:
     step = HISTORY_INTERVALS_MS[interval]
-    now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+    now_ms = await _exchange_now_ms()
     watermark = store.watermark(symbol, interval)
     initial_start = (now_ms - step * _BACKFILL_INITIAL_CANDLES) // step * step
     if watermark is None:
@@ -1500,6 +1569,9 @@ async def _backfill_symbol(store: HistoryStore, symbol: str, interval: str) -> d
     reached_latest = False
     for _page_index in range(_BACKFILL_MAX_PAGES):
         page = await service.fetch_history_page(symbol, interval, start, 1000)
+        # AUD-06: ще формовану за біржовим годинником свічку не зберігаємо,
+        # навіть якщо локальний годинник хоста випереджає біржу.
+        page = [c for c in page if int(c["close_time_ms"]) < now_ms]
         if not page:
             reached_latest = True
             break

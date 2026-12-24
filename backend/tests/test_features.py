@@ -156,3 +156,32 @@ def test_malformed_input_rejected():
     cols["close"][0] = float("inf")
     with pytest.raises(FeatureError):
         compute_features(cols)
+
+
+def test_gap_segments_restart_windows():
+    # AUD-07: після прогалини ret_1 на шві = None, вікна стартують заново;
+    # без step_ms стара поведінка (сліпа до прогалини) лишається доступною.
+    opens = [BASE + i * STEP for i in range(30)] + [BASE + i * STEP for i in range(40, 70)]
+    cols = _columns_for(opens)
+    rows = compute_features(cols, step_ms=STEP)
+    assert rows[30]["features"]["ret_1"] is None
+    assert rows[30]["features"]["range_pct"] is not None  # однобарна ознака доступна
+    assert feature_completeness(rows)["rows_complete"] == 10  # по 5 у кожному сегменті
+
+    blind = compute_features(cols)
+    assert blind[30]["features"]["ret_1"] is not None
+
+
+def _columns_for(opens):
+    n = len(opens)
+    closes = [100.0 + i for i in range(n)]
+    return {
+        "open_time_ms": opens,
+        "close_time_ms": [o + STEP - 1 for o in opens],
+        "open": [c - 0.5 for c in closes],
+        "high": [c + 2.0 for c in closes],
+        "low": [c - 2.0 for c in closes],
+        "close": closes,
+        "volume": [10.0 + (i % 5) for i in range(n)],
+        "received_at": [o + STEP + 500 for o in opens],
+    }

@@ -124,3 +124,33 @@ def test_corrupt_manifest_raises_instead_of_reset(tmp_path):
     Path(tmp_path / "history" / "manifest.json").write_text("{broken", encoding="utf-8")
     with pytest.raises(HistoryError):
         _store(tmp_path).status()
+
+
+def test_conflicts_survive_restart_and_conflict_only_batches(tmp_path):
+    # AUD-14: конфліктна свічка в пакеті без нових записів однаково
+    # персистить лічильник; новий екземпляр сховища його бачить.
+    store = HistoryStore(tmp_path)
+    store.append_candles("BTCUSDT", "1m", [_candle(BASE)], received_at=RECEIVED)
+    changed = _candle(BASE, close="101")
+    report = store.append_candles("BTCUSDT", "1m", [changed], received_at=RECEIVED)
+    assert report.conflicts == 1
+
+    reopened = HistoryStore(tmp_path)
+    status_entry = next(
+        e for e in reopened.status()["entries"]
+        if e["symbol"] == "BTCUSDT" and e["interval"] == "1m"
+    )
+    assert status_entry["conflicts"] == 1
+    # І запис лишився першим (конфлікт не перезаписує).
+    assert reopened.read_records("BTCUSDT", "1m")[0]["close"] == "100"
+
+
+def test_file_sha256_cached_but_invalidated_on_change(tmp_path):
+    # AUD-11: повторний виклик без змін — той самий хеш; після допису — новий.
+    store = HistoryStore(tmp_path)
+    store.append_candles("BTCUSDT", "1m", [_candle(BASE)], received_at=RECEIVED)
+    first = store.file_sha256("BTCUSDT", "1m")
+    assert first == store.file_sha256("BTCUSDT", "1m")
+    store.append_candles("BTCUSDT", "1m", [_candle(BASE + STEP)], received_at=RECEIVED)
+    second = store.file_sha256("BTCUSDT", "1m")
+    assert second is not None and second != first
