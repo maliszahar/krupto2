@@ -177,7 +177,7 @@ describe('WalletPanel protective SL/TP (Stage 06 step 2)', () => {
   it('shows SL/TP on the position row and cancels the order from there', async () => {
     await act(async () => { root.render(<WalletPanel />); });
     expect(container.textContent).toContain('Захисний стоп / тейк (SL/TP)');
-    expect(container.textContent).toContain('стоп 440.00 · тейк 460.00');
+    expect(container.textContent).toContain('стоп 440.00 USDT · тейк 460.00 USDT');
 
     const cancelButton = [...container.querySelectorAll<HTMLButtonElement>('button')]
       .find(button => button.textContent === 'Скасувати SL/TP');
@@ -213,5 +213,38 @@ describe('WalletPanel quick stop/take presets (0.1.48)', () => {
     const plus = container.querySelector<HTMLButtonElement>('button[aria-label="Збільшити стоп-лос на 0,5%"]')!;
     await act(async () => { plus.click(); });
     expect(Number(stopInput.value)).toBeCloseTo(0.0000038024 * 1.005, 10);
+  });
+});
+
+describe('WalletPanel open positions on top + tiny prices (0.1.49)', () => {
+  it('renders positions before balance cards, formats PEPE prices adaptively, symbol opens the coin chart', async () => {
+    const onOpenCoin = vi.fn();
+    mockedApi.walletStatus.mockResolvedValue({
+      ...statusWithBnbPosition,
+      positions: [{ symbol: 'PEPEUSDT', quantity: '25681259.61442156', cost_usdt: '99.9001', average_cost_usdt: '0.00000389' }],
+    } as never);
+    mockedApi.protectiveStatus.mockResolvedValue({ initialized: true, mode: 'PAPER_ONLY', orders: [] } as never);
+    mockedApi.prices.mockResolvedValue({
+      quotes: [{
+        symbol: 'PEPEUSDT', status: 'TIME_UNVERIFIED', price: '0.00000389',
+        bid: '0.00000388', ask: '0.00000389', change_24h_pct: '1.0', quote_volume_24h: '1000',
+      }],
+      status: 'CONNECTED', symbols_total: 1, quotes_received: 1, quotes_cached: 0,
+      quotes_stale: 0, last_cycle_success: true, event_time_verified: false,
+    } as never);
+    await act(async () => { root.render(<WalletPanel onOpenCoin={onOpenCoin} />); });
+
+    const text = container.textContent ?? '';
+    expect(text.indexOf('Відкриті позиції')).toBeGreaterThanOrEqual(0);
+    expect(text.indexOf('Відкриті позиції')).toBeLessThan(text.indexOf('Доступно'));
+    expect(text).toContain('середня ціна купівлі 0.00000389 USDT');
+    expect(text).toContain('зараз ≈ 0.00000389 USDT');
+    expect(text).not.toContain('середня ціна купівлі 0.00 USDT');
+
+    const symbolButton = [...container.querySelectorAll<HTMLButtonElement>('button.coin-link')]
+      .find(button => button.textContent === 'PEPEUSDT')!;
+    expect(symbolButton).toBeTruthy();
+    await act(async () => { symbolButton.click(); });
+    expect(onOpenCoin).toHaveBeenCalledWith('PEPEUSDT');
   });
 });

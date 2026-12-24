@@ -40,7 +40,7 @@ function shortPrice(value: string): string {
 }
 
 /** Журнал віртуальних угод: плюс/мінус по кожному продажу + відсоток від ціни входу. */
-export function TradeHistoryPanel() {
+export function TradeHistoryPanel({onOpenCoin}: {onOpenCoin?: (symbol: string) => void} = {}) {
   const [trades, setTrades] = useState<TradeRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -175,7 +175,7 @@ export function TradeHistoryPanel() {
                   {visible.map((trade, index) => (
                     <tr key={`${trade.idempotency_key}-${index}`}>
                       <td>{timeLabel(trade.created_at)}</td>
-                      <td><b>{trade.symbol}</b></td>
+                      <td>{onOpenCoin ? <button type="button" className="coin-link" onClick={() => onOpenCoin(trade.symbol)} title="Відкрити графік монети">{trade.symbol}</button> : <b>{trade.symbol}</b>}</td>
                       <td className={trade.side === 'BUY' ? 'up' : 'down'}>{trade.side === 'BUY' ? 'Купівля' : 'Продаж'}</td>
                       <td>{shortPrice(trade.price)} USDT</td>
                       <td>{fmt(trade.quantity, 8)}</td>
@@ -201,7 +201,7 @@ export function TradeHistoryPanel() {
                   <tbody>
                     {bySymbol.map(row => (
                       <tr key={row.symbol}>
-                        <td><b>{row.symbol}</b></td>
+                        <td>{onOpenCoin ? <button type="button" className="coin-link" onClick={() => onOpenCoin(row.symbol)} title="Відкрити графік монети">{row.symbol}</button> : <b>{row.symbol}</b>}</td>
                         <td>{row.sells}</td>
                         <td className={row.net > 0 ? 'up' : row.net < 0 ? 'down' : ''}>
                           {`${row.net > 0 ? '+' : row.net < 0 ? '-' : ''}${fmt(Math.abs(row.net), 2)} USDT`}

@@ -555,3 +555,35 @@ describe('wallet coin sync and price hint (0.1.47)', () => {
     expect(saved.symbol).toBe('ETHUSDT');
   });
 });
+
+describe('App open positions bar + click-to-chart (0.1.49)', () => {
+  it('shows open positions at the top of the dashboard and opens the coin chart from the bar', async () => {
+    localStorage.setItem('crypto-ai-scalper.workspace.v1', JSON.stringify({
+      symbol: 'BTCUSDT', interval: '1m', sidebarOpen: true, page: 'Панель керування',
+    }));
+    mockedApi.walletStatus.mockResolvedValue({
+      initialized: true,
+      positions: [{ symbol: 'PEPEUSDT', quantity: '1000000', cost_usdt: '3.89', average_cost_usdt: '0.00000389' }],
+    } as never);
+    mockedApi.protectiveStatus.mockResolvedValue({ initialized: true, mode: 'PAPER_ONLY', orders: [] } as never);
+    mockedApi.price.mockResolvedValue({
+      symbol: 'PEPEUSDT', status: 'TIME_UNVERIFIED', price: '0.00000389',
+      bid: '0.00000388', ask: '0.00000389',
+    } as never);
+    await renderApp();
+
+    const bar = container.querySelector('.positions-bar');
+    expect(bar).not.toBeNull();
+    expect(bar?.textContent).toContain('Відкриті позиції');
+    expect(bar?.textContent).toContain('0.00000389 USDT');
+
+    const coinButton = [...container.querySelectorAll<HTMLButtonElement>('button.coin-link')]
+      .find(button => button.textContent === 'PEPEUSDT')!;
+    expect(coinButton).toBeTruthy();
+    await act(async () => { coinButton.click(); });
+
+    expect(container.querySelector('#coin-chart')?.textContent).toContain('PEPE/USDT');
+    const saved = JSON.parse(localStorage.getItem('crypto-ai-scalper.workspace.v1') ?? '{}') as {symbol?: string};
+    expect(saved.symbol).toBe('PEPEUSDT');
+  });
+});

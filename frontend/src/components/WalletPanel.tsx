@@ -38,10 +38,11 @@ function equityBasisText(basis: string): string {
   return '—';
 }
 
-export function WalletPanel({symbols, activeSymbol, onTradeSymbolChange}: {
+export function WalletPanel({symbols, activeSymbol, onTradeSymbolChange, onOpenCoin}: {
   symbols?: string[];
   activeSymbol?: string;
   onTradeSymbolChange?: (symbol: string) => void;
+  onOpenCoin?: (symbol: string) => void;
 } = {}) {
   const tradeSymbols = symbols && symbols.length ? symbols : TRADE_SYMBOLS;
   const [status, setStatus] = useState<WalletStatus | null>(null);
@@ -265,7 +266,7 @@ export function WalletPanel({symbols, activeSymbol, onTradeSymbolChange}: {
       if (result.side === 'BUY') { setBuyStop(''); setBuyTp(''); }
       setTradeResult(
         `${result.side === 'BUY' ? 'Куплено' : 'Продано'} ${fmt(result.quantity, 8)} ${result.symbol} ` +
-        `за ${fmt(result.price, 2)} USDT · комісія ${fmt(result.fee_usdt, 4)} USDT` +
+        `за ${fmtPrice(result.price)} · комісія ${fmt(result.fee_usdt, 4)} USDT` +
         (result.replayed ? ' (повторна відповідь, угоду не дубльовано)' : '') + '.' +
         (result.protective_warning ? ` УВАГА: ${result.protective_warning}` : ''),
       );
@@ -290,7 +291,7 @@ export function WalletPanel({symbols, activeSymbol, onTradeSymbolChange}: {
       const result = await api.walletSell(symbol, quantityRaw.trim().replace(',', '.'), tradeKeyRef.current);
       tradeKeyRef.current = crypto.randomUUID();
       setTradeResult(
-        `Продано ${fmt(result.quantity, 8)} ${result.symbol} за ${fmt(result.price, 2)} USDT ` +
+        `Продано ${fmt(result.quantity, 8)} ${result.symbol} за ${fmtPrice(result.price)} ` +
         `· комісія ${fmt(result.fee_usdt, 4)} USDT` +
         (result.replayed ? ' (повторна відповідь, угоду не дубльовано)' : '') + '.',
       );
@@ -485,6 +486,56 @@ export function WalletPanel({symbols, activeSymbol, onTradeSymbolChange}: {
 
       {status && status.initialized && (
         <>
+
+          {status.positions.length > 0 && (
+            <div className="wallet-positions">
+              <h3>Відкриті позиції</h3>
+              {status.positions.map(position => {
+                const order = orderFor(position.symbol);
+                const pnl = positionPnl(position);
+                return (
+                  <div key={position.symbol} className="wallet-position">
+                    {onOpenCoin ? <button type="button" className="coin-link wallet-position-symbol" onClick={() => onOpenCoin(position.symbol)} title="Відкрити графік монети">{position.symbol}</button> : <b>{position.symbol}</b>}
+                    <span>{fmt(position.quantity, 8)} · середня ціна купівлі {position.average_cost_usdt ? fmtPrice(position.average_cost_usdt) : '—'}</span>
+                    <span>собівартість ≈ {fmt(position.cost_usdt, 2)} USDT</span>
+                    {pnl ? (
+                      <span className={pnl.pct > 0 ? 'up' : pnl.pct < 0 ? 'down' : ''}>
+                        {'зараз ≈ '}{fmtPrice(pnl.current)}{' · '}
+                        {pnl.usdt > 0 ? '+' : pnl.usdt < 0 ? '-' : ''}{fmt(Math.abs(pnl.usdt), 2)}{' USDT ('}
+                        {pnl.pct > 0 ? '+' : pnl.pct < 0 ? '-' : ''}{fmt(Math.abs(pnl.pct), 2)}{'%)'}
+                      </span>
+                    ) : (
+                      <span>поточна ціна: немає свіжих даних</span>
+                    )}
+                    <span>
+                      {order
+                        ? `стоп ${fmtPrice(order.stop_loss_price)} · тейк ${fmtPrice(order.take_profit_price)}`
+                        : 'без захисного ордера'}
+                    </span>
+                    {order && (
+                      <button
+                        type="button"
+                        className="wallet-position-cancel"
+                        disabled={protBusy}
+                        onClick={() => void cancelProtective(position.symbol)}
+                      >
+                        Скасувати SL/TP
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="wallet-position-sellall"
+                      disabled={tradeBusy}
+                      onClick={() => void executeSellAll(position.symbol, position.quantity)}
+                    >
+                      Продати все
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
           <div className="wallet-metrics">
             <div className="wallet-metric">
               <span>Доступно</span>
@@ -519,55 +570,6 @@ export function WalletPanel({symbols, activeSymbol, onTradeSymbolChange}: {
               <small>після всіх комісій цих угод (купівлі й продажу); початковий баланс не входить{Number(status.buy_fees_open_usdt) !== 0 ? `; окремо комісії відкритих позицій: ${fmt(status.buy_fees_open_usdt, 4)} USDT (визнаються після закриття)` : ''}</small>
             </div>
           </div>
-
-          {status.positions.length > 0 && (
-            <div className="wallet-positions">
-              <h3>Відкриті позиції</h3>
-              {status.positions.map(position => {
-                const order = orderFor(position.symbol);
-                const pnl = positionPnl(position);
-                return (
-                  <div key={position.symbol} className="wallet-position">
-                    <b>{position.symbol}</b>
-                    <span>{fmt(position.quantity, 8)} · середня ціна купівлі {position.average_cost_usdt ? `${fmt(position.average_cost_usdt, 2)} USDT` : '—'}</span>
-                    <span>собівартість ≈ {fmt(position.cost_usdt, 2)} USDT</span>
-                    {pnl ? (
-                      <span className={pnl.pct > 0 ? 'up' : pnl.pct < 0 ? 'down' : ''}>
-                        {'зараз ≈ '}{fmt(pnl.current, pnl.current < 1 ? 5 : 2)}{' USDT · '}
-                        {pnl.usdt > 0 ? '+' : pnl.usdt < 0 ? '-' : ''}{fmt(Math.abs(pnl.usdt), 2)}{' USDT ('}
-                        {pnl.pct > 0 ? '+' : pnl.pct < 0 ? '-' : ''}{fmt(Math.abs(pnl.pct), 2)}{'%)'}
-                      </span>
-                    ) : (
-                      <span>поточна ціна: немає свіжих даних</span>
-                    )}
-                    <span>
-                      {order
-                        ? `стоп ${order.stop_loss_price ? fmt(order.stop_loss_price, 2) : '—'} · тейк ${order.take_profit_price ? fmt(order.take_profit_price, 2) : '—'}`
-                        : 'без захисного ордера'}
-                    </span>
-                    {order && (
-                      <button
-                        type="button"
-                        className="wallet-position-cancel"
-                        disabled={protBusy}
-                        onClick={() => void cancelProtective(position.symbol)}
-                      >
-                        Скасувати SL/TP
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      className="wallet-position-sellall"
-                      disabled={tradeBusy}
-                      onClick={() => void executeSellAll(position.symbol, position.quantity)}
-                    >
-                      Продати все
-                    </button>
-                  </div>
-                );
-              })}
-            </div>
-          )}
 
           <div className="wallet-protective">
             <h3>Захисний стоп / тейк (SL/TP)</h3>

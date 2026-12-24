@@ -35,3 +35,11 @@
 .wallet-presets button:hover:not(:disabled){color:#fff;border-color:#3b6ea5}
 .wallet-presets button:disabled{opacity:.45;cursor:default}
 .table-filter-sep{width:1px;height:18px;background:#2b3a4d;margin:0 4px;flex:none}
+.positions-bar{border:1px solid #26324a;background:#0d1322;border-radius:12px;padding:12px 16px;margin:0 0 14px}
+.positions-bar-head{display:flex;gap:10px;align-items:baseline;flex-wrap:wrap;margin-bottom:8px}
+.positions-bar-head b{color:#e6efff;font-size:13px}
+.positions-bar-head span{color:#64748f;font-size:11px}
+.positions-bar-row{display:flex;gap:12px;flex-wrap:wrap;align-items:center;font-size:11px;color:#9fb0c3;padding:4px 0}
+.coin-link{background:none;border:0;color:#7cc4ff;cursor:pointer;font:inherit;font-weight:700;padding:0;text-align:left}
+.coin-link:hover{text-decoration:underline}
+.wallet-position-symbol{color:#e6edf3}
