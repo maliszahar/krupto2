@@ -21,6 +21,7 @@ const ALLOWED_API_ROUTES = [
   /^\/api\/risk\/status$/,
   /^\/api\/protective\/status$/,
   /^\/api\/history\/status$/,
+  /^\/api\/history\/parquet\/status$/,
 ];
 
 // Дозволені POST лише для віртуального paper-гаманця (Stage 05):
@@ -37,6 +38,7 @@ const ALLOWED_POST_API_ROUTES = [
   /^\/api\/protective\/cancel$/,
   /^\/api\/protective\/evaluate$/,
   /^\/api\/history\/backfill$/,
+  /^\/api\/history\/parquet$/,
 ];
 
 const RISK_EMERGENCY_ACTIONS = new Set([
@@ -122,11 +124,11 @@ function isAllowedWalletPostBody(route, body) {
   return false;
 }
 
-// Тіло POST добору історії (Stage 07): символ (будь-яка USDT-пара) або ALL
-// + інтервал 1m/3m/5m/15m/1h.
+// Тіло POST добору історії (Stage 07) та експорту Parquet (крок 2):
+// символ (будь-яка USDT-пара) або ALL + інтервал 1m/3m/5m/15m/1h.
 function isAllowedHistoryPostBody(route, body) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) return false;
-  if (route !== '/api/history/backfill') return false;
+  if (route !== '/api/history/backfill' && route !== '/api/history/parquet') return false;
   const keys = Object.keys(body).sort().join(',');
   return keys === 'interval,symbol'
     && (body.symbol === 'ALL' || isUsdtPairSymbol(body.symbol))

@@ -9,7 +9,7 @@
 | 04 | BNB Fee Engine, Net PnL, break-even | golden cases 01–09 та граничні кейси пройдено | незалежні Decimal еталони | IN_PROGRESS (Golden Cases 01–09 проходять у sandbox за еталонами розділу 18 специфікації; немає Futures/funding, venue rounding і перевірених джерел тарифів, тому не прийнято) |
 | 05 | Spot wallet і paper orders | цикл entry/exit, partial fill, журнал узгоджені | integration/replay tests | IN_PROGRESS (лише безпечний ledger wrapper; API/UI та persistence ще не інтегровані) |
 | 06 | Risk manager, stop/TP, аварійні перемикачі | block new exposure, захисний вихід лишається дозволеним | boundary tests | IN_PROGRESS |
-| 07 | Data quality, history, Parquet, storage | point-in-time і контроль диска | test dataset / checksums | IN_PROGRESS (крок 1 JSONL-історія всього універсу USDT: 1m/3m/5m/15m/1h, лише закриті свічки, SHA-256, прогалини, ліміт диска; Parquet — наступний підкрок) |
+| 07 | Data quality, history, Parquet, storage | point-in-time і контроль диска | test dataset / checksums | IN_PROGRESS (крок 1 JSONL-історія всього універсу USDT: 1m/3m/5m/15m/1h, лише закриті свічки, SHA-256, прогалини, ліміт диска; крок 2 Parquet-експорт із маніфестом і stale/checksum; далі — DATA-003 валідація датасету) |
 | 08–14 | Backtest, baselines, prediction log/labels, ML, validation, coin stats, автономний paper цикл | відтворюваність; no leakage; незалежний аудит | walk-forward regression suite | NOT_STARTED |
 | 15–24 | Універсальний scanner, Futures, мікроструктура, Arena, advanced ML, research lab, остаточний UI, Windows release | окремі acceptance gates на кожен підетап | повний test plan і тривалі тести | DEFERRED |
 

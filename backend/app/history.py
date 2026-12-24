@@ -284,6 +284,58 @@ class HistoryStore:
 
     # -- queries -------------------------------------------------------------
 
+    @property
+    def root(self) -> Path:
+        return self._root
+
+    @property
+    def disk_limit_bytes(self) -> int:
+        return self._disk_limit_bytes
+
+    def read_records(self, symbol: str, interval: str) -> list[dict]:
+        """All stored records (with received_at) sorted by open_time.
+
+        Used by the Parquet exporter (Stage 07 step 2); the JSONL files
+        remain the exact source of truth, this is a plain read.
+        """
+        if not is_usdt_pair(symbol):
+            raise HistoryError(
+                f"Непідтримуваний символ історії: {symbol!r}. Потрібна USDT-пара у форматі BTCUSDT."
+            )
+        if interval not in INTERVALS_MS:
+            raise HistoryError(f"Непідтримуваний інтервал історії: {interval!r}.")
+        with self._lock:
+            path = self._file_for(symbol, interval)
+            if not path.exists():
+                return []
+            records: list[dict] = []
+            try:
+                for line in path.read_text(encoding="utf-8").splitlines():
+                    if line.strip():
+                        records.append(json.loads(line))
+            except (ValueError, OSError) as exc:
+                raise HistoryError(f"Файл історії {path.name} пошкоджено; читання зупинено.") from exc
+            records.sort(key=lambda record: int(record["open_time_ms"]))
+            return records
+
+    def file_sha256(self, symbol: str, interval: str) -> str | None:
+        """SHA-256 of the raw JSONL file for a series, or None if absent."""
+        if not is_usdt_pair(symbol):
+            raise HistoryError(
+                f"Непідтримуваний символ історії: {symbol!r}. Потрібна USDT-пара у форматі BTCUSDT."
+            )
+        if interval not in INTERVALS_MS:
+            raise HistoryError(f"Непідтримуваний інтервал історії: {interval!r}.")
+        with self._lock:
+            path = self._file_for(symbol, interval)
+            if not path.exists():
+                return None
+            digest = hashlib.sha256()
+            with path.open("rb") as handle:
+                for chunk in iter(lambda: handle.read(65536), b""):
+                    digest.update(chunk)
+            return digest.hexdigest()
+
     def watermark(self, symbol: str, interval: str) -> int | None:
         """Latest stored open_time (ms) for backfill resume, or None."""
         with self._lock:

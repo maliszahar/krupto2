@@ -252,6 +252,15 @@ test('history routes (Stage 07) follow the same IPC allowlist pattern', () => {
   assert.equal(isAllowedHistoryPostBody('/api/history/backfill', { symbol: 'DOGE', interval: '1m' }), false);
   assert.equal(isAllowedHistoryPostBody('/api/history/backfill', { symbol: 'USDTUSDT', interval: '1m' }), false);
   assert.equal(isAllowedHistoryPostBody('/api/history/backfill', { symbol: 'BTCUSDT', interval: '30m' }), false);
+  // Експорт Parquet (Stage 07 крок 2): той самий формат тіла, окремий маршрут.
+  assert.equal(isAllowedApiRoute('/api/history/parquet/status'), true);
+  assert.equal(isAllowedPostApiRoute('/api/history/parquet'), true);
+  assert.equal(isAllowedApiRoute('/api/history/parquet'), false);
+  assert.equal(isAllowedHistoryPostBody('/api/history/parquet', { symbol: 'ALL', interval: '15m' }), true);
+  assert.equal(isAllowedHistoryPostBody('/api/history/parquet', { symbol: 'PEPEUSDT', interval: '3m' }), true);
+  assert.equal(isAllowedHistoryPostBody('/api/history/parquet', { symbol: 'PEPE', interval: '3m' }), false);
+  assert.equal(isAllowedHistoryPostBody('/api/history/parquet', { symbol: 'BTCUSDT', interval: '30m' }), false);
+  assert.equal(isAllowedHistoryPostBody('/api/history/parquet', { symbol: 'BTCUSDT', interval: '1m', overwrite: true }), false);
   assert.equal(isAllowedHistoryPostBody('/api/history/backfill', { symbol: 'BTCUSDT', interval: '1m', full: true }), false);
   assert.equal(isAllowedHistoryPostBody('/api/history/backfill', null), false);
 });

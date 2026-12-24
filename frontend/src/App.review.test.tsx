@@ -15,6 +15,8 @@ vi.mock('./lib/api', async importOriginal => {
       system: vi.fn(),
       historyStatus: vi.fn(),
       historyBackfill: vi.fn(),
+      historyParquetStatus: vi.fn(),
+      historyParquetExport: vi.fn(),
       universe: vi.fn(),
       price: vi.fn(),
     },
@@ -78,6 +80,13 @@ beforeEach(() => {
     poll_interval_seconds: 5, stale_after_seconds: 30,
   });
   mockedApi.candles.mockResolvedValue(candleSnapshot([candle(1797848160)]));
+  mockedApi.historyParquetStatus.mockResolvedValue({
+    entries: [], total_rows: 0, total_bytes: 0, files: 0, stale_files: 0,
+    all_checksums_ok: true, last_error: null,
+  } as never);
+  mockedApi.historyParquetExport.mockResolvedValue({
+    interval: '1m', results: [], failed: [], skipped: [], source: 'test',
+  } as never);
   mockedApi.universe.mockResolvedValue({
     symbols: ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'XRPUSDT', 'PEPEUSDT'],
     count: 6, featured: ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'XRPUSDT'],
@@ -266,5 +275,16 @@ describe('history block on dashboard (Stage 07 step 1)', () => {
     expect(mockedApi.historyBackfill).toHaveBeenCalledWith('BTCUSDT', '1m');
     expect(mockedApi.historyBackfill).toHaveBeenCalledTimes(5);
     expect(container.textContent).toContain('Завантажено свічок 1m: +50');
+  });
+
+  it('exports stored history to Parquet for the whole universe on button click (Stage 07 step 2)', async () => {
+    await renderApp();
+    expect(container.textContent).toContain('Parquet:');
+    const button = [...container.querySelectorAll<HTMLButtonElement>('button')]
+      .find(item => item.textContent?.includes('Експорт у Parquet'));
+    expect(button).toBeTruthy();
+    await act(async () => { button!.click(); });
+    expect(mockedApi.historyParquetExport).toHaveBeenCalledWith('ALL', '1m');
+    expect(container.textContent).toContain('Експортовано в Parquet (1m): 0 файлів, 0 рядків.');
   });
 });

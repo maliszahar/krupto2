@@ -184,6 +184,33 @@ export type HistoryStatus = {
   supported_intervals: string[];
   last_error: string | null;
 };
+export type HistoryParquetEntry = {
+  symbol: string;
+  interval: string;
+  rows: number;
+  bytes: number;
+  sha256: string | null;
+  source_sha256: string | null;
+  exported_at: string | null;
+  checksum_ok: boolean;
+  stale: boolean;
+};
+export type HistoryParquetStatus = {
+  entries: HistoryParquetEntry[];
+  total_rows: number;
+  total_bytes: number;
+  files: number;
+  stale_files: number;
+  all_checksums_ok: boolean;
+  last_error: string | null;
+};
+export type HistoryParquetExportResult = {
+  interval: string;
+  results: HistoryParquetEntry[];
+  failed: {symbol:string; detail:string}[];
+  skipped: {symbol:string; detail:string}[];
+  source: string;
+};
 export type HistoryBackfillResult = {
   interval: string;
   results: {
@@ -272,6 +299,9 @@ export const api = {
   historyStatus: () => get<HistoryStatus>('/api/history/status'),
   historyBackfill: (symbol:string, interval:string) =>
     post<HistoryBackfillResult>('/api/history/backfill', {symbol, interval}),
+  historyParquetStatus: () => get<HistoryParquetStatus>('/api/history/parquet/status'),
+  historyParquetExport: (symbol:string, interval:string) =>
+    post<HistoryParquetExportResult>('/api/history/parquet', {symbol, interval}),
 };
 export function fmt(value: string | number | null | undefined, digits=2) {
   if (value === null || value === undefined || value === '') return '—';

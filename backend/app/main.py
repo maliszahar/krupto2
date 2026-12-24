@@ -39,6 +39,7 @@ from .market import (
 from .fee_engine import FeePolicy
 from .history import INTERVALS_MS as HISTORY_INTERVALS_MS
 from .history import HistoryError, HistoryStore
+from .parquet_store import ParquetError, ParquetStore
 from .protective import ProtectiveError, ProtectiveOrder, ProtectiveStore, new_order, position_risk_usdt
 from .risk import RiskConfig, RiskError, RiskStore, daily_loss_fraction, drawdown_fraction, evaluate_entry
 from .wallet import (
@@ -106,7 +107,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         await service.client.close()
 
 
-app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.1.28", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.1.29", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=list(ALLOWED_ORIGINS),
@@ -164,6 +165,8 @@ def _get_protective_store() -> ProtectiveStore:
 # --- Історія свічок (Stage 07, крок 1) ---
 _history_store: HistoryStore | None = None
 _history_lock = threading.Lock()
+_parquet_store: ParquetStore | None = None
+_parquet_lock = threading.Lock()
 
 
 def _get_history_store() -> HistoryStore:
@@ -173,6 +176,15 @@ def _get_history_store() -> HistoryStore:
             if _history_store is None:
                 _history_store = HistoryStore(default_data_dir())
     return _history_store
+
+
+def _get_parquet_store() -> ParquetStore:
+    global _parquet_store
+    if _parquet_store is None:
+        with _parquet_lock:
+            if _parquet_store is None:
+                _parquet_store = ParquetStore(_get_history_store(), default_data_dir())
+    return _parquet_store
 
 
 class WalletInitializeRequest(BaseModel):
@@ -306,7 +318,7 @@ async def local_session_guard(request: Request, call_next):
 
 @app.get("/api/health")
 async def health():
-    return {"status": "ok", "app": "Crypto AI Scalper Pro  2 Z", "version": "0.1.28", "trading_mode": "PAPER_ONLY"}
+    return {"status": "ok", "app": "Crypto AI Scalper Pro  2 Z", "version": "0.1.29", "trading_mode": "PAPER_ONLY"}
 
 
 @app.get("/api/system/readiness")
@@ -1264,6 +1276,61 @@ async def history_status():
         return _get_history_store().status()
     except (HistoryError, OSError) as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+class HistoryParquetRequest(BaseModel):
+    symbol: str
+    interval: str
+
+
+@app.get("/api/history/parquet/status")
+async def history_parquet_status():
+    try:
+        return _get_parquet_store().status()
+    except (ParquetError, HistoryError, OSError) as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@app.post("/api/history/parquet")
+async def history_parquet_export(payload: HistoryParquetRequest):
+    """Export stored JSONL candles to Parquet (Stage 07 step 2)."""
+    symbol = payload.symbol.strip().upper()
+    interval = payload.interval.strip()
+    if symbol != "ALL" and not is_usdt_pair(symbol):
+        raise HTTPException(
+            status_code=400,
+            detail=f"Непідтримуваний символ: {payload.symbol!r}. Потрібна USDT-пара у форматі BTCUSDT або ALL.",
+        )
+    if interval not in HISTORY_INTERVALS_MS:
+        raise HTTPException(
+            status_code=422,
+            detail="Інтервал історії підтримується лише 1m, 3m, 5m, 15m або 1h (Stage 07 крок 1).",
+        )
+    store = _get_parquet_store()
+    if symbol == "ALL":
+        service = getattr(app.state, "market_service", None)
+        if service is not None:
+            targets = list((await service.universe())["symbols"])
+        else:
+            targets = list(SYMBOLS)
+        try:
+            report = store.export_many(targets, interval)
+        except (ParquetError, HistoryError, OSError) as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        return {**report, "source": "JSONL history -> Parquet (pyarrow)"}
+    try:
+        if not _get_history_store().read_records(symbol, interval):
+            raise HTTPException(
+                status_code=422,
+                detail=f"Немає збережених свічок {symbol} {interval} для експорту в Parquet.",
+            )
+        entry = store.export(symbol, interval)
+    except HTTPException:
+        raise
+    except (ParquetError, HistoryError, OSError) as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    return {"interval": interval, "results": [entry], "failed": [], "skipped": [],
+            "source": "JSONL history -> Parquet (pyarrow)"}
 
 
 async def _backfill_symbol(store: HistoryStore, symbol: str, interval: str) -> dict:
