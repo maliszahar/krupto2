@@ -141,3 +141,6 @@
 
 /* 0.1.72: red problem dot by the Logs menu button */
 .side-alert-dot{background:#ff4d5e}
+
+/* 0.1.73: visible hint while selfcheck auto-repeats on warn/error */
+.selfcheck-auto-note{color:#ffb020;font-size:11px;line-height:1.2}

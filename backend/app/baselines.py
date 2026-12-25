@@ -34,6 +34,12 @@ accuracy (so an always-UP rule scores 50% balanced even on a bullish
 slice), plus UP/DOWN confusion counts. Rows whose forward return is
 exactly zero are excluded and counted — a flat label must never
 silently inflate or deflate a score.
+
+Every report also carries a pooled ``regime_breakdown`` (0.1.73): the
+same held-out predictions split by causal regimes known at decision
+time — trend from the sign of ``ema_gap_12_26`` and volatility from
+``atr_pct_14`` (<0.001 low, >=0.001 high). Rows missing the regime
+feature are counted, never guessed into a regime.
 """
 from __future__ import annotations
 
@@ -54,6 +60,13 @@ STRATEGIES = ("always_up", "majority", "momentum", "mean_reversion", "rsi_rule",
 _MIN_LABELED = 60
 _MIN_FOLD_TEST = 10
 _MAX_FOLDS = 12
+_TREND_REGIMES = ("up", "down", "range")
+_VOLATILITY_REGIMES = ("low", "high")
+_VOLATILITY_THRESHOLD = 0.001
+_REGIME_DEFINITIONS = {
+    "trend": "знак ema_gap_12_26 у момент рішення: >0 — угору, <0 — униз, 0 — діапазон",
+    "volatility": "atr_pct_14 у момент рішення: <0.001 — низька, >=0.001 — висока",
+}
 
 
 class BaselineError(ValueError):
@@ -110,20 +123,84 @@ def _metrics(pairs: list[tuple[int, int]]) -> dict:
     }
 
 
+def _finite_feature(features: dict, name: str) -> float | None:
+    value = features.get(name)
+    if value is None:
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) else None
+
+
+def _trend_regime(features: dict) -> str | None:
+    """Causal trend regime from the EMA-gap feature known at bar close."""
+    value = _finite_feature(features, "ema_gap_12_26")
+    if value is None:
+        return None
+    if value > 0:
+        return "up"
+    if value < 0:
+        return "down"
+    return "range"
+
+
+def _volatility_regime(features: dict) -> str | None:
+    """Causal volatility regime from ATR% known at bar close."""
+    value = _finite_feature(features, "atr_pct_14")
+    if value is None:
+        return None
+    return "high" if value >= _VOLATILITY_THRESHOLD else "low"
+
+
+def _empty_regime_pairs() -> dict:
+    return {
+        "trend": {regime: {name: [] for name in STRATEGIES} for regime in _TREND_REGIMES},
+        "volatility": {
+            regime: {name: [] for name in STRATEGIES} for regime in _VOLATILITY_REGIMES
+        },
+    }
+
+
+def _regime_report(regime_pairs: dict, missing: dict) -> dict:
+    report = {
+        "definitions": dict(_REGIME_DEFINITIONS),
+        "excluded_missing_trend_rows": missing.get("trend", 0),
+        "excluded_missing_volatility_rows": missing.get("volatility", 0),
+    }
+    for dimension in ("trend", "volatility"):
+        report[dimension] = {
+            regime: {name: _metrics(pairs) for name, pairs in strategies.items()}
+            for regime, strategies in regime_pairs[dimension].items()
+        }
+    return report
+
+
 def _fold_pairs(train: list, test: list, majority: int):
     """Score every strategy on one held-out block + per-model probability terms.
 
-    Returns (pairs, prob_data) where prob_data maps each probabilistic
-    strategy ("logistic", "forest") to (brier_terms, prob_pairs) for
-    Brier + calibration accounting.
+    Returns (pairs, prob_data, regime_pairs, missing_regimes): prob_data
+    maps each probabilistic strategy ("logistic", "forest") to
+    (brier_terms, prob_pairs) for Brier + calibration accounting;
+    regime_pairs holds the same (predicted, actual) pairs split by the
+    causal trend/volatility regime of each test row.
     """
     pairs: dict[str, list] = {name: [] for name in STRATEGIES}
+    regime_pairs = _empty_regime_pairs()
+    missing_regimes = {"trend": 0, "volatility": 0}
     model = train_logistic([(feats, actual) for _i, feats, actual in train])
     forest = train_forest([(feats, actual) for _i, feats, actual in train])
     prob_data: dict[str, tuple[list, list]] = {
         "logistic": ([], []), "forest": ([], []),
     }
     for _i, feats, actual in test:
+        trend = _trend_regime(feats)
+        volatility = _volatility_regime(feats)
+        if trend is None:
+            missing_regimes["trend"] += 1
+        if volatility is None:
+            missing_regimes["volatility"] += 1
         for name in STRATEGIES:
             if name == "logistic":
                 predicted = _logreg_predict(model, feats)
@@ -132,7 +209,12 @@ def _fold_pairs(train: list, test: list, majority: int):
             else:
                 predicted = _predict(name, feats, majority)
             if predicted is not None:
-                pairs[name].append((predicted, actual))
+                pair = (predicted, actual)
+                pairs[name].append(pair)
+                if trend is not None:
+                    regime_pairs["trend"][trend][name].append(pair)
+                if volatility is not None:
+                    regime_pairs["volatility"][volatility][name].append(pair)
         for name, prob_fn, mdl in (
             ("logistic", _logreg_proba, model),
             ("forest", _forest_proba, forest),
@@ -141,7 +223,7 @@ def _fold_pairs(train: list, test: list, majority: int):
             if prob is not None:
                 prob_data[name][0].append((prob - (1.0 if actual == 1 else 0.0)) ** 2)
                 prob_data[name][1].append((prob, actual))
-    return pairs, prob_data
+    return pairs, prob_data, regime_pairs, missing_regimes
 
 
 def _calibration(prob_pairs: list, bins: int = 10) -> dict | None:
@@ -257,7 +339,7 @@ def evaluate_columns(columns: dict, *, horizon: int = 5, test_fraction: float = 
         if not train or not test:
             raise BaselineError("Не вдалося сформувати навчальну/тестову частини без перетину в часі.")
         majority = _majority(train)
-        pairs, prob_data = _fold_pairs(train, test, majority)
+        pairs, prob_data, regime_pairs, missing_regimes = _fold_pairs(train, test, majority)
         strategies = {}
         for name in STRATEGIES:
             metrics = _metrics(pairs[name])
@@ -279,6 +361,7 @@ def evaluate_columns(columns: dict, *, horizon: int = 5, test_fraction: float = 
             "test_down_rows": len(test) - test_up,
             "train_majority": "UP" if majority == 1 else "DOWN",
             "strategies": strategies,
+            "regime_breakdown": _regime_report(regime_pairs, missing_regimes),
         }
 
     # Walk-forward: expanding train, consecutive folds, purge before each.
@@ -298,6 +381,8 @@ def evaluate_columns(columns: dict, *, horizon: int = 5, test_fraction: float = 
     base_size, extra = divmod(remaining, folds)
 
     pooled: dict[str, list] = {name: [] for name in STRATEGIES}
+    pooled_regime_pairs = _empty_regime_pairs()
+    pooled_missing_regimes = {"trend": 0, "volatility": 0}
     pooled_prob_data: dict[str, tuple[list, list]] = {
         "logistic": ([], []), "forest": ([], []),
     }
@@ -310,9 +395,15 @@ def evaluate_columns(columns: dict, *, horizon: int = 5, test_fraction: float = 
         test = labeled[cursor:cursor + size]
         train = labeled[:cursor - horizon]
         majority = _majority(train)
-        pairs, prob_data = _fold_pairs(train, test, majority)
+        pairs, prob_data, regime_pairs, missing_regimes = _fold_pairs(train, test, majority)
         for name in STRATEGIES:
             pooled[name].extend(pairs[name])
+        for dimension in ("trend", "volatility"):
+            pooled_missing_regimes[dimension] += missing_regimes[dimension]
+            for regime in pooled_regime_pairs[dimension]:
+                for name in STRATEGIES:
+                    pooled_regime_pairs[dimension][regime][name].extend(
+                        regime_pairs[dimension][regime][name])
         for name in prob_data:
             pooled_prob_data[name][0].extend(prob_data[name][0])
             pooled_prob_data[name][1].extend(prob_data[name][1])
@@ -367,6 +458,7 @@ def evaluate_columns(columns: dict, *, horizon: int = 5, test_fraction: float = 
         "test_down_rows": pooled_test_rows - pooled_test_up,
         "train_majority": fold_reports[-1]["train_majority"] if fold_reports else "UP",
         "strategies": strategies,
+        "regime_breakdown": _regime_report(pooled_regime_pairs, pooled_missing_regimes),
         "folds": fold_reports,
     }
 

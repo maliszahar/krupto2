@@ -819,7 +819,7 @@ describe('0.1.62 topbar cleanup, sidebar settings/logs, auto dataset rebuild', (
     await act(async () => { logsButton.click(); });
     const area = container.querySelector<HTMLTextAreaElement>('.logs-text')!;
     expect(area).toBeTruthy();
-    expect(area.value).toContain('Версія: 0.1.72');
+    expect(area.value).toContain('Версія: 0.1.73');
     expect(area.value).toContain('Самоперевірка:');
     const copyButton = [...container.querySelectorAll<HTMLButtonElement>('button')]
       .find(button => button.textContent?.includes('Копіювати діагностику'))!;
@@ -1075,5 +1075,79 @@ describe('0.1.72 readiness ignores warn trivia; red dot; fresh pairs skipped', (
     await act(async () => { allButton.click(); });
     expect(mockedApi.historyBackfill).not.toHaveBeenCalled();
     expect(container.textContent).toContain('уже свіжа');
+  });
+});
+
+describe('0.1.73 selfcheck auto-repeats only while warn/error; WF regime note', () => {
+  const okReport = {
+    status: 'ok', checked_at: '2026-12-21T10:17:00Z',
+    checks: [{ id: 'binance', title: 'Зв’язок із Binance', status: 'ok', detail: 'Binance відповідає.', advice: '' }],
+  } as never;
+  const warnReport = {
+    status: 'warn', checked_at: '2026-12-21T10:17:00Z',
+    checks: [{ id: 'binance', title: 'Зв’язок із Binance', status: 'warn', detail: 'Тимчасовий збій.', advice: 'Зачекайте.' }],
+  } as never;
+
+  it('presses recheck itself after 30s while yellow, then stops when ok', async () => {
+    localStorage.setItem('crypto-ai-scalper.workspace.v1', JSON.stringify({
+      symbol: 'BTCUSDT', interval: '1m', sidebarOpen: true, page: 'Стан системи',
+    }));
+    mockedApi.systemSelfcheck.mockResolvedValueOnce(warnReport).mockResolvedValue(okReport);
+    await renderApp();
+    expect(mockedApi.systemSelfcheck).toHaveBeenCalledTimes(1);
+    expect(container.querySelector('.selfcheck-auto-note')?.textContent).toContain('повториться через 30 с');
+    await act(async () => { await vi.advanceTimersByTimeAsync(30000); });
+    expect(mockedApi.systemSelfcheck).toHaveBeenCalledTimes(2);
+    expect(container.querySelector('.selfcheck-auto-note')).toBeNull();
+    expect(container.textContent).toContain('все працює');
+  });
+
+  it('does not auto-repeat while selfcheck is ok', async () => {
+    localStorage.setItem('crypto-ai-scalper.workspace.v1', JSON.stringify({
+      symbol: 'BTCUSDT', interval: '1m', sidebarOpen: true, page: 'Стан системи',
+    }));
+    mockedApi.systemSelfcheck.mockResolvedValue(okReport);
+    await renderApp();
+    expect(mockedApi.systemSelfcheck).toHaveBeenCalledTimes(1);
+    await act(async () => { await vi.advanceTimersByTimeAsync(30000); });
+    expect(mockedApi.systemSelfcheck).toHaveBeenCalledTimes(1);
+    expect(container.querySelector('.selfcheck-auto-note')).toBeNull();
+  });
+
+  it('walk-forward note includes logistic accuracy by trend regime', async () => {
+    localStorage.setItem('crypto-ai-scalper.workspace.v1', JSON.stringify({
+      symbol: 'BTCUSDT', interval: '1m', sidebarOpen: true, page: 'Стан системи',
+    }));
+    const metric = (accuracy: number) => ({
+      scored: 10, correct: Math.round(accuracy / 10), accuracy_pct: accuracy,
+      balanced_accuracy_pct: accuracy, confusion: { tp: 1, tn: 1, fp: 1, fn: 1 },
+    });
+    mockedApi.historyBaselines.mockResolvedValue({
+      mode: 'walk_forward', folds_count: 5, folds: [],
+      symbol: 'BTCUSDT', interval: '1m', horizon_bars: 5, rows_total: 1500,
+      labeled_rows: 1460, excluded_flat_rows: 4, train_rows: 1017, embargo_rows: 5,
+      test_rows: 438, test_up_rows: 220, test_down_rows: 218, train_majority: 'UP',
+      strategies: {
+        always_up: metric(50.23), logistic: metric(61.64), forest: metric(55),
+      },
+      regime_breakdown: {
+        definitions: { trend: 'знак ema_gap_12_26' },
+        trend: {
+          up: { logistic: metric(70) },
+          down: { logistic: metric(40) },
+          range: { logistic: metric(55) },
+        },
+        volatility: { low: { logistic: metric(60) }, high: { logistic: metric(52) } },
+        excluded_missing_trend_rows: 0, excluded_missing_volatility_rows: 0,
+      },
+    } as never);
+    await renderApp();
+    const button = [...container.querySelectorAll<HTMLButtonElement>('button')]
+      .find(candidate => candidate.textContent?.includes('Walk-forward') && !candidate.closest('.data-guide'))!;
+    expect(button).toBeTruthy();
+    await act(async () => { button.click(); });
+    expect(container.textContent).toContain('Режими тренду (logistic): угору 70%');
+    expect(container.textContent).toContain('униз 40%');
+    expect(container.textContent).toContain('діапазон 55%');
   });
 });

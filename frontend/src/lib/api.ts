@@ -324,10 +324,18 @@ export type BaselineFold = {
   train_majority: string;
   strategies: Record<string, {accuracy_pct: number; balanced_accuracy_pct: number | null; scored: number}>;
 };
+export type BaselineRegimeBreakdown = {
+  definitions?: Record<string, string>;
+  trend?: Record<string, Record<string, BaselineStrategyResult>>;
+  volatility?: Record<string, Record<string, BaselineStrategyResult>>;
+  excluded_missing_trend_rows?: number;
+  excluded_missing_volatility_rows?: number;
+};
 export type BaselineReport = {
   mode?: string;
   folds_count?: number;
   folds?: BaselineFold[];
+  regime_breakdown?: BaselineRegimeBreakdown;
   symbol: string;
   interval: string;
   horizon_bars: number;

@@ -75,6 +75,8 @@ def test_baselines_on_uptrend_series(baselines_client):
     assert body["strategies"]["momentum"]["accuracy_pct"] == 100.0
     assert body["test_rows"] > 0
     assert body["embargo_rows"] == 5
+    assert body["regime_breakdown"]["trend"]["up"]["momentum"]["accuracy_pct"] == 100.0
+    assert set(body["regime_breakdown"]["volatility"]) == {"low", "high"}
 
 
 def test_baselines_validation_and_auth(baselines_client):
@@ -111,6 +113,7 @@ def test_baselines_walk_forward_via_api(baselines_client):
     assert body["strategies"]["always_up"]["accuracy_pct"] == 100.0
     assert body["strategies"]["logistic"]["scored"] > 0
     assert body["strategies"]["logistic"]["brier_score"] is not None
+    assert body["regime_breakdown"]["trend"]["up"]["always_up"]["accuracy_pct"] == 100.0
 
 
 def test_baselines_bad_folds_rejected(baselines_client):

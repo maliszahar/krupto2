@@ -161,6 +161,12 @@
 - selfcheck: stale>2 warn, 1-2 → ok із приміткою; тест порога на реальних сторах.
 - Frontend: dataReady без warn-рівня (connection+dataset+last_errors+selfcheck error-level); side-alert-dot червона за problemLines на «Логи»; collectHistory ALL фільтрує свіжі+gapless пари за historyStatus (<=3 інтервали давнини), ранній вихід «уже свіжа».
 
+## 0.1.73 — Conditional selfcheck auto-recheck; regime breakdown for baselines
+
+- Користувач підтвердив 0.1.72 на Windows («робить») і попросив: коли світиться жовте/червоне, «Перевірити ще раз» сама натискається кожні 30 с. Раніше інтервал був безумовним; тепер: початкова перевірка 1 раз, далі `setInterval(30s)` лише поки `!selfcheck || selfcheckOverall !== 'ok'`, із ref-захистом від паралельних викликів і видимою підказкою `.selfcheck-auto-note`. Тести на fake timers: warn→ok повторюється й зупиняється; ok не повторюється.
+- Stage 08: `_fold_pairs` додатково повертає `regime_pairs` + пропущені режими; `_regime_report` додає в split/WF звіт `regime_breakdown` (trend за знаком ema_gap_12_26, volatility за atr_pct_14 поріг 0.001), відсутні ознаки рахуються окремо. Нота Walk-forward доповнена точністю logistic за трендом угору/униз/діапазон.
+- Тести: Python 334, Vitest 80, Node 35, build OK.
+
 ## Важливі обмеження
 
 - Тільки відкриті Spot REST endpoints; event time для ціни/Bid/Ask не підтверджений.

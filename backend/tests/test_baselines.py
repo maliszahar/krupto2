@@ -166,3 +166,43 @@ def test_walk_forward_forest_pooled_calibration():
     assert sum(b["count"] for b in cal["bins"]) == report["strategies"]["forest"]["scored"]
     assert all(0 <= f["strategies"]["forest"]["expected_calibration_error"] <= 1
                for f in report["folds"])
+
+
+def test_regime_helpers_never_guess_missing_or_nonfinite_values():
+    from backend.app.baselines import _trend_regime, _volatility_regime
+
+    assert _trend_regime({"ema_gap_12_26": 0.01}) == "up"
+    assert _trend_regime({"ema_gap_12_26": -0.01}) == "down"
+    assert _trend_regime({"ema_gap_12_26": 0.0}) == "range"
+    assert _trend_regime({"ema_gap_12_26": None}) is None
+    assert _trend_regime({"ema_gap_12_26": float("inf")}) is None
+    assert _volatility_regime({"atr_pct_14": 0.002}) == "high"
+    assert _volatility_regime({"atr_pct_14": 0.001}) == "high"
+    assert _volatility_regime({"atr_pct_14": 0.0005}) == "low"
+    assert _volatility_regime({}) is None
+
+
+def test_regime_breakdown_accounts_split_and_walk_forward_rows():
+    closes = [100.0 + 0.5 * i for i in range(300)]
+    split = evaluate_columns(_columns(closes), horizon=5, step_ms=STEP)
+    regimes = split["regime_breakdown"]
+    assert set(regimes["trend"]) == {"up", "down", "range"}
+    assert set(regimes["volatility"]) == {"low", "high"}
+    assert "ema_gap_12_26" in regimes["definitions"]["trend"]
+    assert regimes["trend"]["up"]["always_up"]["accuracy_pct"] == 100.0
+    assert regimes["trend"]["up"]["momentum"]["accuracy_pct"] == 100.0
+    assert set(regimes["trend"]["up"]) == set(split["strategies"])
+    trend_scored = sum(item["always_up"]["scored"] for item in regimes["trend"].values())
+    assert trend_scored + regimes["excluded_missing_trend_rows"] == split["test_rows"]
+    vol_scored = sum(item["always_up"]["scored"] for item in regimes["volatility"].values())
+    assert vol_scored + regimes["excluded_missing_volatility_rows"] == split["test_rows"]
+
+    closes = [100.0 if i % 2 == 0 else 110.0 for i in range(400)]
+    walk = evaluate_columns(_columns(closes), horizon=5, step_ms=STEP, folds=4)
+    walk_regimes = walk["regime_breakdown"]
+    trend_scored = sum(item["always_up"]["scored"] for item in walk_regimes["trend"].values())
+    assert trend_scored + walk_regimes["excluded_missing_trend_rows"] == walk["test_rows"]
+    assert walk_regimes["trend"]["up"]["mean_reversion"]["scored"] >= 0
+    assert walk_regimes["volatility"]["high"]["always_up"]["scored"] + \
+        walk_regimes["volatility"]["low"]["always_up"]["scored"] + \
+        walk_regimes["excluded_missing_volatility_rows"] == walk["test_rows"]

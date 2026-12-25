@@ -375,3 +375,8 @@ Windows 0.1.70: нота «read ECONNRESET» + selfcheck [error] checksum mismat
 ## Прогін 2026-12-25 (версія 0.1.72 — ремонт прогалин, поріг stale, готовність без warn, пропуск свіжих пар, Linux sandbox сесії розробки)
 
 За діагностикою користувача (0.1.71): датасет зібрано повністю (529 серій, 827 950 рядків, errors=0), лишались DEGRADED через 1 серію з прогалиною (75 missing) і вічний stale=1 Parquet (chart endpoint дописує свічки в історію на main.py:1447). Фікси: (1) HistoryStore.first_gap_ms() + _backfill_symbol стартує з першої прогалини — тест на 3 хвилі доводить ремонт до gaps_total=0 у повній серії; (2) selfcheck Parquet warn лише при stale>2 (тест порога); (3) frontend: dataReady ігнорує warn-рівень самоперевірки (ГОТОВО + червона крапка на «Логи» за problemLines>0); collectHistory('ALL') пропускає свіжі (<=3 інтервали) й gapless пари за historyStatus, ранній вихід «уже свіжа». Python 332, Vitest 77, Node 35, build OK.
+
+
+## Прогін 2026-12-25 (версія 0.1.73 — умовний автоповтор самоперевірки, regime breakdown бейзлайнів, Linux sandbox сесії розробки)
+
+Користувач підтвердив 0.1.72 на Windows («робить») і попросив автоповтор кнопки «Перевірити ще раз» кожні 30 с за жовтого/червоного стану. Реалізація: безумовний інтервал замінено на умовний (`!selfcheck || overall !== ok`), додано in-flight ref і підказку біля кнопки; fake-timer тести доводять повтор при warn, зупинку при ok і відсутність повтору при одразу ok. Наступний крок Stage 08: pooled regime breakdown у split/WF (`trend` за знаком ema_gap_12_26, `volatility` за atr_pct_14 ≥0.001), відсутні режими рахуються окремо; backend/API тести на облік рядків; нота Walk-forward показує logistic за трендовими режимами. Python 334, Vitest 80, Node 35, build OK.
