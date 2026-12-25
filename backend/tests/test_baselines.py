@@ -206,3 +206,39 @@ def test_regime_breakdown_accounts_split_and_walk_forward_rows():
     assert walk_regimes["volatility"]["high"]["always_up"]["scored"] + \
         walk_regimes["volatility"]["low"]["always_up"]["scored"] + \
         walk_regimes["excluded_missing_volatility_rows"] == walk["test_rows"]
+
+
+def test_horizon_comparison_summarizes_each_horizon():
+    from backend.app.baselines import evaluate_columns_horizons
+
+    closes = [100.0 + 0.5 * i for i in range(400)]
+    report = evaluate_columns_horizons(
+        _columns(closes), horizons=(1, 5, 15), folds=3, step_ms=STEP)
+    assert report["mode"] == "walk_forward"
+    assert report["folds_count"] == 3
+    assert report["horizons"] == [1, 5, 15]
+    assert [item["horizon_bars"] for item in report["comparisons"]] == [1, 5, 15]
+    first = report["comparisons"][0]
+    assert set(first["strategies"]) == {"always_up", "momentum", "logistic", "forest"}
+    assert first["strategies"]["always_up"]["accuracy_pct"] == 100.0
+    assert first["strategies"]["momentum"]["accuracy_pct"] == 100.0
+    assert first["strategies"]["logistic"]["scored"] > 0
+    assert first["strategies"]["logistic"]["brier_score"] is not None
+    # Чистий висхідний тренд: DOWN-класу в тесті немає → balanced не визначений чесно.
+    assert first["best_by_balanced_accuracy"] is None
+    assert first["logistic_vs_naive_balanced_delta_pp"] is None
+
+
+def test_horizon_comparison_reports_per_horizon_errors_and_validates_input():
+    from backend.app.baselines import evaluate_columns_horizons
+
+    closes = [100.0 + 0.25 * i for i in range(120)]
+    report = evaluate_columns_horizons(
+        _columns(closes), horizons=(5, 30), folds=3, step_ms=STEP)
+    assert [item["horizon_bars"] for item in report["comparisons"]] == [5, 30]
+    assert all("error" in item and "strategies" not in item for item in report["comparisons"])
+
+    with pytest.raises(BaselineError, match="Горизонт"):
+        evaluate_columns_horizons(_columns(closes), horizons=(0,), folds=3)
+    with pytest.raises(BaselineError, match="фолдів"):
+        evaluate_columns_horizons(_columns(closes), horizons=(5,), folds=13)

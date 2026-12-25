@@ -24,6 +24,7 @@ vi.mock('./lib/api', async importOriginal => {
       historyDatasetStatus: vi.fn(),
       historyDatasetBuild: vi.fn(),
       historyBaselines: vi.fn(),
+      historyHorizonComparison: vi.fn(),
       walletStatus: vi.fn(),
       walletSell: vi.fn(),
       protectiveStatus: vi.fn(),
@@ -819,7 +820,7 @@ describe('0.1.62 topbar cleanup, sidebar settings/logs, auto dataset rebuild', (
     await act(async () => { logsButton.click(); });
     const area = container.querySelector<HTMLTextAreaElement>('.logs-text')!;
     expect(area).toBeTruthy();
-    expect(area.value).toContain('Версія: 0.1.73');
+    expect(area.value).toContain('Версія: 0.1.74');
     expect(area.value).toContain('Самоперевірка:');
     const copyButton = [...container.querySelectorAll<HTMLButtonElement>('button')]
       .find(button => button.textContent?.includes('Копіювати діагностику'))!;
@@ -1149,5 +1150,38 @@ describe('0.1.73 selfcheck auto-repeats only while warn/error; WF regime note', 
     expect(container.textContent).toContain('Режими тренду (logistic): угору 70%');
     expect(container.textContent).toContain('униз 40%');
     expect(container.textContent).toContain('діапазон 55%');
+  });
+});
+
+describe('0.1.74 horizon comparison', () => {
+  it('compares 1/5/15/30-bar horizons and renders a readable note', async () => {
+    localStorage.setItem('crypto-ai-scalper.workspace.v1', JSON.stringify({
+      symbol: 'BTCUSDT', interval: '1m', sidebarOpen: true, page: 'Стан системи',
+    }));
+    const metric = (accuracy: number) => ({
+      scored: 100, correct: Math.round(accuracy), accuracy_pct: accuracy,
+      balanced_accuracy_pct: accuracy,
+    });
+    mockedApi.historyHorizonComparison.mockResolvedValue({
+      symbol: 'BTCUSDT', interval: '1m', mode: 'walk_forward', folds_count: 5,
+      horizons: [1, 5, 15, 30],
+      comparisons: [
+        { horizon_bars: 1, strategies: { always_up: metric(51), logistic: metric(58), forest: metric(57), momentum: metric(55) } },
+        { horizon_bars: 5, strategies: { always_up: metric(50), logistic: metric(61), forest: metric(59), momentum: metric(60) } },
+        { horizon_bars: 15, strategies: { always_up: metric(49), logistic: metric(54), forest: metric(56), momentum: metric(52) } },
+        { horizon_bars: 30, error: 'Замало розмічених рядків' },
+      ],
+    } as never);
+    await renderApp();
+    const button = [...container.querySelectorAll<HTMLButtonElement>('button')]
+      .find(candidate => candidate.textContent?.includes('Порівняти горизонти') && !candidate.closest('.data-guide'))!;
+    expect(button).toBeTruthy();
+    await act(async () => { button.click(); });
+    expect(mockedApi.historyHorizonComparison).toHaveBeenCalledWith('BTCUSDT', '1m', 5);
+    expect(container.textContent).toContain('Порівняння горизонтів BTCUSDT (1m, walk-forward, фолдів 5)');
+    expect(container.textContent).toContain('1: logistic 58%, forest 57%, завжди угору 51%');
+    expect(container.textContent).toContain('5: logistic 61%');
+    expect(container.textContent).toContain('15: logistic 54%');
+    expect(container.textContent).toContain('30 барів: немає даних');
   });
 });

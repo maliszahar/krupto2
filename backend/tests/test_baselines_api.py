@@ -124,3 +124,27 @@ def test_baselines_bad_folds_rejected(baselines_client):
     ])
     assert bad_folds.status_code == 422
     assert bool_folds.status_code == 422
+
+
+def test_baselines_horizon_comparison_via_api(baselines_client):
+    _seed_and_export(n=300)
+    (report,) = baselines_client([
+        _post({"symbol": "BTCUSDT", "interval": "1m", "horizon": 5,
+               "folds": 3, "compare_horizons": True})])
+    assert report.status_code == 200, report.text
+    body = report.json()
+    assert body["symbol"] == "BTCUSDT"
+    assert body["mode"] == "walk_forward"
+    assert body["folds_count"] == 3
+    assert body["horizons"] == [1, 5, 15, 30]
+    assert [item["horizon_bars"] for item in body["comparisons"]] == [1, 5, 15, 30]
+    assert body["comparisons"][0]["strategies"]["always_up"]["accuracy_pct"] == 100.0
+    assert body["comparisons"][1]["strategies"]["logistic"]["scored"] > 0
+
+
+def test_baselines_compare_horizons_must_be_bool(baselines_client):
+    _seed_and_export(n=300)
+    (report,) = baselines_client([
+        _post({"symbol": "BTCUSDT", "interval": "1m", "horizon": 5,
+               "compare_horizons": "true"})])
+    assert report.status_code == 422

@@ -40,6 +40,11 @@ same held-out predictions split by causal regimes known at decision
 time — trend from the sign of ``ema_gap_12_26`` and volatility from
 ``atr_pct_14`` (<0.001 low, >=0.001 high). Rows missing the regime
 feature are counted, never guessed into a regime.
+
+``evaluate_columns_horizons`` (0.1.74) runs the same evaluation over
+several forward horizons (1/5/15/30 bars by default) and summarises
+the key strategies per horizon, so a model is compared across
+forecast distances instead of at one arbitrary horizon.
 """
 from __future__ import annotations
 
@@ -57,6 +62,8 @@ from .forest import predict_proba as _forest_proba
 from .parquet_store import ParquetError, ParquetStore, pylist_columns
 
 STRATEGIES = ("always_up", "majority", "momentum", "mean_reversion", "rsi_rule", "logistic", "forest")
+HORIZON_COMPARISON_HORIZONS = (1, 5, 15, 30)
+HORIZON_COMPARISON_STRATEGIES = ("always_up", "momentum", "logistic", "forest")
 _MIN_LABELED = 60
 _MIN_FOLD_TEST = 10
 _MAX_FOLDS = 12
@@ -463,9 +470,91 @@ def evaluate_columns(columns: dict, *, horizon: int = 5, test_fraction: float = 
     }
 
 
-def evaluate_parquet(parquet_store: ParquetStore, symbol: str, interval: str,
-                     *, horizon: int = 5, folds: int = 0) -> dict:
-    """Load one verified Parquet series and evaluate the strategies on it."""
+def _strategy_summary(metrics: dict) -> dict:
+    summary = {
+        "scored": metrics["scored"],
+        "correct": metrics["correct"],
+        "accuracy_pct": metrics["accuracy_pct"],
+        "balanced_accuracy_pct": metrics["balanced_accuracy_pct"],
+    }
+    if "brier_score" in metrics:
+        summary["brier_score"] = metrics["brier_score"]
+    calibration = metrics.get("calibration")
+    if calibration:
+        summary["expected_calibration_error"] = calibration["expected_calibration_error"]
+    return summary
+
+
+def _summarize_horizon_report(report: dict) -> dict:
+    strategies = {
+        name: _strategy_summary(report["strategies"][name])
+        for name in HORIZON_COMPARISON_STRATEGIES
+    }
+    balanced_candidates = {
+        name: values["balanced_accuracy_pct"]
+        for name, values in strategies.items()
+        if values["balanced_accuracy_pct"] is not None
+    }
+    best = (
+        max(balanced_candidates, key=balanced_candidates.get)
+        if balanced_candidates else None
+    )
+    logistic_balanced = strategies["logistic"]["balanced_accuracy_pct"]
+    naive_balanced = strategies["always_up"]["balanced_accuracy_pct"]
+    delta = (
+        round(logistic_balanced - naive_balanced, 2)
+        if logistic_balanced is not None and naive_balanced is not None else None
+    )
+    return {
+        "horizon_bars": report["horizon_bars"],
+        "mode": report["mode"],
+        "rows_total": report["rows_total"],
+        "labeled_rows": report["labeled_rows"],
+        "test_rows": report["test_rows"],
+        "strategies": strategies,
+        "best_by_balanced_accuracy": best,
+        "logistic_vs_naive_balanced_delta_pp": delta,
+    }
+
+
+def evaluate_columns_horizons(columns: dict, *, horizons=HORIZON_COMPARISON_HORIZONS,
+                              folds: int = 5, step_ms: int | None = None) -> dict:
+    """Compare the key strategies across several forward horizons.
+
+    Each horizon is evaluated independently with the same chronological
+    walk-forward discipline as :func:`evaluate_columns`. A horizon that
+    cannot be evaluated honestly (too little data for its embargo) is
+    reported with an ``error`` entry instead of failing the whole sweep.
+    """
+    if not isinstance(folds, int) or isinstance(folds, bool) or not 0 <= folds <= _MAX_FOLDS:
+        raise BaselineError(f"Кількість фолдів має бути цілим від 0 до {_MAX_FOLDS}.")
+    try:
+        horizon_list = list(horizons)
+    except TypeError as exc:
+        raise BaselineError("Горизонти порівняння мають бути списком цілих барів.") from exc
+    if not horizon_list:
+        raise BaselineError("Потрібен хоча б один горизонт для порівняння.")
+    for horizon in horizon_list:
+        if not isinstance(horizon, int) or isinstance(horizon, bool) or not 1 <= horizon <= 60:
+            raise BaselineError("Горизонт бейзлайну має бути цілим від 1 до 60 барів.")
+    comparisons = []
+    for horizon in horizon_list:
+        try:
+            report = evaluate_columns(
+                columns, horizon=horizon, step_ms=step_ms, folds=folds)
+        except BaselineError as exc:
+            comparisons.append({"horizon_bars": horizon, "error": str(exc)})
+        else:
+            comparisons.append(_summarize_horizon_report(report))
+    return {
+        "mode": "walk_forward" if folds else "split",
+        "folds_count": folds,
+        "horizons": horizon_list,
+        "comparisons": comparisons,
+    }
+
+
+def _load_parquet_columns(parquet_store: ParquetStore, symbol: str, interval: str) -> dict:
     if interval not in INTERVALS_MS:
         raise BaselineError(f"Непідтримуваний інтервал: {interval!r}.")
     try:
@@ -474,13 +563,32 @@ def evaluate_parquet(parquet_store: ParquetStore, symbol: str, interval: str,
         raise  # відсутній pyarrow (503 на API) або контрольна сума — чесно нагору
     try:
         all_columns = pylist_columns(table)
-        columns = {name: all_columns[name] for name in EXPECTED_COLUMNS}
+        return {name: all_columns[name] for name in EXPECTED_COLUMNS}
     except (KeyError, TypeError, ValueError, AttributeError) as exc:
         raise BaselineError(
             f"Parquet {symbol} {interval} не має очікуваної схеми колонок: {exc}"
         ) from exc
+
+
+def evaluate_parquet(parquet_store: ParquetStore, symbol: str, interval: str,
+                     *, horizon: int = 5, folds: int = 0) -> dict:
+    """Load one verified Parquet series and evaluate the strategies on it."""
+    columns = _load_parquet_columns(parquet_store, symbol, interval)
     report = evaluate_columns(
         columns, horizon=horizon, step_ms=INTERVALS_MS[interval], folds=folds)
+    return {
+        "symbol": symbol,
+        "interval": interval,
+        **report,
+    }
+
+
+def evaluate_parquet_horizons(parquet_store: ParquetStore, symbol: str, interval: str,
+                              *, folds: int = 5) -> dict:
+    """Load one verified Parquet series and compare forward horizons on it."""
+    columns = _load_parquet_columns(parquet_store, symbol, interval)
+    report = evaluate_columns_horizons(
+        columns, step_ms=INTERVALS_MS[interval], folds=folds)
     return {
         "symbol": symbol,
         "interval": interval,

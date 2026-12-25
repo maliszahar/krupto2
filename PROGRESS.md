@@ -167,6 +167,13 @@
 - Stage 08: `_fold_pairs` додатково повертає `regime_pairs` + пропущені режими; `_regime_report` додає в split/WF звіт `regime_breakdown` (trend за знаком ema_gap_12_26, volatility за atr_pct_14 поріг 0.001), відсутні ознаки рахуються окремо. Нота Walk-forward доповнена точністю logistic за трендом угору/униз/діапазон.
 - Тести: Python 334, Vitest 80, Node 35, build OK.
 
+## 0.1.74 — Horizon comparison 1/5/15/30 (Stage 08)
+
+- Користувач підтвердив 0.1.73 («сама повториться») і сказав рухатись далі; зауваження про статичні цифри за його вказівкою зараз не розслідуємо.
+- `evaluate_columns_horizons` проганяє незалежну хронологічну оцінку для горизонтів 1/5/15/30 (walk-forward за замовчуванням у порівнянні) і підсумовує always_up/momentum/logistic/forest: accuracy + balanced accuracy, Brier/ECE, best-by-balanced і delta logistic vs naive. Помилка одного горизонту → окремий `error` рядок у звіті.
+- API: `compare_horizons: bool` (strict) у `HistoryBaselinesRequest`; Electron-валідатор тіла дозволяє лише boolean. UI: кнопка «Горизонти» у кроці 4 підказки та «Порівняти горизонти» нижче, нота з цифрами по дистанціях.
+- Тести: Python 338, Vitest 81, Node 35, build OK.
+
 ## Важливі обмеження
 
 - Тільки відкриті Spot REST endpoints; event time для ціни/Bid/Ask не підтверджений.

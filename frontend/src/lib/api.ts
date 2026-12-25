@@ -331,6 +331,31 @@ export type BaselineRegimeBreakdown = {
   excluded_missing_trend_rows?: number;
   excluded_missing_volatility_rows?: number;
 };
+export type BaselineHorizonComparisonEntry = {
+  horizon_bars: number;
+  mode?: string;
+  test_rows?: number;
+  labeled_rows?: number;
+  strategies?: Record<string, {
+    scored: number;
+    correct: number;
+    accuracy_pct: number;
+    balanced_accuracy_pct: number | null;
+    brier_score?: number | null;
+    expected_calibration_error?: number | null;
+  }>;
+  best_by_balanced_accuracy?: string | null;
+  logistic_vs_naive_balanced_delta_pp?: number | null;
+  error?: string;
+};
+export type BaselineHorizonComparisonReport = {
+  symbol: string;
+  interval: string;
+  mode: string;
+  folds_count: number;
+  horizons: number[];
+  comparisons: BaselineHorizonComparisonEntry[];
+};
 export type BaselineReport = {
   mode?: string;
   folds_count?: number;
@@ -461,6 +486,9 @@ export const api = {
   historyBaselines: (symbol:string, interval:string, horizon=5, folds=0) =>
     post<BaselineReport>('/api/history/baselines',
       folds > 0 ? {symbol, interval, horizon, folds} : {symbol, interval, horizon}),
+  historyHorizonComparison: (symbol:string, interval:string, folds=5) =>
+    post<BaselineHorizonComparisonReport>('/api/history/baselines',
+      {symbol, interval, horizon: 5, folds, compare_horizons: true}),
   historyParquetExport: (symbol:string, interval:string) =>
     post<HistoryParquetExportResult>('/api/history/parquet', {symbol, interval}),
 };

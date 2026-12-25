@@ -150,7 +150,12 @@ function isAllowedHistoryPostBody(route, body) {
     // folds необовʼязковий (0=спліт, 1..12=walk-forward).
     const foldsOk = body.folds === undefined
       || (Number.isInteger(body.folds) && body.folds >= 0 && body.folds <= 12);
-    return (keys === 'horizon,interval,symbol' || keys === 'folds,horizon,interval,symbol')
+    const compareOk = body.compare_horizons === undefined || typeof body.compare_horizons === 'boolean';
+    const keysOk = keys === 'horizon,interval,symbol'
+      || keys === 'folds,horizon,interval,symbol'
+      || keys === 'compare_horizons,horizon,interval,symbol'
+      || keys === 'compare_horizons,folds,horizon,interval,symbol';
+    return keysOk && compareOk
       && isUsdtPairSymbol(body.symbol) && intervalOk && foldsOk
       && Number.isInteger(body.horizon) && body.horizon >= 1 && body.horizon <= 60;
   }

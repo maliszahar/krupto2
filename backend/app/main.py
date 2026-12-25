@@ -41,7 +41,7 @@ from .market import (
 from .fee_engine import FeePolicy
 from .history import INTERVALS_MS as HISTORY_INTERVALS_MS
 from .history import HistoryError, HistoryStore
-from .baselines import BaselineError, evaluate_parquet
+from .baselines import BaselineError, evaluate_parquet, evaluate_parquet_horizons
 from .dataset import DatasetError, DatasetStore
 from .parquet_store import ParquetError, ParquetStore
 from .selfcheck import build_selfcheck
@@ -121,7 +121,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         await service.client.close()
 
 
-app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.1.73", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.1.74", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
 logger = logging.getLogger(__name__)
 
@@ -1601,6 +1601,7 @@ class HistoryBaselinesRequest(BaseModel):
     interval: str
     horizon: int = 5
     folds: int = 0
+    compare_horizons: bool = False
 
 
 @app.post("/api/history/baselines")
@@ -1625,6 +1626,12 @@ async def history_baselines(payload: HistoryBaselinesRequest):
             or not 0 <= payload.folds <= 12:
         raise HTTPException(status_code=422, detail="Кількість фолдів має бути цілим від 0 (один спліт) до 12 (walk-forward).")
     try:
+        if payload.compare_horizons:
+            # 0.1.74: той самий маршрут — порівняння 1/5/15/30 барів одним
+            # запитом (folds=0 трактуємо як walk-forward із 5 фолдів).
+            return await asyncio.to_thread(
+                evaluate_parquet_horizons, _get_parquet_store(), symbol, interval,
+                folds=payload.folds or 5)
         return await asyncio.to_thread(
             evaluate_parquet, _get_parquet_store(), symbol, interval,
             horizon=payload.horizon, folds=payload.folds)
