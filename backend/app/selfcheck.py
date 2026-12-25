@@ -161,6 +161,9 @@ def _wallet_check(wallet) -> dict:
 
 
 def _disk_check(data_dir: Path) -> dict:
+    # 0.1.89: чесно називаємо том — дані програми, а не диск із файлами програми.
+    drive = data_dir.drive or ""
+    where = f" (диск {drive}, дані програми)" if drive else " (дані програми)"
     try:
         free_gb = shutil.disk_usage(data_dir).free / 1024 ** 3
     except OSError as exc:
@@ -169,14 +172,14 @@ def _disk_check(data_dir: Path) -> dict:
                       "Перевірте, чи доступний диск із програмою, і перезапустіть програму.")
     if free_gb < 0.5:
         return _check("disk", "Місце на диску", "error",
-                      f"Вільно лише {free_gb:.1f} ГБ.",
+                      f"Вільно лише {free_gb:.1f} ГБ{where}.",
                       "Звільніть місце на диску — інакше історія та гаманець не зможуть записуватись.")
     if free_gb < 2:
         return _check("disk", "Місце на диску", "warn",
-                      f"Вільно лише {free_gb:.1f} ГБ.",
+                      f"Вільно лише {free_gb:.1f} ГБ{where}.",
                       "Незабаром може забракнути місця для історії; звільніть кілька гігабайтів.")
     return _check("disk", "Місце на диску", "ok",
-                  f"Вільно {free_gb:.1f} ГБ — достатньо.")
+                  f"Вільно {free_gb:.1f} ГБ{where} — достатньо.")
 
 
 def _dataset_check(dataset_store) -> dict:

@@ -429,3 +429,30 @@ def test_background_live_cycle_without_series_is_noop(baselines_client):
     _seed_history_only(n=300)
     summary = asyncio.run(main_module._live_cycle_once())
     assert summary == {"series": 0, "resolved": 0, "predicted_new": 0}
+
+
+def test_backtest_run_is_journaled(baselines_client):
+    _seed_and_export(n=300)
+    (report, status) = baselines_client([
+        _post({"symbol": "BTCUSDT", "interval": "1m", "horizon": 5, "backtest": True}),
+        ("GET", "/api/predictions/status", {"headers": AUTH}),
+    ])
+    assert report.status_code == 200, report.text
+    body = report.json()
+    assert body["mode"] == "backtest"
+    assert body["strategy"] == "momentum"
+    assert body["fee_rate_each_side"] == 0.001
+    assert body["trades"] >= 1  # висхідний ряд: правило купує і тримає
+    assert body["final_equity"] > body["initial_cash"]
+    assert body["journal"]["seq"] == 1
+    record = status.json()["records"][0]
+    assert record["kind"] == "backtest_run"
+    assert record["total_return_pct"] == body["total_return_pct"]
+    assert record["buy_hold_return_pct"] == body["buy_hold_return_pct"]
+
+
+def test_backtest_must_be_bool(baselines_client):
+    _seed_and_export(n=300)
+    (report,) = baselines_client([
+        _post({"symbol": "BTCUSDT", "interval": "1m", "horizon": 5, "backtest": "yes"})])
+    assert report.status_code == 422

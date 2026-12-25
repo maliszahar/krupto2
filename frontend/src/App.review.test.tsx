@@ -31,6 +31,7 @@ vi.mock('./lib/api', async importOriginal => {
       historyLivePredictions: vi.fn(),
       historyLiveFromHistory: vi.fn(),
       historyTripleBarrierModel: vi.fn(),
+      historyBacktest: vi.fn(),
       walletStatus: vi.fn(),
       walletSell: vi.fn(),
       protectiveStatus: vi.fn(),
@@ -841,7 +842,7 @@ describe('0.1.62 topbar cleanup, sidebar settings/logs, auto dataset rebuild', (
     await act(async () => { logsButton.click(); });
     const area = container.querySelector<HTMLTextAreaElement>('.logs-text')!;
     expect(area).toBeTruthy();
-    expect(area.value).toContain('Версія: 0.1.88');
+    expect(area.value).toContain('Версія: 0.1.89');
     expect(area.value).toContain('Самоперевірка:');
     const copyButton = [...container.querySelectorAll<HTMLButtonElement>('button')]
       .find(button => button.textContent?.includes('Копіювати діагностику'))!;
@@ -1536,5 +1537,35 @@ describe('0.1.86 live predictions from history (PRED-002, no Parquet export)', (
     expect(container.textContent).toContain('Live-прогнози з історії BTCUSDT');
     expect(container.textContent).toContain('нових прогнозів 5 (результат ще не настав)');
     expect(container.textContent).toContain('Запис у журнал прогнозів: №8');
+  });
+});
+
+
+describe('0.1.89 backtest + honest disk labels (BACKTEST-001 core)', () => {
+  it('labels the data disk with its drive letter and shows the backtest note', async () => {
+    localStorage.setItem('crypto-ai-scalper.workspace.v1', JSON.stringify({
+      symbol: 'BTCUSDT', interval: '1m', sidebarOpen: true, page: 'Стан системи',
+    }));
+    mockedApi.system.mockResolvedValue({
+      cpu_percent: 1, ram_used_gb: 1, ram_total_gb: 16, disk_free_gb: 28, disk_total_gb: 125,
+      disk_drive: 'C:', gpu: 'NVIDIA RTX', gpu_percent: 42, vram_percent: 58,
+      vram_used_mb: 9500, vram_total_mb: 16384, poll_interval_seconds: 5, stale_after_seconds: 30,
+    } as never);
+    mockedApi.historyBacktest.mockResolvedValue({
+      symbol: 'BTCUSDT', interval: '1m', mode: 'backtest', strategy: 'momentum',
+      fee_rate_each_side: 0.001, final_equity: 12345.6, total_return_pct: 23.46,
+      buy_hold_return_pct: 40.1, trades: 3, wins: 2, fees_paid: 61.5, max_drawdown_pct: 5.2,
+      journal: {seq: 9, record_id: 'v'},
+    } as never);
+    await renderApp();
+    expect(container.textContent).toContain('Диск вільно (дані C:)');
+    const button = [...container.querySelectorAll<HTMLButtonElement>('button')]
+      .find(candidate => candidate.textContent?.includes('Бектест') && !candidate.closest('.data-guide'))!;
+    await act(async () => { button.click(); });
+    expect(mockedApi.historyBacktest).toHaveBeenCalledWith('BTCUSDT', '1m');
+    expect(container.textContent).toContain('Бектест BTCUSDT (1m, momentum, комісія 0.10% за бік)');
+    expect(container.textContent).toContain('фінальний капітал 12,345.6 USDT (23.46%)');
+    expect(container.textContent).toContain('buy&hold 40.1%');
+    expect(container.textContent).toContain('Запис у журнал прогнозів: №9');
   });
 });

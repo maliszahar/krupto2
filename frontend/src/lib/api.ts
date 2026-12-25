@@ -75,6 +75,7 @@ export type SystemStatus = {
   ram_total_gb: number | null;
   disk_free_gb: number | null;
   disk_total_gb: number | null;
+  disk_drive?: string | null;
   gpu: string;
   gpu_percent: number | null;
   vram_percent: number | null;
@@ -477,6 +478,27 @@ export type TripleBarrierModelReport = {
   journal?: {seq: number; record_id: string};
   journal_error?: string;
 };
+export type BacktestReport = {
+  symbol: string;
+  interval: string;
+  mode: string;
+  strategy: string;
+  backtest_version: string;
+  fee_rate_each_side: number;
+  initial_cash: number;
+  final_equity: number;
+  total_return_pct: number;
+  buy_hold_return_pct: number;
+  trades: number;
+  wins: number;
+  losses: number;
+  win_rate_pct: number | null;
+  fees_paid: number;
+  max_drawdown_pct: number;
+  bars: number;
+  journal?: {seq: number; record_id: string};
+  journal_error?: string;
+};
 export type BaselineReport = {
   mode?: string;
   folds_count?: number;
@@ -628,6 +650,9 @@ export const api = {
   historyTripleBarrierModel: (symbol:string, interval:string) =>
     post<TripleBarrierModelReport>('/api/history/baselines',
       {symbol, interval, horizon: 5, triple_barrier_model: true}),
+  historyBacktest: (symbol:string, interval:string) =>
+    post<BacktestReport>('/api/history/baselines',
+      {symbol, interval, horizon: 5, backtest: true}),
   historyParquetExport: (symbol:string, interval:string) =>
     post<HistoryParquetExportResult>('/api/history/parquet', {symbol, interval}),
 };

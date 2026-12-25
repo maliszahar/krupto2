@@ -184,6 +184,28 @@ def build_triple_barrier_model_record(report: dict, *, app_version=None) -> dict
     return record
 
 
+def build_backtest_record(report: dict, *, app_version=None) -> dict:
+    """Journal payload for one backtest run (BACKTEST-001 core)."""
+    record = _common(report, "backtest_run", app_version)
+    record.update({
+        "mode": report.get("mode", "backtest"),
+        "strategy": report.get("strategy"),
+        "backtest_version": report.get("backtest_version"),
+        "fee_rate_each_side": report.get("fee_rate_each_side"),
+        "initial_cash": report.get("initial_cash"),
+        "final_equity": report.get("final_equity"),
+        "total_return_pct": report.get("total_return_pct"),
+        "buy_hold_return_pct": report.get("buy_hold_return_pct"),
+        "trades": report.get("trades"),
+        "wins": report.get("wins"),
+        "losses": report.get("losses"),
+        "fees_paid": report.get("fees_paid"),
+        "max_drawdown_pct": report.get("max_drawdown_pct"),
+        "bars": report.get("bars"),
+    })
+    return record
+
+
 class PredictionJournalStore:
     """Append-only JSONL journal under ``<data_dir>/prediction_journal/``."""
 

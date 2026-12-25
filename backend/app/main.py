@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import hmac
 import os
+from pathlib import Path
 import re
 import subprocess
 import sys
@@ -41,6 +42,7 @@ from .market import (
 from .fee_engine import FeePolicy
 from .history import INTERVALS_MS as HISTORY_INTERVALS_MS
 from .history import HistoryError, HistoryStore
+from .backtest import BacktestError, evaluate_parquet_backtest
 from .baselines import (BaselineError, evaluate_parquet, evaluate_parquet_horizons,
                         evaluate_history_live_predictions, evaluate_parquet_live_predictions,
                         evaluate_parquet_per_bar,
@@ -54,6 +56,7 @@ from .prediction_journal import (
     build_labels_record,
     build_live_record,
     build_per_bar_record,
+    build_backtest_record,
     build_triple_barrier_model_record,
 )
 from .prediction_log import (
@@ -149,7 +152,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         await service.client.close()
 
 
-app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.1.88", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.1.89", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
 logger = logging.getLogger(__name__)
 
@@ -517,6 +520,7 @@ async def system_status():
             "ram_total_gb": round(memory.total / 1024**3, 2),
             "disk_free_gb": round(disk.free / 1024**3, 2),
             "disk_total_gb": round(disk.total / 1024**3, 2),
+            "disk_drive": Path(str(default_data_dir())).drive or None,
             **gpu,
             "poll_interval_seconds": service.poll_interval_seconds,
             "stale_after_seconds": service.stale_after_seconds,
@@ -528,6 +532,7 @@ async def system_status():
             "ram_total_gb": None,
             "disk_free_gb": None,
             "disk_total_gb": None,
+            "disk_drive": None,
             "gpu": "Не перевірено",
             "gpu_percent": None,
             "vram_percent": None,
@@ -1669,6 +1674,7 @@ class HistoryBaselinesRequest(BaseModel):
     live_predictions: bool = False
     triple_barrier_model: bool = False
     live_history: bool = False
+    backtest: bool = False
 
 
 async def _apply_live_predictions(report: dict, symbol: str, interval: str) -> None:
@@ -1802,6 +1808,11 @@ async def history_baselines(payload: HistoryBaselinesRequest):
             report = await asyncio.to_thread(
                 evaluate_parquet_triple_barrier_model, _get_parquet_store(), symbol, interval)
             builder = build_triple_barrier_model_record
+        elif payload.backtest:
+            # BACKTEST-001 core (0.1.89): симуляція правила на історії з комісією 0.1%/бік.
+            report = await asyncio.to_thread(
+                evaluate_parquet_backtest, _get_parquet_store(), symbol, interval)
+            builder = build_backtest_record
         elif payload.per_bar_predictions:
             # PRED-002 core (0.1.83): прогноз по кожній тестовій свічці
             # (logistic, той самий спліт з ембарго) — записи підуть у
@@ -1837,7 +1848,7 @@ async def history_baselines(payload: HistoryBaselinesRequest):
                 evaluate_parquet, _get_parquet_store(), symbol, interval,
                 horizon=payload.horizon, folds=payload.folds)
             builder = build_baseline_record
-    except (BaselineError, LabelError) as exc:
+    except (BaselineError, LabelError, BacktestError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except ParquetError as exc:
         status_code = 503 if "pyarrow" in str(exc) else 422

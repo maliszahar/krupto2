@@ -1,0 +1,73 @@
+"""BACKTEST-001 core: causal rule simulation with fees over past bars."""
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from backend.app.backtest import BacktestError, backtest_columns
+
+STEP_MS = 60_000
+BASE = 1_700_000_100_000
+
+
+def _columns(closes):
+    n = len(closes)
+    opens = [closes[max(0, i - 1)] for i in range(n)]
+    start = datetime.fromtimestamp(BASE / 1000, tz=timezone.utc)
+    return {
+        "open_time_ms": [BASE + i * STEP_MS for i in range(n)],
+        "close_time_ms": [BASE + (i + 1) * STEP_MS - 1 for i in range(n)],
+        "open": opens,
+        "high": [c * 1.001 for c in closes],
+        "low": [c * 0.999 for c in closes],
+        "close": list(closes),
+        "volume": [10.0] * n,
+        "received_at": [start + timedelta(minutes=i + 1) for i in range(n)],
+    }
+
+
+def test_momentum_on_uptrend_buys_holds_and_pays_fees():
+    closes = [100.0 + i for i in range(200)]
+    report = backtest_columns(_columns(closes), step_ms=STEP_MS)
+    assert report["mode"] == "backtest"
+    assert report["strategy"] == "momentum"
+    assert report["trades"] == 1
+    assert report["wins"] == 1
+    assert report["fees_paid"] > 0
+    assert report["final_equity"] > report["initial_cash"]
+    assert report["liquidated_at_end"] is True
+    # правило «сигнал на закритті → угода за відкриттям» не обіцяє ціну закриття
+    assert report["total_return_pct"] < report["buy_hold_return_pct"] + 5
+
+
+def test_momentum_on_downtrend_never_buys():
+    closes = [300.0 - i for i in range(200)]
+    report = backtest_columns(_columns(closes), step_ms=STEP_MS)
+    assert report["trades"] == 0
+    assert report["final_equity"] == report["initial_cash"]
+    assert report["total_return_pct"] == 0.0
+    assert report["fees_paid"] == 0.0
+
+
+def test_mean_reversion_mirrors_momentum_signal():
+    up = backtest_columns(_columns([100.0 + i for i in range(200)]),
+                          strategy="mean_reversion", step_ms=STEP_MS)
+    assert up["trades"] == 0
+    down = backtest_columns(_columns([300.0 - i for i in range(200)]),
+                            strategy="mean_reversion", step_ms=STEP_MS)
+    assert down["trades"] == 1
+
+
+def test_fees_reduce_final_equity():
+    closes = [100.0 + i for i in range(200)]
+    free = backtest_columns(_columns(closes), fee_rate=0.0, step_ms=STEP_MS)
+    charged = backtest_columns(_columns(closes), fee_rate=0.001, step_ms=STEP_MS)
+    assert charged["fees_paid"] > 0
+    assert charged["final_equity"] < free["final_equity"]
+
+
+def test_unknown_strategy_and_short_series_are_honest_errors():
+    with pytest.raises(BacktestError):
+        backtest_columns(_columns([100.0 + i for i in range(200)]),
+                         strategy="crystal_ball", step_ms=STEP_MS)
+    with pytest.raises(BacktestError):
+        backtest_columns(_columns([100.0 + i for i in range(50)]), step_ms=STEP_MS)

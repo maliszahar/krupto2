@@ -24,7 +24,7 @@
 | WALLET-001 | P0 / 05 | Spot virtual wallet та журнал ордерів | IN_PROGRESS | 0.1.17: manual paper Market buy/sell за свіжою ціною Binance, позиції/fees/realized PnL проводками Ledger, ідемпотентність угод; Limit/partial fills, BNB fee payment, top-up/reset і Windows acceptance відсутні |
 | RISK-001 | P0 / 06 | Незалежні gates і emergency stop | TESTED | `backend/app/risk.py` окремий модуль без доступу до Ledger; STOP_ENTRIES/RESUME/OBSERVATION перемикачі в risk.json; API+IPC allowlist з точною перевіркою тіл; Python API тести (0.1.21). Windows UNVERIFIED |
 | DATA-003 | P0 / 07 | Historical point-in-time dataset validation | TESTED | `backend/app/dataset.py` (0.1.37): валідація Parquet-серій (схема/OHLC/сітка/прогалини/received_at≥close, вердикти OK/DEGRADED/INVALID/ERROR), версійні маніфести `datasets/dataset_<id>.json` із SHA-256 пінінгом, point-in-time зріз as_of; API + кнопка «Зібрати датасет» + рядок у самоперевірці; тести sandbox. Windows — USER PROVIDED попереду |
-| BACKTEST-001 | P0 / 08 | Event-driven paper/backtest спільне ядро | NOT_STARTED | — |
+| BACKTEST-001 | P0 / 08 | Event-driven paper/backtest спільне ядро | IN_PROGRESS | `backend/app/backtest.py` (0.1.89): симуляція правила на історії — сигнал на закритті (ret_5), угода за відкриттям наступної свічки, комісія 0.1%/бік як у гаманці, ліквідація в кінці, звіт проти buy&hold (капітал/угоди/комісії/просадка); API прапорцем `backtest`, запис у журналі PRED-001. Спільне ядро з live paper-циклом і стратегії — попереду |
 | PRED-001 | P0 / 10 | Append-only прогнозний журнал та triple barrier | IN_PROGRESS | `backend/app/prediction_journal.py` (0.1.81): append-only JSONL журнал прогонів оцінки (baseline/walk-forward/горизонти/мітки) із seq, SHA-256 відбитком запису, версією програми та SHA-256 Parquet-даних; пошкоджені рядки виявляються і зупиняють дописування; статус `GET /api/predictions/status` + рядок у панелі та нотах. Погорові live-прогнози з результатом — PRED-002 |
 | ML-001 | P0 / 11–12 | Walk-forward ML, calibration, no leakage | IN_PROGRESS | `backend/app/logreg.py` (0.1.42): детермінована логістична регресія stdlib, стандартизація лише тренуванням, Brier у walk-forward. Калібрувальні криві надійності, сильніші моделі та GPU-шлях попереду |
 | STAT-001 | P0 / 12–13 | Вимірювання статистики монет з обмеженнями | NOT_STARTED | — |
@@ -118,5 +118,5 @@
 Підсумок нижче генерується та перевіряється `scripts/check_requirements.py`; не редагуйте його вручну.
 
 <!-- generated-requirements-summary:start -->
-**Згенеровано перевіркою:** 101 унікальних ID. IMPLEMENTED 16; TESTED 29; IN_PROGRESS 12; NOT_STARTED 20; DEFERRED 20; BLOCKED 2; VERIFIED 2.
+**Згенеровано перевіркою:** 101 унікальних ID. IMPLEMENTED 16; TESTED 29; IN_PROGRESS 13; NOT_STARTED 19; DEFERRED 20; BLOCKED 2; VERIFIED 2.
 <!-- generated-requirements-summary:end -->
