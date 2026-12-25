@@ -4,6 +4,9 @@ import { api, fmt, type PaperCycleStatus, type Price, type ProtectiveOrderInfo, 
 import { fmtPrice, freshnessLabel } from '../lib/presentation';
 
 const AMOUNT_PATTERN = /^\d+(\.\d+)?$/;
+// Повна USDT-пара як у backend/desktop (2–20 символів перед USDT), без USDTUSDT.
+const TRADE_SYMBOL_PATTERN = /^[A-Z0-9]{2,20}USDT$/;
+const isTradeSymbol = (symbol: string) => TRADE_SYMBOL_PATTERN.test(symbol) && symbol !== 'USDTUSDT';
 // Українська десяткова кома в числових полях ("10,5") нормалізується в крапку до валідації.
 const normalizeAmount = (text: string) => text.trim().replace(',', '.');
 // Ціну для полів вводу форматуємо без експоненти й зайвих нулів (PEPE — крихітна).
@@ -161,7 +164,7 @@ export function WalletPanel({symbols, activeSymbol, onTradeSymbolChange, onOpenC
   const [amount, setAmount] = useState('1000');
   const [side, setSide] = useState<'BUY' | 'SELL'>('BUY');
   const [tradeSymbol, setTradeSymbolState] = useState(
-    () => (activeSymbol && /^[A-Z0-9]{2,24}USDT$/.test(activeSymbol) ? activeSymbol : 'BTCUSDT'),
+    () => (activeSymbol && isTradeSymbol(activeSymbol) ? activeSymbol : 'BTCUSDT'),
   );
   // Вибір монети тут одразу перемикає графік головної панелі: не треба
   // шукати ту саму монету двічі після повернення з гаманця (0.1.47).
@@ -173,7 +176,7 @@ export function WalletPanel({symbols, activeSymbol, onTradeSymbolChange, onOpenC
   const setTradeSymbol = (value: string) => {
     const next = value.toUpperCase();
     setTradeSymbolState(next);
-    if (/^[A-Z0-9]{2,24}USDT$/.test(next)) onTradeSymbolChange?.(next);
+    if (isTradeSymbol(next)) onTradeSymbolChange?.(next);
   };
   const [tradeAmount, setTradeAmount] = useState('100');
   const [prices, setPrices] = useState<Record<string, Price>>({});
@@ -202,6 +205,17 @@ export function WalletPanel({symbols, activeSymbol, onTradeSymbolChange, onOpenC
   const [protTp, setProtTp] = useState('');
   const [buyStop, setBuyStop] = useState('');
   const [buyTp, setBuyTp] = useState('');
+  // SL/TP цієї купівлі прив'язані до ціни попередньої монети: при зміні
+  // монети пресети очищаємо, щоб рівні чужого масштабу цін не поїхали
+  // в купівлю іншої монети (випадок LAZIO → ZIP на скріншотах 0.1.97).
+  const previousTradeSymbolRef = useRef(tradeSymbol);
+  useEffect(() => {
+    if (previousTradeSymbolRef.current !== tradeSymbol) {
+      previousTradeSymbolRef.current = tradeSymbol;
+      setBuyStop('');
+      setBuyTp('');
+    }
+  }, [tradeSymbol]);
   const [snapshots, setSnapshots] = useState<WalletSnapshotItem[] | null>(null);
   const [restoreBusy, setRestoreBusy] = useState<string | null>(null);
   const [restoreNote, setRestoreNote] = useState<string | null>(null);
@@ -311,7 +325,7 @@ export function WalletPanel({symbols, activeSymbol, onTradeSymbolChange, onOpenC
   // Ціна вибраної монети для угоди: знімок топ-5 не покриває PEPE тощо,
   // тому тягнемо окремий тикер і оновлюємо кожні 5 с, доки форма відкрита.
   useEffect(() => {
-    if (!/^[A-Z0-9]{2,24}USDT$/.test(tradeSymbol)) return;
+    if (!isTradeSymbol(tradeSymbol)) return;
     let cancelled = false;
     const load = async () => {
       try {
@@ -353,6 +367,20 @@ export function WalletPanel({symbols, activeSymbol, onTradeSymbolChange, onOpenC
         : 'Кількість для продажу має бути додатним числом, наприклад 0.05.');
       return;
     }
+    // Неповний символ на кшталт ZIP: якщо відома пара ZIPUSDT є у списку
+    // універсу — доповнюємо самі; інакше чесна підказка замість загального
+    // «Цей запит не дозволений» від Electron-валідатора (0.1.97, скріншоти).
+    let symbol = tradeSymbol.trim().toUpperCase();
+    if (!isTradeSymbol(symbol) && /^[A-Z0-9]{2,20}$/.test(symbol)
+      && tradeSymbols.includes(`${symbol}USDT`)) {
+      symbol = `${symbol}USDT`;
+      setTradeSymbol(symbol);
+    }
+    if (!isTradeSymbol(symbol)) {
+      setTradeError(`Монета «${symbol || '—'}» вказана не повністю: потрібна повна USDT-пара, `
+        + 'наприклад BTCUSDT. Обери монету зі списку під полем або допиши USDT вручну.');
+      return;
+    }
     if (side === 'BUY') {
       const stopText = normalizeAmount(buyStop);
       const takeText = normalizeAmount(buyTp);
@@ -362,7 +390,7 @@ export function WalletPanel({symbols, activeSymbol, onTradeSymbolChange, onOpenC
       }
     }
     if (side === 'SELL') {
-      await executeSellAll(tradeSymbol, value);
+      await executeSellAll(symbol, value);
       return;
     }
     setTradeBusy(true);
@@ -370,7 +398,7 @@ export function WalletPanel({symbols, activeSymbol, onTradeSymbolChange, onOpenC
     setTradeResult(null);
     try {
       const result = await api.walletBuy(
-        tradeSymbol, value, tradeKeyRef.current,
+        symbol, value, tradeKeyRef.current,
         normalizeAmount(buyStop) || undefined, normalizeAmount(buyTp) || undefined,
       );
       tradeKeyRef.current = crypto.randomUUID();
@@ -395,6 +423,10 @@ export function WalletPanel({symbols, activeSymbol, onTradeSymbolChange, onOpenC
   // Продаж усієї позиції одним натисканням: кількість береться з балансу,
   // переписувати вручну довгі цифри (наприклад 0.22057871) не треба.
   const executeSellAll = async (symbol: string, quantityRaw: string) => {
+    if (!isTradeSymbol(symbol)) {
+      setTradeError('Монета має бути повною USDT-парою, наприклад BTCUSDT.');
+      return;
+    }
     setTradeBusy(true);
     setTradeError(null);
     setTradeResult(null);

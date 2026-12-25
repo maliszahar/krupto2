@@ -163,7 +163,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         await service.client.close()
 
 
-app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.1.97", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.1.98", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
 logger = logging.getLogger(__name__)
 
@@ -857,9 +857,16 @@ async def _fresh_execution_prices(symbol: str, side: str) -> tuple[Decimal, Deci
     except (httpx.HTTPError, BinanceAPIError, KeyError) as exc:
         raise HTTPException(status_code=503, detail="Не вдалося отримати свіжу перевірену ціну Binance для виконання.") from exc
     if ticker.get("status") != "TIME_UNVERIFIED":
+        # Статус/вік кешу в деталі: на скріншотах 0.1.97 загальний текст без
+        # причини читався як «програма суперечить сама собі» поряд зі свіжою
+        # вивіскою ціни. Кешована відповідь для виконання ніколи не годиться.
+        status_text = str(ticker.get("status") or "невідомий")
+        cache_age = ticker.get("local_receive_age_seconds")
+        age_text = (f", кеш {cache_age} с" if isinstance(cache_age, (int, float)) else "")
         raise HTTPException(
             status_code=503,
-            detail="Немає свіжої ціни Binance. Застарілі дані не використовуються для угод; спробуйте ще раз.",
+            detail=f"Немає свіжої ціни Binance (статус {status_text}{age_text}). "
+                   "Застарілі дані не використовуються для угод; спробуйте ще раз.",
         )
     field = "ask" if side == "BUY" else "bid"
     try:

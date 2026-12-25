@@ -186,6 +186,56 @@ describe('WalletPanel trade errors (0.1.23)', () => {
     expect(mockedApi.walletBuy).toHaveBeenCalledTimes(1);
     expect(mockedApi.walletBuy.mock.calls[0][1]).toBe('10.5'); // кома нормалізована в крапку
   });
+
+  it('rejects an incomplete coin symbol locally and clears the other coin SL/TP presets (0.1.98)', async () => {
+    await act(async () => { root.render(<WalletPanel />); });
+    const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')!.set!;
+    const typeInto = async (selector: string, value: string) => {
+      const input = container.querySelector<HTMLInputElement>(selector);
+      expect(input).not.toBeNull();
+      await act(async () => {
+        setter.call(input, value);
+        input!.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      return input!;
+    };
+
+    const stopInput = await typeInto('input[aria-label="Стоп-лос для цієї купівлі"]', '0.26');
+    expect(stopInput.value).toBe('0.26');
+    await typeInto('input[aria-label="Монета для угоди"]', 'ZIP');
+    expect(stopInput.value).toBe(''); // пресет попередньої монети не їде в чужу купівлю
+
+    const buyButton = [...container.querySelectorAll<HTMLButtonElement>('button')]
+      .find(button => button.textContent === 'Купити віртуально');
+    await act(async () => { buyButton!.click(); });
+
+    expect(mockedApi.walletBuy).not.toHaveBeenCalled();
+    expect(container.querySelector('.wallet-trade-error')?.textContent)
+      .toContain('повна USDT-пара');
+  });
+
+  it('completes a known base symbol with USDT before buying (0.1.98)', async () => {
+    mockedApi.walletBuy.mockResolvedValue({
+      side: 'BUY', symbol: 'BTCUSDT', price: '100000', quantity: '0.00010499',
+      gross_notional_usdt: '10.499', fee_usdt: '0.001', fee_rate: '0.001',
+      cash_change_usdt: '-10.5', cost_basis_released_usdt: null,
+      realized_gross_pnl_usdt: null, idempotency_key: 'k', replayed: false, mode: 'PAPER_ONLY',
+    } as never);
+    await act(async () => { root.render(<WalletPanel />); });
+    const coinInput = container.querySelector<HTMLInputElement>('input[aria-label="Монета для угоди"]');
+    const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')!.set!;
+    await act(async () => {
+      setter.call(coinInput, 'BTC');
+      coinInput!.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+
+    const buyButton = [...container.querySelectorAll<HTMLButtonElement>('button')]
+      .find(button => button.textContent === 'Купити віртуально');
+    await act(async () => { buyButton!.click(); });
+
+    expect(mockedApi.walletBuy).toHaveBeenCalledTimes(1);
+    expect(mockedApi.walletBuy.mock.calls[0][0]).toBe('BTCUSDT');
+  });
 });
 
 describe('WalletPanel protective SL/TP (Stage 06 step 2)', () => {

@@ -188,3 +188,20 @@ def test_wallet_snapshots_list_and_restore_roundtrip(trading_client):
     # Стан після першої купівлі, не другої.
     assert Decimal(status.json()["cash_usdt"]) == Decimal("9000.001")
     assert Decimal(status.json()["positions"][0]["quantity"]) == Decimal("0.00999")
+
+
+def test_cached_ticker_rejection_names_status_and_cache_age(trading_client):
+    # 0.1.98 (скріншоти 0.1.97): відмова виконання за кешованим ticker має
+    # називати статус і вік кешу, а не лише загальне «немає свіжої ціни».
+    state, call = trading_client
+    state["ticker"] = {**state["ticker"], "status": "CACHED",
+                       "local_receive_age_seconds": 7.5}
+    created, blocked = call([
+        _init(),
+        ("POST", "/api/wallet/trades/buy", {"headers": AUTH, "json": {
+            "symbol": "BTCUSDT", "amount_usdt": "100", "idempotency_key": "cached-buy"}}),
+    ])
+    assert created.status_code == 200
+    assert blocked.status_code == 503
+    detail = blocked.json()["detail"]
+    assert "CACHED" in detail and "7.5" in detail
