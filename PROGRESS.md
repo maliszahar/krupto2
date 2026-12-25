@@ -90,6 +90,12 @@
 - CSS: .bottom-grid 1fr; @media ≤1100 .system-widget flex-компакт (бара 34px), ≤760 ховає лише .sys-label.
 - Overview effect: deps +activePage, resize-слухач, setInterval 2000ms proximity-check; підказка в more-row. Тести оновлено під сторінку системи (localStorage.clear у harness).
 
+## 0.1.61 — Topbar wrap/no-overlap; bars yield to numbers; system page full width
+
+- За скріншотами Windows 0.1.60: .topbar-safety перекривала HDD-відсоток і «BINANCE API» при пів-екрані; .data-guide стискалась під контент у flex-рядку історії (кнопки плавали праворуч).
+- CSS append: .topbar/.top-left/.top-right flex-wrap + height auto/min-height; .sys-track 44px ≤1250, 30px ≤1100, display:none ≤980 (підписи+цифри лишаються), .sys-label повернуто ≤760, префікс крихти ховається ≤680.
+- .system-panel .data-guide/.history-details/.history-block>small — flex-basis 100%.
+
 ## Важливі обмеження
 
 - Тільки відкриті Spot REST endpoints; event time для ціни/Bid/Ask не підтверджений.

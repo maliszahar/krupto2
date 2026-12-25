@@ -75,3 +75,17 @@
 @keyframes navAlertPulse{0%,100%{opacity:1}50%{opacity:.35}}
 @media(max-width:1100px){.system-widget{display:flex;gap:8px;padding:7px 10px}.sys-track{width:34px}.sys-value{min-width:24px}}
 @media(max-width:760px){.sys-label{display:none}.sys-track{width:26px}.system-widget{gap:6px}}
+
+/* 0.1.61: topbar wraps instead of overlapping; bars yield before numbers; system guide full width */
+.topbar{flex-wrap:wrap;height:auto;min-height:60px;padding-top:9px;padding-bottom:9px;row-gap:8px}
+.top-left{flex-wrap:wrap;row-gap:8px}
+.top-right{flex-wrap:wrap;justify-content:flex-end;row-gap:8px}
+.crumb{white-space:nowrap}
+.system-panel .data-guide{flex:1 1 100%}
+.system-panel .history-details{flex:1 1 100%}
+.system-panel .history-block>small{flex:1 1 100%}
+@media(max-width:1250px){.topbar{padding-left:22px;padding-right:22px}.sys-track{width:44px}}
+@media(max-width:1100px){.sys-track{width:30px}.system-widget{gap:9px;padding:7px 12px}}
+@media(max-width:980px){.sys-track{display:none}.system-widget{gap:11px}.sys-item{gap:5px}}
+@media(max-width:760px){.sys-label{display:inline}.sys-track{display:none}}
+@media(max-width:680px){.crumb span,.crumb b{display:none}.topbar{padding-left:14px;padding-right:14px;min-height:54px}}
