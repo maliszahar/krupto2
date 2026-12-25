@@ -129,3 +129,12 @@
 .auto-progress-label{color:#f1c26d;font-size:11px;font-weight:650}
 .auto-progress-track{height:8px;border-radius:999px;background:#1c2735;overflow:hidden;display:block}
 .auto-progress-fill{display:block;height:100%;background:linear-gradient(90deg,#3b82f6,#2ee06f);border-radius:999px;transition:width .3s}
+
+/* 0.1.71: logs modal — red problems list + errors-only copy button */
+.logs-problems{border:1px solid #54323b;background:#25171d;border-radius:8px;padding:10px 12px;margin-bottom:12px}
+.logs-problems b{color:#ff8d9a;font-size:11px}
+.logs-problems p{color:#ff8d9a;font-size:11px;line-height:1.55;margin:5px 0 0}
+.logs-actions{display:flex;gap:10px}
+.logs-actions .modal-done{margin-top:0;flex:1}
+.logs-copy-errors{flex:1;margin-top:0;padding:10px;border:1px solid #6b4e12;border-radius:8px;background:#2a2113;color:#ffb020;font-weight:750;font-size:10px;cursor:pointer}
+.logs-copy-errors:hover{border-color:#ffb020}

@@ -121,7 +121,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         await service.client.close()
 
 
-app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.1.70", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.1.71", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
 logger = logging.getLogger(__name__)
 
@@ -1498,7 +1498,10 @@ async def history_parquet_export(payload: HistoryParquetRequest):
     if symbol == "ALL":
         targets = list((await _market_service().universe())["symbols"])
         try:
-            report = store.export_many(targets, interval)
+            # Фоновий потік (0.1.71): синхронний експорт сотень файлів морозив
+            # event loop — сторож Electron не отримував heartbeat і перезапускав
+            # бекенд під час операції (ECONNRESET + недописані файли).
+            report = await asyncio.to_thread(store.export_many, targets, interval)
         except (ParquetError, HistoryError, OSError) as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
         return {**report, "source": "JSONL history -> Parquet (pyarrow)"}
@@ -1508,7 +1511,7 @@ async def history_parquet_export(payload: HistoryParquetRequest):
                 status_code=422,
                 detail=f"Немає збережених свічок {symbol} {interval} для експорту в Parquet.",
             )
-        entry = store.export(symbol, interval)
+        entry = await asyncio.to_thread(store.export, symbol, interval)
     except HTTPException:
         raise
     except (ParquetError, HistoryError, OSError) as exc:
@@ -1569,8 +1572,8 @@ async def history_dataset_build(payload: HistoryDatasetRequest):
     try:
         if symbol == "ALL":
             targets = list((await _market_service().universe())["symbols"])
-            return store.build(targets, interval, as_of_ms=as_of_ms)
-        return store.build([symbol], interval, as_of_ms=as_of_ms, single=True)
+            return await asyncio.to_thread(store.build, targets, interval, as_of_ms=as_of_ms)
+        return await asyncio.to_thread(store.build, [symbol], interval, as_of_ms=as_of_ms, single=True)
     except DatasetError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except (ParquetError, HistoryError, OSError) as exc:
@@ -1622,8 +1625,8 @@ async def history_baselines(payload: HistoryBaselinesRequest):
             or not 0 <= payload.folds <= 12:
         raise HTTPException(status_code=422, detail="Кількість фолдів має бути цілим від 0 (один спліт) до 12 (walk-forward).")
     try:
-        return evaluate_parquet(
-            _get_parquet_store(), symbol, interval,
+        return await asyncio.to_thread(
+            evaluate_parquet, _get_parquet_store(), symbol, interval,
             horizon=payload.horizon, folds=payload.folds)
     except BaselineError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc

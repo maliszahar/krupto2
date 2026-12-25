@@ -365,3 +365,8 @@ Stage 08 ML-001 друга родина: backend/app/forest.py (детермін
 ## Прогін 2026-12-25 (версія 0.1.70 — реальні шляхи довгих маршрутів IPC, Linux sandbox сесії розробки)
 
 Діагностика Windows на 0.1.69: докачка повна (817 642 свічок), але автоматика знову зупинилась таймаутом — у 0.1.69 список LONG_RUNNING_API_ROUTES містив вигадані `/api/history/parquet-export` і `/api/history/dataset-build`, тоді як api.ts викликає `/api/history/parquet` і `/api/history/dataset`; ці операції лишались з 8 с. Плюс побічний ефект: перерваний експорт лишив файл із невідповідною контрольною сумою (selfcheck [error]) — перепишеться наступним успішним експортом. Фікс: шляхи в Set виправлено на реальні, security.test.mjs перевіряє саме їх. Python 330, Vitest 74, Node 35, build OK.
+
+
+## Прогін 2026-12-25 (версія 0.1.71 — фоновий потік для важких операцій, GitHub-ні «Логи», Linux sandbox сесії розробки)
+
+Windows 0.1.70: нота «read ECONNRESET» + selfcheck [error] checksum mismatch Parquet. Причина: експорт/датасет/бейзлайни — синхронна робота в async-хендлерах; Electron watchdog (heartbeat 5 с, таймаут 1.5 с, поріг 3) перезапускав бекенд під час операції → обрив з'єднання і недописаний файл. Фікс: store.export_many/export, DatasetStore.build, evaluate_parquet обгорнуто в asyncio.to_thread (event loop вільний, heartbeat живий). За запитом користувача: у вікні «Логи» проблеми рендеряться червоним блоком .logs-problems, додано кнопку «Копіювати тільки помилки» (errorsText із problemLines: selfcheck warn/error, failed pairs, first_errors); повна діагностика збережена. Тести: Python 330, Vitest 75, Node 35, build OK.

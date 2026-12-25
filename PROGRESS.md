@@ -148,6 +148,12 @@
 - 0.1.69 список містив `/api/history/parquet-export` і `/api/history/dataset-build`, але api.ts ходить у `/api/history/parquet` і `/api/history/dataset` — ці дві операції лишались на 8 с, діагностика Windows 0.1.69 показала той самий таймаут після повної докачки.
 - LONG_RUNNING_API_ROUTES виправлено на реальні шляхи; security.test.mjs асертить їх точно.
 
+## 0.1.71 — Heavy backend ops in to_thread (watchdog no longer kills server mid-export); logs red problems + errors-only copy
+
+- Діагностика Windows 0.1.70: нота «read ECONNRESET», selfcheck [error] checksum Parquet. Причина: store.export_many/build + evaluate_parquet — синхронний CPU/IO у async-хендлерах; heartbeat 5с/1.5с×3 у main.cjs → terminateBackend під час операції.
+- main.py: export_many/export, dataset build (ALL+single), evaluate_parquet — через asyncio.to_thread; event loop/heartbeat живі, довгі IPC-таймаути 0.1.70 працюють за призначенням.
+- Logs modal: problemLines (selfcheck warn/error + historyFailed + first_errors) → .logs-problems червоним; errorsText + copyErrors («Копіювати тільки помилки»), повна діагностика збережена.
+
 ## Важливі обмеження
 
 - Тільки відкриті Spot REST endpoints; event time для ціни/Bid/Ask не підтверджений.

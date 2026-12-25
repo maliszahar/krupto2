@@ -819,7 +819,7 @@ describe('0.1.62 topbar cleanup, sidebar settings/logs, auto dataset rebuild', (
     await act(async () => { logsButton.click(); });
     const area = container.querySelector<HTMLTextAreaElement>('.logs-text')!;
     expect(area).toBeTruthy();
-    expect(area.value).toContain('Версія: 0.1.70');
+    expect(area.value).toContain('Версія: 0.1.71');
     expect(area.value).toContain('Самоперевірка:');
     const copyButton = [...container.querySelectorAll<HTMLButtonElement>('button')]
       .find(button => button.textContent?.includes('Копіювати діагностику'))!;
@@ -1024,5 +1024,24 @@ describe('0.1.67 collection survives a brief network blip', () => {
     expect(mockedApi.historyBackfill.mock.calls.length).toBe(24);
     expect(container.textContent).toContain('перервано');
     expect(container.textContent).toContain('докачаються лише відсутні');
+  });
+});
+
+describe('0.1.71 logs errors-only copy + red problems', () => {
+  it('lists problems in red and copies only errors, full diagnostics kept', async () => {
+    Object.defineProperty(navigator, 'clipboard', {value: {writeText: vi.fn(async () => undefined)}, configurable: true});
+    await renderApp();
+    const logsButton = [...container.querySelectorAll<HTMLButtonElement>('button')]
+      .find(button => button.textContent?.includes('Логи'))!;
+    await act(async () => { logsButton.click(); });
+    const problems = container.querySelector('.logs-problems')!;
+    expect(problems).toBeTruthy();
+    expect(problems.textContent).toContain('Що робити: Зачекайте близько хвилини');
+    expect(container.querySelector('.logs-text')).toBeTruthy();
+    const errButton = [...container.querySelectorAll<HTMLButtonElement>('button')]
+      .find(button => button.textContent?.includes('Копіювати тільки помилки'))!;
+    expect(errButton).toBeTruthy();
+    await act(async () => { errButton.click(); });
+    expect(container.textContent).toContain('Скопійовано ✓ — тільки помилки');
   });
 });
