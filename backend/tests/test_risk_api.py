@@ -10,6 +10,7 @@ import pytest
 from httpx import ASGITransport, AsyncClient
 
 from backend.app import main as main_module
+from backend.app.history import HistoryStore
 from backend.app.main import app
 
 AUTH = {"x-session-token": "test-secret"}
@@ -165,19 +166,24 @@ def test_daily_loss_limit_breach_blocks_new_buy(risk_client):
 
 def test_max_positions_blocks_fourth_new_symbol(risk_client):
     _state, call = risk_client
-    actions = [_init()]
+    # 0.1.103: без історії 1m кореляційний гейт (ON за замовчуванням) чесно
+    # блокував би 2-гу монету — цей тест міряє саме MAX_POSITIONS, тож гейт
+    # кореляції тут свідомо вимкнено налаштуванням.
+    actions = [_init(), _settings(correlation_threshold="0")]
     for index, symbol in enumerate(["BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT"]):
         actions.append(_buy(symbol=symbol, amount="100", key=f"buy-{index}"))
     results = call(actions)
-    assert [r.status_code for r in results[1:4]] == [200, 200, 200], [r.text for r in results]
-    assert results[4].status_code == 403, results[4].text
-    assert "максимум одночасних позицій" in results[4].json()["detail"]
+    assert [r.status_code for r in results[2:5]] == [200, 200, 200], [r.text for r in results]
+    assert results[5].status_code == 403, results[5].text
+    assert "максимум одночасних позицій" in results[5].json()["detail"]
 
 
 def test_close_all_sells_every_position(risk_client):
     _state, call = risk_client
-    _created, _b1, _b2, closed = call([
+    # 0.1.103: кореляційний гейт вимкнено — тест про CLOSE_ALL, не про кореляцію.
+    _created, _settings_done, _b1, _b2, closed = call([
         _init(),
+        _settings(correlation_threshold="0"),
         _buy(key="buy-btc"),
         _buy(symbol="ETHUSDT", key="buy-eth"),
         _emergency("CLOSE_ALL"),
@@ -304,3 +310,117 @@ def test_liquidity_gate_can_be_disabled_by_setting_zero(risk_client):
     assert init.status_code == 200
     assert settings.status_code == 200
     assert bought.status_code == 200
+
+
+def _seed_history(tmp_path, monkeypatch, eth_mode="same"):
+    """120 спільних хвилинних свічок BTC/ETH у tmp-сховищі історії.
+
+    eth_mode: "same" — ETH = 2×BTC (доходності тотожні, corr=+1);
+    "inverse" — ETH рухається проти BTC (corr≈−1);
+    "independent" — детермінований LCG-шум (corr≈0).
+    """
+    store = HistoryStore(tmp_path / "user-data")
+    monkeypatch.setattr(main_module, "_history_store", store)
+    base_ms = 1704067200000  # 2024-01-01T00:00:00Z, кратне 60000
+    btc_candles, eth_candles = [], []
+    seed = 42
+    for index in range(120):
+        moment = base_ms + index * 60000
+        btc_close = 100 + (index % 7)
+        if eth_mode == "same":
+            eth_close = btc_close * 2
+        elif eth_mode == "inverse":
+            eth_close = 200 - (index % 7)
+        else:
+            seed = (seed * 1103515245 + 12345) % (2 ** 31)
+            eth_close = 50 + (seed % 1000) / 100
+        btc_candles.append({
+            "open_time_ms": moment, "close_time_ms": moment + 59999,
+            "open": str(btc_close), "high": str(btc_close + 1),
+            "low": str(btc_close - 1), "close": str(btc_close), "volume": "10",
+        })
+        eth_candles.append({
+            "open_time_ms": moment, "close_time_ms": moment + 59999,
+            "open": str(eth_close), "high": str(eth_close + 1),
+            "low": str(eth_close - 1), "close": str(eth_close), "volume": "10",
+        })
+    store.append_candles("BTCUSDT", "1m", btc_candles)
+    store.append_candles("ETHUSDT", "1m", eth_candles)
+    return store
+
+
+def test_correlated_second_coin_is_blocked_by_gate(risk_client, tmp_path, monkeypatch):
+    # RISK-004 (0.1.103): ETH із доходностями як у BTC (corr=+1) при відкритій
+    # BTC-позиції не проходить у нову позицію.
+    _seed_history(tmp_path, monkeypatch, eth_mode="same")
+    _state, call = risk_client
+    _init_done, bought_btc, blocked_eth = call([
+        _init("10000"),
+        _buy(key="corr-btc"),
+        _buy(symbol="ETHUSDT", key="corr-eth"),
+    ])
+    assert bought_btc.status_code == 200, bought_btc.text
+    assert blocked_eth.status_code == 403, blocked_eth.text
+    assert "CORRELATION_GATE" in blocked_eth.json()["detail"]
+    assert "BTCUSDT" in blocked_eth.json()["detail"]
+
+
+def test_inversely_correlated_second_coin_is_also_blocked(risk_client, tmp_path, monkeypatch):
+    # Сильна від'ємна кореляція — той самий спільний ризик (abs).
+    _seed_history(tmp_path, monkeypatch, eth_mode="inverse")
+    _state, call = risk_client
+    _init_done, bought_btc, blocked_eth = call([
+        _init("10000"),
+        _buy(key="corr-btc"),
+        _buy(symbol="ETHUSDT", key="corr-eth-inv"),
+    ])
+    assert bought_btc.status_code == 200, bought_btc.text
+    assert blocked_eth.status_code == 403, blocked_eth.text
+    assert "CORRELATION_GATE" in blocked_eth.json()["detail"]
+
+
+def test_uncorrelated_second_coin_passes_gate(risk_client, tmp_path, monkeypatch):
+    _seed_history(tmp_path, monkeypatch, eth_mode="independent")
+    _state, call = risk_client
+    _init_done, bought_btc, bought_eth = call([
+        _init("10000"),
+        _buy(key="corr-btc"),
+        _buy(symbol="ETHUSDT", key="corr-eth-free"),
+    ])
+    assert bought_btc.status_code == 200, bought_btc.text
+    assert bought_eth.status_code == 200, bought_eth.text
+
+
+def test_correlation_unverified_fails_closed(risk_client, tmp_path, monkeypatch):
+    # Позиція відкрита, історії для пари немає → FAIL-CLOSED
+    # CORRELATION_UNVERIFIED (не тихий дозвіл), як ліквідність.
+    monkeypatch.setattr(
+        main_module, "_history_store", HistoryStore(tmp_path / "user-data"))
+    _state, call = risk_client
+    _init_done, bought_btc, blocked_eth = call([
+        _init("10000"),
+        _buy(key="corr-btc"),
+        _buy(symbol="ETHUSDT", key="corr-eth-unverified"),
+    ])
+    assert bought_btc.status_code == 200, bought_btc.text
+    assert blocked_eth.status_code == 403, blocked_eth.text
+    assert "CORRELATION_UNVERIFIED" in blocked_eth.json()["detail"]
+
+
+def test_correlation_settings_roundtrip_keep_when_omitted_and_validate(risk_client):
+    _state, call = risk_client
+    (saved,) = call([_settings(correlation_threshold="0.70", max_correlated_positions=2)])
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["config"]["correlation_threshold"] == "0.70"
+    assert saved.json()["config"]["max_correlated_positions"] == 2
+
+    # Старе тіло без нових полів лишає збережені значення кореляції.
+    (kept,) = call([_settings()])
+    assert kept.status_code == 200, kept.text
+    assert kept.json()["config"]["correlation_threshold"] == "0.70"
+    assert kept.json()["config"]["max_correlated_positions"] == 2
+
+    (bad_threshold,) = call([_settings(correlation_threshold="0.49")])
+    assert bad_threshold.status_code == 422, bad_threshold.text
+    (bad_limit,) = call([_settings(max_correlated_positions=21)])
+    assert bad_limit.status_code == 422, bad_limit.text

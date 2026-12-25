@@ -7,7 +7,7 @@ import { api, candleSelectionMatches, fmt, type CandleSnapshot, type CoinStatist
 import { fmtPrice, formatReceivedTime, freshnessLabel, freshnessTitle, loadWorkspaceSettings, saveWorkspaceSettings, type WorkspaceSettings } from './lib/presentation';
 
 // Єдина версія інтерфейсу: футер колись лишився на 0.1.47, бо магія чисел не оновлювалася разом із бампами.
-const APP_VERSION = '0.1.102';
+const APP_VERSION = '0.1.103';
 const coins = [
   {symbol:'BTCUSDT', name:'Bitcoin', ticker:'BTC', color:'#f7931a', icon:'₿'},
   {symbol:'ETHUSDT', name:'Ethereum', ticker:'ETH', color:'#8b9eff', icon:'◆'},

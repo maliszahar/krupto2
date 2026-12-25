@@ -21,6 +21,7 @@ from backend.app.risk import (
     evaluate_entry,
     evaluate_exit,
     kyiv_today,
+    pearson_correlation,
     _kyiv_fallback_offset,
 )
 
@@ -312,3 +313,115 @@ def test_liquidity_threshold_persists_and_old_files_default(tmp_path: Path):
     del data["config"]["min_quote_volume_24h"]
     legacy.write_text(json.dumps(data), encoding="utf-8")
     assert RiskStore(legacy).get()[0].min_quote_volume_24h == Decimal("1000000")
+
+
+def test_correlation_gate_blocks_highly_correlated_new_position():
+    # RISK-004 (0.1.103): |corr| ≥ порога з ≥1 відкритою позицією → блок.
+    config = RiskConfig(correlation_threshold=Decimal("0.80"), max_correlated_positions=1)
+    state = _state()
+    blocked = evaluate_entry(
+        config, state, equity=Decimal("10000"), open_position_count=1,
+        is_new_position=True,
+        correlated_open_positions=(("BTCUSDT", Decimal("0.93")),))
+    assert not blocked.allowed and "CORRELATION_GATE" in blocked.codes
+    assert "BTCUSDT" in blocked.reasons[0]
+    # Сильна ВІД'ЄМНА кореляція — теж спільний ризик (рух протилежний, але пов'язаний).
+    negative = evaluate_entry(
+        config, state, equity=Decimal("10000"), open_position_count=1,
+        is_new_position=True,
+        correlated_open_positions=(("BTCUSDT", Decimal("-0.85")),))
+    assert not negative.allowed and "CORRELATION_GATE" in negative.codes
+
+
+def test_correlation_gate_passes_below_threshold_and_for_existing_position():
+    config = RiskConfig(correlation_threshold=Decimal("0.80"), max_correlated_positions=1)
+    state = _state()
+    below = evaluate_entry(
+        config, state, equity=Decimal("10000"), open_position_count=1,
+        is_new_position=True,
+        correlated_open_positions=(("BTCUSDT", Decimal("0.79")),))
+    assert below.allowed
+    # Додавання до вже відкритої позиції кластер не збільшує — гейт мовчить.
+    adding = evaluate_entry(
+        config, state, equity=Decimal("10000"), open_position_count=1,
+        is_new_position=False,
+        correlated_open_positions=(("BTCUSDT", Decimal("0.99")),))
+    assert adding.allowed
+    # None (викликач не надав кореляцій) — перевірка спить, як stop-risk без стопа.
+    unknown = evaluate_entry(
+        config, state, equity=Decimal("10000"), open_position_count=1,
+        is_new_position=True)
+    assert unknown.allowed
+
+
+def test_correlation_gate_allows_up_to_configured_count():
+    # Ліміт 2: одна корельована позиція — ще можна; друга досягає ліміту.
+    config = RiskConfig(correlation_threshold=Decimal("0.80"), max_correlated_positions=2)
+    state = _state()
+    one = evaluate_entry(
+        config, state, equity=Decimal("10000"), open_position_count=1,
+        is_new_position=True,
+        correlated_open_positions=(("BTCUSDT", Decimal("0.90")),))
+    assert one.allowed
+    two = evaluate_entry(
+        config, state, equity=Decimal("10000"), open_position_count=2,
+        is_new_position=True,
+        correlated_open_positions=(
+            ("BTCUSDT", Decimal("0.90")), ("ETHUSDT", Decimal("0.85"))))
+    assert not two.allowed and "CORRELATION_GATE" in two.codes
+
+
+def test_correlation_gate_disabled_by_zero_threshold_or_zero_limit():
+    state = _state()
+    off_threshold = RiskConfig(correlation_threshold=Decimal("0"))
+    decision = evaluate_entry(
+        off_threshold, state, equity=Decimal("10000"), open_position_count=1,
+        is_new_position=True,
+        correlated_open_positions=(("BTCUSDT", Decimal("0.99")),))
+    assert decision.allowed
+    off_limit = RiskConfig(max_correlated_positions=0)
+    decision = evaluate_entry(
+        off_limit, state, equity=Decimal("10000"), open_position_count=1,
+        is_new_position=True,
+        correlated_open_positions=(("BTCUSDT", Decimal("0.99")),))
+    assert decision.allowed
+
+
+def test_correlation_config_validation():
+    RiskConfig(correlation_threshold=Decimal("0"))
+    RiskConfig(correlation_threshold=Decimal("0.50"))
+    RiskConfig(correlation_threshold=Decimal("0.99"))
+    for bad in (Decimal("0.49"), Decimal("1.00"), Decimal("1.5"), Decimal("-0.1")):
+        with pytest.raises(RiskError):
+            RiskConfig(correlation_threshold=bad)
+    with pytest.raises(RiskError):
+        RiskConfig(max_correlated_positions=21)
+    with pytest.raises(RiskError):
+        RiskConfig(max_correlated_positions=True)  # bool — не int для ліміту
+
+
+def test_correlation_settings_persist_and_old_files_default(tmp_path: Path):
+    store = RiskStore(tmp_path / "risk.json")
+    store.initialize_anchors(Decimal("10000"), now=NOW)
+    config = RiskConfig(correlation_threshold=Decimal("0.70"), max_correlated_positions=2)
+    store.set_config(config)
+    loaded = RiskStore(tmp_path / "risk.json").get()[0]
+    assert loaded.correlation_threshold == Decimal("0.70")
+    assert loaded.max_correlated_positions == 2
+
+    legacy = tmp_path / "risk.json"
+    data = json.loads(legacy.read_text(encoding="utf-8"))
+    del data["config"]["correlation_threshold"]
+    del data["config"]["max_correlated_positions"]
+    legacy.write_text(json.dumps(data), encoding="utf-8")
+    loaded = RiskStore(legacy).get()[0]
+    assert loaded.correlation_threshold == Decimal("0.80")
+    assert loaded.max_correlated_positions == 1
+
+
+def test_pearson_correlation_known_values():
+    assert pearson_correlation([1.0, 2.0, 3.0], [2.0, 4.0, 6.0]) == pytest.approx(1.0)
+    assert pearson_correlation([1.0, 2.0, 3.0], [6.0, 4.0, 2.0]) == pytest.approx(-1.0)
+    assert pearson_correlation([1.0, 1.0, 1.0], [1.0, 2.0, 3.0]) is None  # нульова дисперсія
+    assert pearson_correlation([1.0], [1.0]) is None  # замало точок
+    assert pearson_correlation([1.0, 2.0], [1.0]) is None  # різна довжина

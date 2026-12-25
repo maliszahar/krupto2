@@ -72,7 +72,8 @@ from .dataset import DatasetError, DatasetStore
 from .parquet_store import ParquetError, ParquetStore
 from .selfcheck import build_selfcheck
 from .protective import ProtectiveError, ProtectiveOrder, ProtectiveStore, new_order, position_risk_usdt
-from .risk import RiskConfig, RiskError, RiskStore, daily_loss_fraction, drawdown_fraction, evaluate_entry
+from .risk import (RiskConfig, RiskError, RiskStore, daily_loss_fraction, drawdown_fraction,
+                   evaluate_entry, pearson_correlation)
 from .wallet import (
     SNAPSHOT_NAME_RE,
     PaperTradeResult,
@@ -163,7 +164,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         await service.client.close()
 
 
-app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.1.102", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.1.103", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
 logger = logging.getLogger(__name__)
 
@@ -934,6 +935,60 @@ async def _current_equity(snapshot: SpotWalletSnapshot) -> tuple[Decimal, str]:
     return equity, basis
 
 
+def _candidate_correlations(
+    symbol: str, position_symbols: list[str],
+) -> tuple[tuple[tuple[str, Decimal], ...], list[str]]:
+    """RISK-004 (0.1.103): кореляції кандидата з відкритими позиціями за історією 1m.
+
+    Повертає (пари (символ, коефіцієнт), символи без достатньої спільної
+    історії). Кореляція рахується за відносними змінами закриттів на
+    спільних мітках часу: останні щонайбільше 201 закриття (200 доходностей),
+    мінімум 50 доходностей (51 спільне закриття). Синхронний файл-доступ —
+    викликач має запускати через asyncio.to_thread.
+    """
+    store = _get_history_store()
+
+    def closes_by_time(target: str) -> dict[int, float]:
+        try:
+            records = store.read_records(target, "1m")
+        except Exception:
+            return {}
+        closes: dict[int, float] = {}
+        for record in records:
+            try:
+                close = float(record["close"])
+                moment = int(record["open_time_ms"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            if close > 0 and close == close and close not in (float("inf"), float("-inf")):
+                closes[moment] = close
+        return closes
+
+    candidate_closes = closes_by_time(symbol)
+    pairs: list[tuple[str, Decimal]] = []
+    unverified: list[str] = []
+    for other in position_symbols:
+        other_closes = closes_by_time(other)
+        common = sorted(set(candidate_closes) & set(other_closes))[-201:]
+        if len(common) < 51:
+            unverified.append(other)
+            continue
+        candidate_returns = [
+            candidate_closes[common[i]] / candidate_closes[common[i - 1]] - 1.0
+            for i in range(1, len(common))
+        ]
+        other_returns = [
+            other_closes[common[i]] / other_closes[common[i - 1]] - 1.0
+            for i in range(1, len(common))
+        ]
+        correlation = pearson_correlation(candidate_returns, other_returns)
+        if correlation is None:
+            unverified.append(other)
+            continue
+        pairs.append((other, Decimal(str(round(correlation, 4)))))
+    return tuple(pairs), unverified
+
+
 async def _enforce_risk_gate(symbol: str, amount_usdt: Decimal, idempotency_key: str,
                              proposed_risk_usdt: Decimal | None = None) -> None:
     """Block a NEW paper entry when Stage 06 limits are breached (403).
@@ -996,6 +1051,18 @@ async def _enforce_risk_gate(symbol: str, amount_usdt: Decimal, idempotency_key:
         except Exception:
             quote_volume = None
     is_new_position = all(position.symbol != symbol for position in snapshot.positions)
+    # RISK-004 (0.1.103): кореляції кандидата з уже відкритими позиціями
+    # за історією 1m. Рахуємо лише для НОВОЇ монети при відкритих позиціях;
+    # пари без достатньої спільної історії повертаються окремим списком і
+    # нижче дають fail-closed CORRELATION_UNVERIFIED (як ліквідність).
+    correlated_pairs: tuple[tuple[str, Decimal], ...] | None = None
+    unverified_corr: list[str] = []
+    if config.correlation_threshold > 0 and config.max_correlated_positions >= 1 \
+            and is_new_position and snapshot.positions:
+        others = [position.symbol for position in snapshot.positions if position.symbol != symbol]
+        if others:
+            correlated_pairs, unverified_corr = await asyncio.to_thread(
+                _candidate_correlations, symbol, others)
     decision = evaluate_entry(
         config,
         state,
@@ -1005,6 +1072,7 @@ async def _enforce_risk_gate(symbol: str, amount_usdt: Decimal, idempotency_key:
         proposed_notional_usdt=amount_usdt,
         proposed_risk_usdt=proposed_risk_usdt,
         proposed_quote_volume_24h=quote_volume,
+        correlated_open_positions=correlated_pairs,
     )
     if not decision.allowed:
         raise HTTPException(
@@ -1021,6 +1089,16 @@ async def _enforce_risk_gate(symbol: str, amount_usdt: Decimal, idempotency_key:
                    "підтвердити 24-годинний обсяг пари з Binance, мінімальну ліквідність "
                    f"({format(config.min_quote_volume_24h, 'f')} USDT) не перевірено. "
                    "Продажі доступні завжди; спробуйте ще раз зі свіжими даними.",
+        )
+    if unverified_corr:
+        raise HTTPException(
+            status_code=403,
+            detail="Модуль ризиків блокує новий вхід [CORRELATION_UNVERIFIED]: не вдалося "
+                   f"порахувати кореляцію {symbol} з відкритою позицією "
+                   f"{', '.join(unverified_corr)} за історією 1m (треба щонайменше "
+                   "50 спільних свічок; даних замало або ряд не читається). "
+                   "Продажі доступні завжди; спершу зберіть історію на сторінці "
+                   "«Стан системи» або вимкніть кореляційний гейт у налаштуваннях ризиків.",
         )
 
 
@@ -1076,6 +1154,8 @@ async def _risk_status_payload() -> dict:
             "max_positions": config.max_positions,
             "max_leverage": format(config.max_leverage, "f"),
             "min_quote_volume_24h": format(config.min_quote_volume_24h, "f"),
+            "correlation_threshold": format(config.correlation_threshold, "f"),
+            "max_correlated_positions": config.max_correlated_positions,
         },
         "day_date": state.day_date,
         "day_start_adjusted_equity_usdt": (
@@ -1091,6 +1171,7 @@ async def _risk_status_payload() -> dict:
         "observation_mode": state.observation_mode,
         "new_entry_allowed_preview": entry_preview,
         "per_trade_risk_basis": "STOP_LOSS_DISTANCE_WHEN_SET",
+        "correlation_basis": "HISTORY_1M_COMMON_RETURNS_50_200",
         "mode": "PAPER_ONLY",
     }
 
@@ -1437,6 +1518,9 @@ class RiskSettingsRequest(BaseModel):
     # RISK-004 (0.1.97): необов'язкове для сумісності зі старими клієнтами —
     # відсутнє значення означає «лишити збережене».
     min_quote_volume_24h: str | None = None
+    # RISK-004 (0.1.103): так само необов'язкові — None лишає збережене.
+    correlation_threshold: str | None = None
+    max_correlated_positions: int | None = None
 
 
 class RiskEmergencyRequest(BaseModel):
@@ -1472,6 +1556,36 @@ async def risk_settings(payload: RiskSettingsRequest):
     else:
         min_quote_volume = _parse_non_negative_amount(
             payload.min_quote_volume_24h, "Мінімальний обсяг 24г")
+    # RISK-004 (0.1.103): відсутні поля кореляційного гейта лишають збережені.
+    if payload.correlation_threshold is None or payload.max_correlated_positions is None:
+        try:
+            current_config = _get_risk_store().get()[0]
+        except (RiskError, OSError) as exc:
+            raise HTTPException(
+                status_code=503,
+                detail="Не вдалося прочитати налаштування ризиків (risk.json).",
+            ) from exc
+        correlation_threshold = (
+            current_config.correlation_threshold
+            if payload.correlation_threshold is None
+            else _parse_non_negative_amount(
+                payload.correlation_threshold, "Поріг кореляції")
+        )
+        max_correlated = (
+            current_config.max_correlated_positions
+            if payload.max_correlated_positions is None
+            else payload.max_correlated_positions
+        )
+    else:
+        correlation_threshold = _parse_non_negative_amount(
+            payload.correlation_threshold, "Поріг кореляції")
+        max_correlated = payload.max_correlated_positions
+    if isinstance(max_correlated, bool) or not isinstance(max_correlated, int) \
+            or not 0 <= max_correlated <= 20:
+        raise HTTPException(
+            status_code=422,
+            detail="Максимум корельованих відкритих позицій має бути цілим числом від 0 до 20.",
+        )
     try:
         config = RiskConfig(
             risk_per_trade=risk_per_trade,
@@ -1480,6 +1594,8 @@ async def risk_settings(payload: RiskSettingsRequest):
             max_positions=payload.max_positions,
             max_leverage=Decimal("1"),
             min_quote_volume_24h=min_quote_volume,
+            correlation_threshold=correlation_threshold,
+            max_correlated_positions=max_correlated,
         )
     except RiskError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc

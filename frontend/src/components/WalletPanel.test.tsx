@@ -47,6 +47,7 @@ const riskFixture = {
   config: {
     risk_per_trade_pct: '0.005', daily_loss_limit_pct: '0.02',
     max_drawdown_pct: '0.10', max_positions: 3, max_leverage: '1', min_quote_volume_24h: '250000',
+    correlation_threshold: '0.80', max_correlated_positions: 1,
   },
   day_date: '2026-12-23', day_start_adjusted_equity_usdt: '10000',
   adjusted_high_water_mark_usdt: '10000', external_net_total_usdt: '0',
@@ -141,8 +142,22 @@ describe('WalletPanel risk section (Stage 06 step 1)', () => {
     expect(saveButton).toBeTruthy();
     await act(async () => { saveButton!.click(); });
 
-    expect(mockedApi.riskSettings).toHaveBeenCalledWith('0.005', '0.02', '0.10', 3, '250000');
+    expect(mockedApi.riskSettings).toHaveBeenCalledWith('0.005', '0.02', '0.10', 3, '250000', '0.80', 1);
     expect(container.textContent).toContain('Ліміти ризиків збережено.');
+  });
+
+  it('shows correlation gate fields and sends them with saved limits (RISK-004, 0.1.103)', async () => {
+    mockedApi.riskSettings.mockResolvedValue(riskFixture as never);
+    await act(async () => { root.render(<WalletPanel />); });
+    const thresholdInput = container.querySelector<HTMLInputElement>('input[aria-label="Поріг кореляції з відкритими позиціями для нового входу"]');
+    const maxCorrInput = container.querySelector<HTMLInputElement>('input[aria-label="Максимум уже відкритих позицій, сильно корельованих із кандидатом"]');
+    expect(thresholdInput?.value).toBe('0.80');
+    expect(maxCorrInput?.value).toBe('1');
+
+    const saveButton = [...container.querySelectorAll<HTMLButtonElement>('button')]
+      .find(button => button.textContent === 'Зберегти ліміти');
+    await act(async () => { saveButton!.click(); });
+    expect(mockedApi.riskSettings).toHaveBeenCalledWith('0.005', '0.02', '0.10', 3, '250000', '0.80', 1);
   });
 });
 

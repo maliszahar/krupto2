@@ -202,6 +202,8 @@ export function WalletPanel({symbols, activeSymbol, onTradeSymbolChange, onOpenC
   const [drawdownPct, setDrawdownPct] = useState('0.10');
   const [maxPos, setMaxPos] = useState('3');
   const [minVolume, setMinVolume] = useState('1000000');
+  const [corrThreshold, setCorrThreshold] = useState('0.80');
+  const [maxCorr, setMaxCorr] = useState('1');
   const [orders, setOrders] = useState<ProtectiveOrderInfo[]>([]);
   const [protBusy, setProtBusy] = useState(false);
   const [protNote, setProtNote] = useState<string | null>(null);
@@ -245,6 +247,8 @@ export function WalletPanel({symbols, activeSymbol, onTradeSymbolChange, onOpenC
     setDrawdownPct(data.config.max_drawdown_pct);
     setMaxPos(String(data.config.max_positions));
     setMinVolume(data.config.min_quote_volume_24h ?? '1000000');
+    setCorrThreshold(data.config.correlation_threshold ?? '0.80');
+    setMaxCorr(String(data.config.max_correlated_positions ?? 1));
   }, []);
 
   const loadRisk = useCallback(async () => {
@@ -500,17 +504,20 @@ export function WalletPanel({symbols, activeSymbol, onTradeSymbolChange, onOpenC
 
   const saveRiskSettings = async () => {
     const positionsValue = Number(maxPos);
+    const correlatedValue = Number(maxCorr);
     const volumeText = normalizeAmount(minVolume);
+    const correlationText = normalizeAmount(corrThreshold);
     if (!AMOUNT_PATTERN.test(normalizeAmount(riskPct)) || !AMOUNT_PATTERN.test(normalizeAmount(dailyPct))
-      || !AMOUNT_PATTERN.test(normalizeAmount(drawdownPct)) || !AMOUNT_PATTERN.test(volumeText) || !/^\d+$/.test(maxPos.trim())
-      || !(positionsValue >= 1 && positionsValue <= 20)) {
-      setRiskNote('Перевірте ліміти: частки та мінімальний обсяг — невід\'ємні числа (обсяг: 0 вимикає гейт ліквідності, 1000000 = 1 млн USDT), кількість позицій — ціле від 1 до 20.');
+      || !AMOUNT_PATTERN.test(normalizeAmount(drawdownPct)) || !AMOUNT_PATTERN.test(volumeText) || !AMOUNT_PATTERN.test(correlationText) || !/^\d+$/.test(maxPos.trim())
+      || !(positionsValue >= 1 && positionsValue <= 20) || !/^\d+$/.test(maxCorr.trim())
+      || !(correlatedValue >= 0 && correlatedValue <= 20)) {
+      setRiskNote('Перевірте ліміти: частки, мінімальний обсяг і поріг кореляції — невід\'ємні числа (обсяг: 0 = без гейта ліквідності; поріг кореляції: 0 = без гейта, типово 0.8), кількість позицій — ціле від 1 до 20, корельованих — від 0 до 20.');
       return;
     }
     setRiskBusy(true);
     setRiskNote(null);
     try {
-      applyRisk(await api.riskSettings(normalizeAmount(riskPct), normalizeAmount(dailyPct), normalizeAmount(drawdownPct), positionsValue, volumeText));
+      applyRisk(await api.riskSettings(normalizeAmount(riskPct), normalizeAmount(dailyPct), normalizeAmount(drawdownPct), positionsValue, volumeText, correlationText, correlatedValue));
       setRiskNote('Ліміти ризиків збережено.');
     } catch (cause) {
       setRiskNote(errorText(cause, 'Не вдалося зберегти ліміти.'));
@@ -991,11 +998,22 @@ export function WalletPanel({symbols, activeSymbol, onTradeSymbolChange, onOpenC
                   <span>Мін. обсяг 24г пари (USDT; 0 = без гейта ліквідності)</span>
                   <input type="text" inputMode="decimal" value={minVolume} onChange={event => setMinVolume(event.target.value)} aria-label="Мінімальний 24-годинний обсяг у котирувальній валюті для нового входу" />
                 </label>
+                <label>
+                  <span>Поріг кореляції (0 = без гейта; типово 0.8)</span>
+                  <input type="text" inputMode="decimal" value={corrThreshold} onChange={event => setCorrThreshold(event.target.value)} aria-label="Поріг кореляції з відкритими позиціями для нового входу" />
+                </label>
+                <label>
+                  <span>Макс. корельованих відкритих позицій (0 = без гейта)</span>
+                  <input type="text" inputMode="numeric" value={maxCorr} onChange={event => setMaxCorr(event.target.value)} aria-label="Максимум уже відкритих позицій, сильно корельованих із кандидатом" />
+                </label>
                 <button type="button" disabled={riskBusy} onClick={() => void saveRiskSettings()}>Зберегти ліміти</button>
               </div>
               <p className="wallet-note">
                 Частки: 0.005 = 0.5%, 0.02 = 2%, 0.10 = 10%. Ризик на угоду рахується від відстані
                 до стоп-лосу, коли стоп встановлено (при купівлі або окремим SL/TP вище).
+                Кореляція рахується за історією 1m (останні до 200 спільних свічок, мінімум 50);
+                без неї новий вхід при відкритих позиціях гейт блокує — зберіть історію
+                на сторінці «Стан системи».
               </p>
               {riskNote && <p className="wallet-result">{riskNote}</p>}
             </div>

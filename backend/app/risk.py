@@ -13,6 +13,8 @@ Scope of step 1 (Master Specification §22 defaults, editable):
 - daily loss limit 2% of day-start equity,
 - max drawdown 10% from the high-water mark,
 - at most 3 simultaneous positions, Spot leverage 1x,
+- RISK-004 gates for new entries: minimum 24h quote volume (0.1.97) and
+  correlation with already-open positions (0.1.103),
 - emergency switches: stop entries / observation mode. Close-all is an
   exit path handled by the API layer and is never gated.
 
@@ -56,6 +58,12 @@ class RiskConfig:
     # RISK-004 (0.1.97): мінімальний 24h quote-обсяг пари для НОВОГО входу.
     # 0 вимикає гейт ліквідності повністю (свідомо, через налаштування).
     min_quote_volume_24h: Decimal = Decimal("1000000")
+    # RISK-004 (0.1.103): кореляційний гейт. Поріг |corr| ≥ threshold
+    # (0.50–0.99; 0 вимикає гейт) і максимум уже відкритих позицій,
+    # корельованих із кандидатом, перш ніж вхід буде заблоковано.
+    # max_correlated_positions = 0 також вимикає гейт.
+    correlation_threshold: Decimal = Decimal("0.80")
+    max_correlated_positions: int = 1
 
     def __post_init__(self) -> None:
         _check_fraction(self.risk_per_trade, "Ризик на угоду", Decimal("0.10"))
@@ -73,6 +81,19 @@ class RiskConfig:
             raise RiskError(
                 "Мінімальний обсяг 24г має бути скінченним Decimal від 0 до 1e12 USDT "
                 "(0 вимикає гейт ліквідності).")
+        if not isinstance(self.correlation_threshold, Decimal) \
+                or not self.correlation_threshold.is_finite() \
+                or not (self.correlation_threshold == 0
+                        or Decimal("0.50") <= self.correlation_threshold <= Decimal("0.99")):
+            raise RiskError(
+                "Поріг кореляції має бути скінченним Decimal: 0 (гейт вимкнено) "
+                "або від 0.50 до 0.99.")
+        if isinstance(self.max_correlated_positions, bool) \
+                or not isinstance(self.max_correlated_positions, int) \
+                or not 0 <= self.max_correlated_positions <= 20:
+            raise RiskError(
+                "Максимум корельованих відкритих позицій має бути цілим числом "
+                "від 0 до 20 (0 вимикає кореляційний гейт).")
 
 
 @dataclass(slots=True)
@@ -136,6 +157,30 @@ def _pct_text(fraction: Decimal) -> str:
     return f"{fraction * 100:.2f}%"
 
 
+def pearson_correlation(xs, ys) -> float | None:
+    """Pearson correlation of two return series (statistics only, not money).
+
+    Returns None for mismatched/short series or zero variance — callers
+    treat that as «не вдалося порахувати» (fail-closed at the API layer).
+    """
+    xs = list(xs)
+    ys = list(ys)
+    if len(xs) != len(ys) or len(xs) < 2:
+        return None
+    n = len(xs)
+    mean_x = sum(xs) / n
+    mean_y = sum(ys) / n
+    cov = sum((x - mean_x) * (y - mean_y) for x, y in zip(xs, ys))
+    var_x = sum((x - mean_x) ** 2 for x in xs)
+    var_y = sum((y - mean_y) ** 2 for y in ys)
+    if var_x <= 0 or var_y <= 0:
+        return None
+    value = cov / (var_x * var_y) ** 0.5
+    if value != value or value in (float("inf"), float("-inf")):
+        return None
+    return max(-1.0, min(1.0, value))
+
+
 def adjusted_equity(equity: Decimal, external_net_total: Decimal) -> Decimal:
     return equity - external_net_total
 
@@ -168,6 +213,7 @@ def evaluate_entry(
     proposed_notional_usdt: Decimal | None = None,
     proposed_risk_usdt: Decimal | None = None,
     proposed_quote_volume_24h: Decimal | None = None,
+    correlated_open_positions: tuple[tuple[str, Decimal], ...] | None = None,
 ) -> RiskDecision:
     """Decide whether a NEW paper entry may increase exposure right now.
 
@@ -232,6 +278,29 @@ def evaluate_entry(
             "Такі пари легко «зрушити» і важко вийти без втрат — вхід заблоковано."
         )
 
+    # RISK-004 (0.1.103): кореляційний гейт для НОВОГО входу. None =
+    # викликач не надав кореляцій (старі шляхи/тести) — перевірка спить,
+    # як stop-risk/ліквідність; API-шар САМ вирішує fail-closed
+    # (CORRELATION_UNVERIFIED), коли кореляцію порахувати не вдалося.
+    # Додавання до вже відкритої позиції гейт не бачить: кластер не росте.
+    if config.correlation_threshold > 0 and config.max_correlated_positions >= 1 \
+            and is_new_position and correlated_open_positions is not None:
+        correlated = [
+            (sym, corr) for sym, corr in correlated_open_positions
+            if abs(corr) >= config.correlation_threshold
+        ]
+        if len(correlated) >= config.max_correlated_positions:
+            strongest_symbol, strongest_corr = max(correlated, key=lambda pair: abs(pair[1]))
+            codes.append("CORRELATION_GATE")
+            reasons.append(
+                f"Кандидат сильно корелює з відкритою позицією {strongest_symbol} "
+                f"(коефіцієнт {format(strongest_corr, '.2f')} при порозі "
+                f"{format(config.correlation_threshold, 'f')}): корельованих відкритих "
+                f"позицій щонайменше {len(correlated)} при ліміті "
+                f"{config.max_correlated_positions}. Корельовані монети рухаються "
+                "разом — така «диверсифікація» не захищає від спільного падіння."
+            )
+
     if proposed_notional_usdt is not None and equity > 0 \
             and proposed_notional_usdt > equity * config.max_leverage:
         codes.append("LEVERAGE_LIMIT")
@@ -276,6 +345,10 @@ class RiskStore:
                 max_leverage=Decimal(str(stored_config.get("max_leverage", "1"))),
                 min_quote_volume_24h=Decimal(str(
                     stored_config.get("min_quote_volume_24h", "1000000"))),
+                correlation_threshold=Decimal(str(
+                    stored_config.get("correlation_threshold", "0.80"))),
+                max_correlated_positions=int(stored_config.get(
+                    "max_correlated_positions", 1)),
             )
             state = RiskState(
                 day_date=stored_state.get("day_date"),
@@ -311,6 +384,8 @@ class RiskStore:
                 "max_positions": config.max_positions,
                 "max_leverage": format(config.max_leverage, "f"),
                 "min_quote_volume_24h": format(config.min_quote_volume_24h, "f"),
+                "correlation_threshold": format(config.correlation_threshold, "f"),
+                "max_correlated_positions": config.max_correlated_positions,
             },
             "state": {
                 "day_date": state.day_date,

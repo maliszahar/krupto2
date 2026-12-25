@@ -63,13 +63,16 @@ function isAllowedRiskPostBody(route, body) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) return false;
   const keys = Object.keys(body).sort().join(',');
   if (route === '/api/risk/settings') {
-    return keys === 'daily_loss_limit_pct,max_drawdown_pct,max_positions,min_quote_volume_24h,risk_per_trade_pct'
+    return keys === 'correlation_threshold,daily_loss_limit_pct,max_correlated_positions,max_drawdown_pct,max_positions,min_quote_volume_24h,risk_per_trade_pct'
       && isWalletAmount(body.min_quote_volume_24h)
       && isWalletAmount(body.risk_per_trade_pct)
       && isWalletAmount(body.daily_loss_limit_pct)
       && isWalletAmount(body.max_drawdown_pct)
+      && isWalletAmount(body.correlation_threshold)
       && Number.isInteger(body.max_positions)
-      && body.max_positions >= 1 && body.max_positions <= 20;
+      && body.max_positions >= 1 && body.max_positions <= 20
+      && Number.isInteger(body.max_correlated_positions)
+      && body.max_correlated_positions >= 0 && body.max_correlated_positions <= 20;
   }
   if (route === '/api/risk/emergency') {
     return keys === 'action' && RISK_EMERGENCY_ACTIONS.has(body.action);
