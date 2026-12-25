@@ -121,7 +121,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         await service.client.close()
 
 
-app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.1.65", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.1.66", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
 logger = logging.getLogger(__name__)
 
@@ -1649,6 +1649,11 @@ async def _backfill_symbol(store: HistoryStore, symbol: str, interval: str) -> d
     added_total = duplicates_total = conflicts_total = skipped_total = 0
     reached_latest = False
     for _page_index in range(_BACKFILL_MAX_PAGES):
+        if _page_index:
+            # Пауза між сторінками однієї пари (0.1.66): фронт викликає
+            # backfill по одній парі за раз і показує прогрес; разом із
+            # паузою між парами це тримає темп нижче вагових лімітів Binance.
+            await asyncio.sleep(0.3)
         page = await service.fetch_history_page(symbol, interval, start, 1000)
         # AUD-06: ще формовану за біржовим годинником свічку не зберігаємо,
         # навіть якщо локальний годинник хоста випереджає біржу.

@@ -122,6 +122,12 @@
 - Frontend: collectHistory повертає {added,failed} і пише historyFailed; auto фінальна нота попереджає про failedCount; diagnosticsText додає список failed + first_errors датасету.
 - CSS: ≤1500px tracks 44 + pill-text none + padding 20; ≤1100 tracks none + crumb prefix none; .system-widget flex-wrap.
 
+## 0.1.66 — Live progress for universe collection (per-pair loop + progress bar)
+
+- collectHistory('ALL') переписано: targets = universe.symbols (дозавантаження api.universe() якщо стан порожній), цикл по парах із setHistoryProgress({done,total}); FEATURED — ті самі 5, прогрес теж показується. Повертає {added,failed} як раніше.
+- UI: .auto-progress (label «Іде прогін, зачекайте…» + track/fill width%) у data-guide після кнопки автоматики; null у finally.
+- Backend _backfill_symbol: asyncio.sleep(0.3) перед сторінками після першої (фронт по парах; ALL-loop пауза 0.1.65 лишається для сумісності API).
+
 ## Важливі обмеження
 
 - Тільки відкриті Spot REST endpoints; event time для ціни/Bid/Ask не підтверджений.

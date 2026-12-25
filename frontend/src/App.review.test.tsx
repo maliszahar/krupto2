@@ -725,8 +725,8 @@ describe('App automatic data pipeline (0.1.56)', () => {
     expect(autoButton.textContent).toContain('Зробити все автоматично (1m)');
     await act(async () => { autoButton.click(); });
 
-    expect(mockedApi.historyBackfill).toHaveBeenCalledTimes(6);
-    expect(mockedApi.historyBackfill).toHaveBeenCalledWith('ALL', '1m');
+    expect(mockedApi.historyBackfill).toHaveBeenCalledTimes(11);
+    expect(mockedApi.historyBackfill).toHaveBeenCalledWith('PEPEUSDT', '1m');
     expect(mockedApi.historyParquetExport).toHaveBeenCalledWith('ALL', '1m');
     expect(mockedApi.historyDatasetBuild).toHaveBeenCalledWith('ALL', '1m');
     expect(mockedApi.historyBaselines).toHaveBeenCalledWith('BTCUSDT', '1m', 5);
@@ -818,7 +818,7 @@ describe('0.1.62 topbar cleanup, sidebar settings/logs, auto dataset rebuild', (
     await act(async () => { logsButton.click(); });
     const area = container.querySelector<HTMLTextAreaElement>('.logs-text')!;
     expect(area).toBeTruthy();
-    expect(area.value).toContain('Версія: 0.1.65');
+    expect(area.value).toContain('Версія: 0.1.66');
     expect(area.value).toContain('Самоперевірка:');
     const copyButton = [...container.querySelectorAll<HTMLButtonElement>('button')]
       .find(button => button.textContent?.includes('Копіювати діагностику'))!;
@@ -866,7 +866,7 @@ describe('0.1.62 topbar cleanup, sidebar settings/logs, auto dataset rebuild', (
     const autoButton = container.querySelector<HTMLButtonElement>('.data-guide-auto')!;
     await act(async () => { autoButton.click(); });
 
-    expect(mockedApi.historyBackfill).toHaveBeenCalledWith('ALL', '1m');
+    expect(mockedApi.historyBackfill).toHaveBeenCalledWith('PEPEUSDT', '1m');
     expect(mockedApi.historyParquetExport).toHaveBeenCalledWith('ALL', '1m');
     expect(mockedApi.historyDatasetBuild).toHaveBeenCalledWith('ALL', '1m');
     expect(container.textContent).toContain('Автоматика завершила всі кроки');
@@ -946,5 +946,34 @@ describe('0.1.65 failed pairs preserved in logs diagnostics', () => {
     const area = container.querySelector<HTMLTextAreaElement>('.logs-text')!;
     expect(area.value).toContain('XYZUSDT');
     expect(area.value).toContain('ABCUSDT');
+  });
+});
+
+describe('0.1.66 universe collection progress', () => {
+  it('shows a progress bar while pairs are being collected', async () => {
+    localStorage.setItem('crypto-ai-scalper.workspace.v1', JSON.stringify({
+      symbol: 'BTCUSDT', interval: '1m', sidebarOpen: true, page: 'Стан системи',
+    }));
+    const resolvers: Array<(value: never) => void> = [];
+    mockedApi.historyBackfill.mockImplementation((() => new Promise<never>((resolve) => {
+      resolvers.push(resolve as (value: never) => void);
+    })) as never);
+    await renderApp();
+    const allButton = [...container.querySelectorAll<HTMLButtonElement>('button')]
+      .find(button => button.textContent?.includes('Історія всього універсу'))!;
+    expect(allButton).toBeTruthy();
+    await act(async () => { allButton.click(); });
+    const progress = container.querySelector('.auto-progress');
+    expect(progress?.textContent).toContain('Іде прогін, зачекайте');
+    expect(progress?.textContent).toContain('з 6 пар');
+    expect(container.querySelector('.auto-progress-fill')).toBeTruthy();
+    while (resolvers.length) {
+      const pending = resolvers.splice(0);
+      await act(async () => {
+        pending.forEach(resolve => resolve({results: [{added: 10}], failed: []} as never));
+      });
+    }
+    expect(container.querySelector('.auto-progress')).toBeNull();
+    expect(container.textContent).toContain('Завантажено свічок 1m: +60');
   });
 });
