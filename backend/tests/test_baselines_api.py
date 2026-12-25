@@ -148,3 +148,25 @@ def test_baselines_compare_horizons_must_be_bool(baselines_client):
         _post({"symbol": "BTCUSDT", "interval": "1m", "horizon": 5,
                "compare_horizons": "true"})])
     assert report.status_code == 422
+
+
+def test_triple_barrier_labels_via_api(baselines_client):
+    _seed_and_export(n=300)
+    (report,) = baselines_client([
+        _post({"symbol": "BTCUSDT", "interval": "1m", "horizon": 5, "triple_barrier": True})])
+    assert report.status_code == 200, report.text
+    body = report.json()
+    assert body["symbol"] == "BTCUSDT"
+    assert body["version"] == "triple-barrier-v1"
+    assert body["tp_mult"] == 2.0 and body["sl_mult"] == 1.0 and body["vertical_bars"] == 30
+    assert set(body["counts"]) == {"TP_FIRST", "SL_FIRST", "TIMEOUT", "AMBIGUOUS"}
+    assert sum(body["counts"].values()) == body["labeled_rows"]
+    assert body["labeled_rows"] + sum(body["excluded"].values()) == body["rows_total"]
+    assert "labels" not in body  # API повертає підсумок, не погоровий список
+
+
+def test_triple_barrier_must_be_bool(baselines_client):
+    _seed_and_export(n=300)
+    (report,) = baselines_client([
+        _post({"symbol": "BTCUSDT", "interval": "1m", "horizon": 5, "triple_barrier": "yes"})])
+    assert report.status_code == 422

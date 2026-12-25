@@ -63,9 +63,9 @@
 | DATA-005 | P0 / 07 | Online/offline однакові ознаки та доступність даних | TESTED | `backend/app/features.py` (0.1.38): одна причинна `compute_features` для офлайн-датасету й майбутнього онлайну; префіксна тотожність та анти-look-ahead у тестах; повнота ознак у маніфесті датасету. Живий онлайн-шлях — Stage 08+ |
 | BACKTEST-002 | P0 / 08 | Event-clock, повторний прогін відтворюваний | NOT_STARTED | — |
 | BACKTEST-003 | P0 / 08 | Без свічкової майбутньої інформації, неоднозначний TP/SL | NOT_STARTED | — |
-| LABEL-001 | P0 / 10 | Triple Barrier: TP_FIRST/SL_FIRST/TIMEOUT/AMBIGUOUS | NOT_STARTED | — |
+| LABEL-001 | P0 / 10 | Triple Barrier: TP_FIRST/SL_FIRST/TIMEOUT/AMBIGUOUS | IN_PROGRESS | `backend/app/labels.py` (0.1.77): причинний ATR14, бар'єри 2×ATR (TP) / 1×ATR (SL), вертикаль 30 барів (параметри версіоновані, у звіті); AMBIGUOUS при дотику обох меж в одній свічці; прогалини/хвіст/nульовий ATR рахуються як виключення, не вгадуються; API тим самим маршрутом бейзлайнів + кнопка «Мітки». Інтеграція в датасет і прогнозний журнал (PRED-001/002) попереду |
 | PRED-002 | P0 / 10 | Append-only прогнози з версіями даних/моделі та результатом | NOT_STARTED | — |
-| ML-002 | P0 / 11–12 | Chronological Walk-Forward, purging/embargo, no leakage | TESTED | `backend/app/baselines.py::evaluate_columns(folds>=1)` (0.1.42): expanding window, ембарго=horizon перед кожним фолдом, пул і пофолдні метрики, більшість/модель перераховуються без тестових даних. Повноцінні triple-barrier мітки — LABEL-001 пізніше |
+| ML-002 | P0 / 11–12 | Chronological Walk-Forward, purging/embargo, no leakage | TESTED | `backend/app/baselines.py::evaluate_columns(folds>=1)` (0.1.42): expanding window, ембарго=horizon перед кожним фолдом, пул і пофолдні метрики, більшість/модель перераховуються без тестових даних. Triple-barrier мітки як розмітка — LABEL-001 (0.1.77, IN_PROGRESS; журнал прогнозів PRED-001/002 попереду) |
 | ML-003 | P0 / 11–12 | Baseline і прості моделі виміряні до складних ML | TESTED | `backend/app/baselines.py` (0.1.41): always_up/majority/momentum/mean_reversion/rsi_rule на причинних ознаках DATA-005, хронологічний спліт+ембарго, accuracy/balanced/confusion; API + кнопка «Бейзлайн». Event-backtester (BACKTEST-001) і walk-forward (ML-002) окремо попереду |
 | ML-004 | P0 / 11–12 | Модель навчена і статус «перевагу не підтверджено» можливий | NOT_STARTED | — |
 | CAL-001 | P0 / 12 | Brier/log-loss/reliability та калібрування тільки поза train | NOT_STARTED | — |
@@ -118,5 +118,5 @@
 Підсумок нижче генерується та перевіряється `scripts/check_requirements.py`; не редагуйте його вручну.
 
 <!-- generated-requirements-summary:start -->
-**Згенеровано перевіркою:** 101 унікальних ID. IMPLEMENTED 16; TESTED 29; IN_PROGRESS 9; NOT_STARTED 23; DEFERRED 20; BLOCKED 2; VERIFIED 2.
+**Згенеровано перевіркою:** 101 унікальних ID. IMPLEMENTED 16; TESTED 29; IN_PROGRESS 10; NOT_STARTED 22; DEFERRED 20; BLOCKED 2; VERIFIED 2.
 <!-- generated-requirements-summary:end -->

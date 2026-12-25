@@ -25,6 +25,7 @@ vi.mock('./lib/api', async importOriginal => {
       historyDatasetBuild: vi.fn(),
       historyBaselines: vi.fn(),
       historyHorizonComparison: vi.fn(),
+      historyTripleBarrier: vi.fn(),
       walletStatus: vi.fn(),
       walletSell: vi.fn(),
       protectiveStatus: vi.fn(),
@@ -820,7 +821,7 @@ describe('0.1.62 topbar cleanup, sidebar settings/logs, auto dataset rebuild', (
     await act(async () => { logsButton.click(); });
     const area = container.querySelector<HTMLTextAreaElement>('.logs-text')!;
     expect(area).toBeTruthy();
-    expect(area.value).toContain('Версія: 0.1.76');
+    expect(area.value).toContain('Версія: 0.1.77');
     expect(area.value).toContain('Самоперевірка:');
     const copyButton = [...container.querySelectorAll<HTMLButtonElement>('button')]
       .find(button => button.textContent?.includes('Копіювати діагностику'))!;
@@ -1265,5 +1266,32 @@ describe('0.1.76 selfcheck countdown and live guide numbers', () => {
     expect(mockedApi.historyParquetStatus).toHaveBeenCalled();
     expect(mockedApi.historyDatasetStatus).toHaveBeenCalled();
     expect(container.querySelector('.selfcheck-auto-note')?.textContent).toContain('через 30 с');
+  });
+});
+
+describe('0.1.77 triple-barrier labels (LABEL-001)', () => {
+  it('renders TP/SL/TIMEOUT/AMBIGUOUS counts in the note', async () => {
+    localStorage.setItem('crypto-ai-scalper.workspace.v1', JSON.stringify({
+      symbol: 'BTCUSDT', interval: '1m', sidebarOpen: true, page: 'Стан системи',
+    }));
+    mockedApi.historyTripleBarrier.mockResolvedValue({
+      symbol: 'BTCUSDT', interval: '1m', version: 'triple-barrier-v1',
+      tp_mult: 2, sl_mult: 1, vertical_bars: 30, rows_total: 1500, labeled_rows: 1457,
+      excluded: { missing_atr: 13, zero_atr: 0, insufficient_future: 30, gap_in_lookahead: 0 },
+      counts: { TP_FIRST: 300, SL_FIRST: 500, TIMEOUT: 640, AMBIGUOUS: 17 },
+      counts_pct: { TP_FIRST: 20.59, SL_FIRST: 34.32, TIMEOUT: 43.93, AMBIGUOUS: 1.17 },
+    } as never);
+    await renderApp();
+    const button = [...container.querySelectorAll<HTMLButtonElement>('button')]
+      .find(candidate => candidate.textContent?.includes('Мітки triple-barrier') && !candidate.closest('.data-guide'))!;
+    expect(button).toBeTruthy();
+    await act(async () => { button.click(); });
+    expect(mockedApi.historyTripleBarrier).toHaveBeenCalledWith('BTCUSDT', '1m');
+    expect(container.textContent).toContain('Triple-barrier мітки BTCUSDT (1m, тейк 2×ATR / стоп 1×ATR / вертикаль 30 барів)');
+    expect(container.textContent).toContain('спочатку тейк 300 (20.59%)');
+    expect(container.textContent).toContain('спочатку стоп 500 (34.32%)');
+    expect(container.textContent).toContain('час вийшов 640 (43.93%)');
+    expect(container.textContent).toContain('обидві межі в одній свічці 17 (1.17%)');
+    expect(container.textContent).toContain('розмічено 1457 з 1500');
   });
 });

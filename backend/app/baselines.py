@@ -59,6 +59,14 @@ from .logreg import train_logistic
 from .forest import train_forest
 from .forest import predict as _forest_predict
 from .forest import predict_proba as _forest_proba
+from .labels import (
+    DEFAULT_SL_MULT,
+    DEFAULT_TP_MULT,
+    DEFAULT_VERTICAL_BARS,
+    LabelError,
+    label_columns,
+    summarize_triple_barrier,
+)
 from .parquet_store import ParquetError, ParquetStore, pylist_columns
 
 STRATEGIES = ("always_up", "majority", "momentum", "mean_reversion", "rsi_rule", "logistic", "forest")
@@ -593,4 +601,22 @@ def evaluate_parquet_horizons(parquet_store: ParquetStore, symbol: str, interval
         "symbol": symbol,
         "interval": interval,
         **report,
+    }
+
+
+def evaluate_parquet_triple_barrier(parquet_store: ParquetStore, symbol: str, interval: str,
+                                    *, tp_mult=DEFAULT_TP_MULT, sl_mult=DEFAULT_SL_MULT,
+                                    vertical_bars=DEFAULT_VERTICAL_BARS) -> dict:
+    """Load one verified Parquet series and triple-barrier label it (LABEL-001)."""
+    columns = _load_parquet_columns(parquet_store, symbol, interval)
+    try:
+        report = label_columns(
+            columns, tp_mult=tp_mult, sl_mult=sl_mult, vertical_bars=vertical_bars,
+            step_ms=INTERVALS_MS[interval])
+    except LabelError:
+        raise  # чесна причина лишається текстом помилки (422 на API)
+    return {
+        "symbol": symbol,
+        "interval": interval,
+        **summarize_triple_barrier(report),
     }

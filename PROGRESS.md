@@ -186,6 +186,12 @@
 - Автоповтор переведено на 1-секундний відлік із ref-лічильником (на нулі — `loadSelfcheck`, скидання в 30); напис показує поточні секунди. `loadSelfcheck` після успішного звіту також викликає `loadHistory/loadParquet/loadDataset`. CPU/RAM у панелі системи — з 1 десятковою (API вже округлює RAM до 0.01 ГБ).
 - Тести: Python 338, Vitest 84 (fake-timer відлік 30→20→повтор + refresh викликів), Node 35, build OK.
 
+## 0.1.77 — Triple-barrier labeling core (LABEL-001 IN_PROGRESS)
+
+- Користувач підтвердив 0.1.76 і сказав рухатись далі. Новий `backend/app/labels.py`: для кожного рядка гіпотеза входу за закриттям; TP 2×ATR14, SL 1×ATR14, вертикаль 30 барів (версія `triple-barrier-v1`, параметри у звіті). Одна свічка, що чіпає обидві межі, → AMBIGUOUS. Виключення рахуються: missing_atr / zero_atr / insufficient_future / gap_in_lookahead (сітка `step_ms`). Touch index, bars held і realized return на дотику — у погорових мітках модуля; API повертає підсумок без списку.
+- API/UI: `triple_barrier: bool` (strict) на `/api/history/baselines`, Electron body-validator дозволяє лише boolean; кнопки «Мітки» (крок 4) і «Мітки triple-barrier», нота з класами та %. Інтеграція міток у датасет/моделі та прогнозний журнал — наступні окремі кроки (PRED-001/002 лишаються NOT_STARTED).
+- Тести: Python 345, Vitest 85, Node 35, build OK.
+
 ## Важливі обмеження
 
 - Тільки відкриті Spot REST endpoints; event time для ціни/Bid/Ask не підтверджений.

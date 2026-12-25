@@ -356,6 +356,19 @@ export type BaselineHorizonComparisonReport = {
   horizons: number[];
   comparisons: BaselineHorizonComparisonEntry[];
 };
+export type TripleBarrierReport = {
+  symbol: string;
+  interval: string;
+  version: string;
+  tp_mult: number;
+  sl_mult: number;
+  vertical_bars: number;
+  rows_total: number;
+  labeled_rows: number;
+  excluded: Record<string, number>;
+  counts: Record<string, number>;
+  counts_pct: Record<string, number>;
+};
 export type BaselineReport = {
   mode?: string;
   folds_count?: number;
@@ -489,6 +502,9 @@ export const api = {
   historyHorizonComparison: (symbol:string, interval:string, folds=5) =>
     post<BaselineHorizonComparisonReport>('/api/history/baselines',
       {symbol, interval, horizon: 5, folds, compare_horizons: true}),
+  historyTripleBarrier: (symbol:string, interval:string) =>
+    post<TripleBarrierReport>('/api/history/baselines',
+      {symbol, interval, horizon: 5, triple_barrier: true}),
   historyParquetExport: (symbol:string, interval:string) =>
     post<HistoryParquetExportResult>('/api/history/parquet', {symbol, interval}),
 };

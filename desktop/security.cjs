@@ -151,11 +151,14 @@ function isAllowedHistoryPostBody(route, body) {
     const foldsOk = body.folds === undefined
       || (Number.isInteger(body.folds) && body.folds >= 0 && body.folds <= 12);
     const compareOk = body.compare_horizons === undefined || typeof body.compare_horizons === 'boolean';
+    const tripleOk = body.triple_barrier === undefined || typeof body.triple_barrier === 'boolean';
     const keysOk = keys === 'horizon,interval,symbol'
       || keys === 'folds,horizon,interval,symbol'
       || keys === 'compare_horizons,horizon,interval,symbol'
-      || keys === 'compare_horizons,folds,horizon,interval,symbol';
-    return keysOk && compareOk
+      || keys === 'compare_horizons,folds,horizon,interval,symbol'
+      || keys === 'horizon,interval,symbol,triple_barrier'
+      || keys === 'folds,horizon,interval,symbol,triple_barrier';
+    return keysOk && compareOk && tripleOk
       && isUsdtPairSymbol(body.symbol) && intervalOk && foldsOk
       && Number.isInteger(body.horizon) && body.horizon >= 1 && body.horizon <= 60;
   }

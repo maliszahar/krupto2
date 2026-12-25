@@ -41,7 +41,8 @@ from .market import (
 from .fee_engine import FeePolicy
 from .history import INTERVALS_MS as HISTORY_INTERVALS_MS
 from .history import HistoryError, HistoryStore
-from .baselines import BaselineError, evaluate_parquet, evaluate_parquet_horizons
+from .baselines import BaselineError, evaluate_parquet, evaluate_parquet_horizons, evaluate_parquet_triple_barrier
+from .labels import LabelError
 from .dataset import DatasetError, DatasetStore
 from .parquet_store import ParquetError, ParquetStore
 from .selfcheck import build_selfcheck
@@ -121,7 +122,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         await service.client.close()
 
 
-app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.1.76", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.1.77", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
 logger = logging.getLogger(__name__)
 
@@ -1602,6 +1603,7 @@ class HistoryBaselinesRequest(BaseModel):
     horizon: int = 5
     folds: int = 0
     compare_horizons: bool = False
+    triple_barrier: bool = False
 
 
 @app.post("/api/history/baselines")
@@ -1626,6 +1628,11 @@ async def history_baselines(payload: HistoryBaselinesRequest):
             or not 0 <= payload.folds <= 12:
         raise HTTPException(status_code=422, detail="Кількість фолдів має бути цілим від 0 (один спліт) до 12 (walk-forward).")
     try:
+        if payload.triple_barrier:
+            # LABEL-001 (0.1.77): triple-barrier мітки з параметрами за
+            # замовчуванням модуля (2×ATR TP, 1×ATR SL, вертикаль 30 барів).
+            return await asyncio.to_thread(
+                evaluate_parquet_triple_barrier, _get_parquet_store(), symbol, interval)
         if payload.compare_horizons:
             # 0.1.74: той самий маршрут — порівняння 1/5/15/30 барів одним
             # запитом (folds=0 трактуємо як walk-forward із 5 фолдів).
@@ -1635,7 +1642,7 @@ async def history_baselines(payload: HistoryBaselinesRequest):
         return await asyncio.to_thread(
             evaluate_parquet, _get_parquet_store(), symbol, interval,
             horizon=payload.horizon, folds=payload.folds)
-    except BaselineError as exc:
+    except (BaselineError, LabelError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except ParquetError as exc:
         status_code = 503 if "pyarrow" in str(exc) else 422
