@@ -90,6 +90,8 @@ def test_status_goes_stale_after_jsonl_append_and_load_refuses_tampering(tmp_pat
     item = next(e for e in status["entries"] if e["symbol"] == "BTCUSDT" and e["interval"] == "1m")
     assert item["stale"] is True
     assert status["stale_files"] == 1
+    assert item["rows_behind"] == 1
+    assert status["stale_rows_behind"] == 1
 
     # Переекспорт знімає застарілість; load() віддає перевірену таблицю.
     parquet.export("BTCUSDT", "1m")

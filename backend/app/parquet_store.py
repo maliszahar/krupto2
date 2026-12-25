@@ -345,7 +345,7 @@ class ParquetStore:
                     entries.append({
                         "symbol": symbol, "interval": interval, "rows": 0, "bytes": 0,
                         "sha256": None, "source_sha256": None, "exported_at": None,
-                        "checksum_ok": True, "stale": False,
+                        "checksum_ok": True, "stale": False, "rows_behind": 0,
                     })
                     continue
                 path = self._file_for(symbol, interval)
@@ -354,12 +354,23 @@ class ParquetStore:
                 stale = self._store.file_sha256(symbol, interval) != entry.get("source_sha256")
                 total_rows += int(entry.get("rows", 0))
                 total_bytes += int(entry.get("bytes", 0))
+                # 0.1.87: наскільки джерело виросло після експорту (рядків).
+                # Графік дописує хвіст постійно — сам факт «stale» майже
+                # завжди означає кілька свіжих свічок, а не проблему.
+                rows_behind = 0
+                if stale:
+                    try:
+                        rows_behind = max(
+                            0, self._store.candle_count(symbol, interval) - int(entry.get("rows", 0)))
+                    except Exception:
+                        rows_behind = 0
                 entries.append({
                     "symbol": symbol, "interval": interval,
                     "rows": int(entry.get("rows", 0)), "bytes": int(entry.get("bytes", 0)),
                     "sha256": entry.get("sha256"), "source_sha256": entry.get("source_sha256"),
                     "exported_at": entry.get("exported_at"),
                     "checksum_ok": checksum_ok, "stale": stale,
+                    "rows_behind": rows_behind,
                 })
             return {
                 "entries": entries,
@@ -367,6 +378,7 @@ class ParquetStore:
                 "total_bytes": total_bytes,
                 "files": sum(1 for e in entries if e["rows"] > 0),
                 "stale_files": sum(1 for e in entries if e["stale"]),
+                "stale_rows_behind": sum(e.get("rows_behind", 0) for e in entries),
                 "all_checksums_ok": all_checksums_ok,
                 "last_error": self.last_error,
             }

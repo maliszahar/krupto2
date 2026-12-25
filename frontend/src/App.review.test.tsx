@@ -841,7 +841,7 @@ describe('0.1.62 topbar cleanup, sidebar settings/logs, auto dataset rebuild', (
     await act(async () => { logsButton.click(); });
     const area = container.querySelector<HTMLTextAreaElement>('.logs-text')!;
     expect(area).toBeTruthy();
-    expect(area.value).toContain('Версія: 0.1.86');
+    expect(area.value).toContain('Версія: 0.1.87');
     expect(area.value).toContain('Самоперевірка:');
     const copyButton = [...container.querySelectorAll<HTMLButtonElement>('button')]
       .find(button => button.textContent?.includes('Копіювати діагностику'))!;
@@ -1410,25 +1410,25 @@ describe('0.1.81 prediction journal (PRED-001 core)', () => {
   });
 });
 
-describe('0.1.82 stale Parquet threshold >2 flags the guide and panel', () => {
-  it('shows ! and the stale note only when more than two files are stale', async () => {
+describe('0.1.87 stale Parquet threshold by rows behind flags the guide and panel', () => {
+  it('shows ! and the stale note only when the export lags by at least 1000 rows', async () => {
     localStorage.setItem('crypto-ai-scalper.workspace.v1', JSON.stringify({
       symbol: 'BTCUSDT', interval: '1m', sidebarOpen: true, page: 'Стан системи',
     }));
     const staleEntry = (symbol: string) => ({
       symbol, interval: '1m', rows: 1500, bytes: 100, sha256: 'x', source_sha256: 'y',
-      exported_at: null, checksum_ok: true, stale: true,
+      exported_at: null, checksum_ok: true, stale: true, rows_behind: 400,
     });
     mockedApi.historyParquetStatus.mockResolvedValue({
       entries: [staleEntry('BTCUSDT'), staleEntry('ETHUSDT'), staleEntry('SOLUSDT')],
-      total_rows: 4500, total_bytes: 300, files: 3, stale_files: 3,
+      total_rows: 4500, total_bytes: 300, files: 3, stale_files: 3, stale_rows_behind: 1200,
       all_checksums_ok: true, last_error: null,
     } as never);
     await renderApp();
     const guide = container.querySelector('.data-guide')!;
     expect(guide.textContent).toContain('! 2 · Експорт у Parquet');
     expect(guide.textContent).toContain('є застарілі — бажано оновити');
-    expect(container.textContent).toContain('застарілих файлів: 3 (переекспортуйте)');
+    expect(container.textContent).toContain('застарілих файлів: 3 (відставання ~1,200 рядків, переекспортуйте)');
   });
 });
 

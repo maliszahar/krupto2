@@ -157,8 +157,9 @@ def test_selfcheck_dataset_warns_on_gaps(tmp_path):
     assert "Дозберіть історію" in checks["dataset"]["advice"]
 
 
-def test_parquet_stale_files_threshold(tmp_path):
-    # 0.1.72: 1-2 застарілі файли — ok (графік постійно дописує хвіст), >2 — warn.
+def test_parquet_stale_threshold_by_rows_behind(tmp_path):
+    # 0.1.87: тривога лише при суттєвому відставанні (≥1000 рядків);
+    # кілька застарілих файлів із хвостом графіка — ok.
     from backend.app.selfcheck import _parquet_check
     history, parquet = _stores(tmp_path)
     from datetime import datetime, timezone
@@ -178,7 +179,15 @@ def test_parquet_stale_files_threshold(tmp_path):
     assert _parquet_check(parquet)["status"] == "ok"  # stale = 1 (хвіст графіка)
     history.append_candles("ETHUSDT", "1m", [candle(base + step)], received_at=received)
     history.append_candles("SOLUSDT", "1m", [candle(base + step)], received_at=received)
-    assert _parquet_check(parquet)["status"] == "warn"  # stale = 3
+    # stale = 3 файли, але відставання лише 3 рядки — це хвіст, не тривога.
+    assert parquet.status()["stale_rows_behind"] == 3
+    assert _parquet_check(parquet)["status"] == "ok"
+    many = [candle(base + i * step) for i in range(1, 1002)]
+    received_late = datetime.fromtimestamp((base + 5000 * step) / 1000, tz=timezone.utc)
+    history.append_candles("BTCUSDT", "1m", many, received_at=received_late)
+    check = _parquet_check(parquet)
+    assert check["status"] == "warn"  # відставання ≥1000 рядків
+    assert "1,003" in check["detail"]
 
 
 def test_disk_check_warns_when_space_is_low(tmp_path, monkeypatch):

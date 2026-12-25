@@ -23,6 +23,10 @@
 - `npm run typecheck`, `npm run build`, syntax checks; живий backend у sandbox: health 200, без токена 401, ціни без доступу до Binance — чесний DISCONNECTED/UNAVAILABLE.
 - Binance live, Electron binary/runtime, Windows GUI та installer не перевірені.
 
+## 0.1.87 — Поріг застарілого Parquet за рядками відставання (≥1000)
+
+- Статус рахує rows_behind по серіях; самоперевірка/підказка/панель тривожать лише при ≥1000 рядків від експорту. Хвіст графіка в кілька свічок — зелена примітка, не warn.
+
 ## 0.1.86 — Live-прогнози з історії без Parquet
 
 - Live бере колонки напряму з JSONL-історії (графік дописує постійно): нові прогнози й закриття pending без ручного експорту; відбиток — SHA-256 файлу історії, поле source у журналі прогонів.

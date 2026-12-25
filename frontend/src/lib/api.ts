@@ -231,6 +231,7 @@ export type HistoryParquetEntry = {
   exported_at: string | null;
   checksum_ok: boolean;
   stale: boolean;
+  rows_behind?: number;
 };
 export type HistoryParquetStatus = {
   entries: HistoryParquetEntry[];
@@ -238,6 +239,7 @@ export type HistoryParquetStatus = {
   total_bytes: number;
   files: number;
   stale_files: number;
+  stale_rows_behind?: number;
   all_checksums_ok: boolean;
   last_error: string | null;
 };
