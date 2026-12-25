@@ -319,3 +319,36 @@ def test_build_wrong_interval_names_available_exports(tmp_path):
     assert "інтервалу 5m" in message
     assert "наявні експорти: 1m" in message
     assert "Експорт у Parquet (5m)" in message
+
+
+def test_build_records_triple_barrier_label_totals(tmp_path):
+    store = HistoryStore(tmp_path)
+    candles = []
+    for i in range(80):
+        candle = _candle(BASE + i * STEP, close=str(100 + i))
+        candle["high"] = str(102 + i)
+        candle["volume"] = str(10 + (i % 5))
+        candles.append(candle)
+    received_later = datetime.fromtimestamp((BASE + 100 * STEP) / 1000, tz=timezone.utc)
+    store.append_candles("BTCUSDT", "1m", candles, received_at=received_later)
+    parquet = ParquetStore(store, tmp_path)
+    parquet.export("BTCUSDT", "1m")
+    datasets = DatasetStore(parquet, tmp_path)
+
+    report = datasets.build(["BTCUSDT"], "1m", single=True)
+    series = report["series"][0]
+    labels = series["labels"]
+    assert labels["version"] == "triple-barrier-v1"
+    assert labels["rows_total"] == 80
+    assert labels["labeled_rows"] > 0
+    assert labels["labeled_rows"] + sum(labels["excluded"].values()) == 80
+    assert sum(labels["counts"].values()) == labels["labeled_rows"]
+    assert report["label_version"] == "triple-barrier-v1"
+    assert report["label_params"] == {"tp_mult": 2.0, "sl_mult": 1.0, "vertical_bars": 30}
+    assert report["total_labeled_rows"] == labels["labeled_rows"]
+    assert report["label_counts"] == labels["counts"]
+    assert sum(report["label_counts"].values()) == report["total_labeled_rows"]
+
+    status = datasets.status()
+    assert status["datasets"][0]["total_labeled_rows"] == labels["labeled_rows"]
+    assert status["datasets"][0]["label_counts"] == labels["counts"]

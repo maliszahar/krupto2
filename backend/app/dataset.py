@@ -36,6 +36,17 @@ from pathlib import Path
 
 from .features import FEATURE_NAMES, FeatureError, compute_features, feature_completeness
 from .history import INTERVALS_MS
+from .labels import (
+    DEFAULT_SL_MULT,
+    DEFAULT_TP_MULT,
+    DEFAULT_VERTICAL_BARS,
+    LABEL_NAMES,
+    LABEL_VERSION,
+    LabelError,
+    empty_label_summary,
+    label_columns,
+    summarize_triple_barrier,
+)
 from .market import is_usdt_pair
 from .parquet_store import ParquetError, ParquetStore, pylist_columns
 
@@ -240,6 +251,7 @@ def _error_series_entry(symbol: str, interval: str, message: str) -> dict:
         "issue_counts": {}, "issues": [message],
         "excluded_after_as_of": 0,
         "features": {"names": list(FEATURE_NAMES), "rows_total": 0, "rows_complete": 0},
+        "labels": empty_label_summary(0),
     }
 
 
@@ -282,6 +294,7 @@ class DatasetStore:
                     "issue_counts": {}, "issues": [str(exc)],
                     "excluded_after_as_of": 0,
                     "features": {"names": list(FEATURE_NAMES), "rows_total": 0, "rows_complete": 0},
+                    "labels": empty_label_summary(0),
                 })
                 continue
             try:
@@ -303,13 +316,25 @@ class DatasetStore:
                     # DATA-005: ознаки рахуються тією самою причинною функцією,
                     # що й онлайн-шлях; у маніфест іде лише повнота (сам ряд ознак
                     # детерміновано відновлюється з тих самих колонок).
-                    result["features"] = feature_completeness(
-                        compute_features(columns, step_ms=INTERVALS_MS[interval]))
+                    feature_rows = compute_features(columns, step_ms=INTERVALS_MS[interval])
+                    result["features"] = feature_completeness(feature_rows)
+                    # LABEL-001: мітки лишаються з маніфестом тієї самої точної
+                    # версії серії (підсумок без погорового списку; самі мітки
+                    # детерміновано відновлюються з колонок і тих самих ознак).
+                    try:
+                        result["labels"] = summarize_triple_barrier(label_columns(
+                            columns, step_ms=INTERVALS_MS[interval],
+                            feature_rows=feature_rows))
+                    except LabelError:
+                        result["labels"] = empty_label_summary(result["rows"])
+                        result["issues"] = [*result.get("issues", []),
+                                            "Не вдалося порахувати triple-barrier мітки для серії."]
                 else:
                     result["features"] = {
                         "names": list(FEATURE_NAMES),
                         "rows_total": result["rows"], "rows_complete": 0,
                     }
+                    result["labels"] = empty_label_summary(result["rows"])
                 entry = self._manifest_entry(symbol, interval)
                 result["sha256"] = entry.get("sha256")
                 result["source_sha256"] = entry.get("source_sha256")
@@ -359,8 +384,35 @@ class DatasetStore:
                 "повторюється, надішліть цей текст розробнику."
             )
 
+        label_counts = {name: 0 for name in LABEL_NAMES}
+        label_excluded = {
+            "missing_atr": 0, "zero_atr": 0,
+            "insufficient_future": 0, "gap_in_lookahead": 0,
+        }
+        total_labeled_rows = 0
+        for item in series:
+            summary = item.get("labels") or {}
+            total_labeled_rows += int(summary.get("labeled_rows") or 0)
+            counts = summary.get("counts") or {}
+            for name in LABEL_NAMES:
+                label_counts[name] += int(counts.get(name) or 0)
+            excluded = summary.get("excluded") or {}
+            for key in label_excluded:
+                label_excluded[key] += int(excluded.get(key) or 0)
+        label_counts_pct = {
+            name: (round(label_counts[name] / total_labeled_rows * 100, 2)
+                   if total_labeled_rows else 0.0)
+            for name in LABEL_NAMES
+        }
+        label_params = {
+            "tp_mult": DEFAULT_TP_MULT,
+            "sl_mult": DEFAULT_SL_MULT,
+            "vertical_bars": DEFAULT_VERTICAL_BARS,
+        }
+
         identity = {
             "format": DATASET_FORMAT, "interval": interval, "as_of_ms": as_of_ms,
+            "labels": {"version": LABEL_VERSION, **label_params},
             "series": [
                 {"symbol": s["symbol"], "sha256": s["sha256"], "rows": s["rows"]}
                 for s in series
@@ -386,6 +438,12 @@ class DatasetStore:
             "total_missing_steps": sum(s["missing_steps"] for s in series),
             "total_excluded_after_as_of": sum(s["excluded_after_as_of"] for s in series),
             "total_feature_rows": sum(s["features"]["rows_complete"] for s in series),
+            "label_version": LABEL_VERSION,
+            "label_params": label_params,
+            "total_labeled_rows": total_labeled_rows,
+            "label_counts": label_counts,
+            "label_counts_pct": label_counts_pct,
+            "label_excluded": label_excluded,
             "first_errors": _representative_errors(series),
             "series": series,
         }
@@ -429,6 +487,12 @@ class DatasetStore:
                     "total_rows": raw.get("total_rows"),
                     "total_missing_steps": raw.get("total_missing_steps"),
                     "total_feature_rows": raw.get("total_feature_rows"),
+                    "label_version": raw.get("label_version"),
+                    "label_params": raw.get("label_params"),
+                    "total_labeled_rows": raw.get("total_labeled_rows"),
+                    "label_counts": raw.get("label_counts"),
+                    "label_counts_pct": raw.get("label_counts_pct"),
+                    "label_excluded": raw.get("label_excluded"),
                     "first_errors": raw.get("first_errors", []),
                 })
         datasets.sort(key=lambda d: str(d.get("built_at") or ""), reverse=True)

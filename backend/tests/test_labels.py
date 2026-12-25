@@ -1,6 +1,7 @@
 """Stage 08 (LABEL-001): triple-barrier labels TP_FIRST/SL_FIRST/TIMEOUT/AMBIGUOUS."""
 import pytest
 
+from backend.app.features import compute_features
 from backend.app.labels import LabelError, label_columns
 
 STEP = 60_000
@@ -98,3 +99,14 @@ def test_label_parameter_validation():
     bad["high"][10] = 90.0  # high < low
     with pytest.raises(LabelError, match="high < low"):
         label_columns(bad, vertical_bars=5, step_ms=STEP)
+
+
+def test_provided_feature_rows_are_reused_and_validated():
+    columns = _columns()
+    rows = compute_features(columns, step_ms=STEP)
+    direct = label_columns(columns, tp_mult=1.0, sl_mult=1.0, vertical_bars=5, step_ms=STEP)
+    supplied = label_columns(
+        columns, tp_mult=1.0, sl_mult=1.0, vertical_bars=5, step_ms=STEP, feature_rows=rows)
+    assert supplied == direct
+    with pytest.raises(LabelError, match="Надані ознаки"):
+        label_columns(columns, vertical_bars=5, step_ms=STEP, feature_rows=rows[:-1])

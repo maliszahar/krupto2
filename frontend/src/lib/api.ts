@@ -261,6 +261,7 @@ export type DatasetSeriesResult = {
   issue_counts: Record<string, number>;
   issues: string[];
   excluded_after_as_of: number;
+  labels?: TripleBarrierSummary;
 };
 export type DatasetReport = {
   dataset_id: string;
@@ -278,6 +279,12 @@ export type DatasetReport = {
   total_missing_steps: number;
   total_excluded_after_as_of: number;
   total_feature_rows: number;
+  label_version?: string;
+  label_params?: {tp_mult: number; sl_mult: number; vertical_bars: number};
+  total_labeled_rows?: number;
+  label_counts?: Record<string, number>;
+  label_counts_pct?: Record<string, number>;
+  label_excluded?: Record<string, number>;
   first_errors?: {symbol: string; issue: string}[];
   series: DatasetSeriesResult[];
 };
@@ -295,6 +302,12 @@ export type DatasetStatusEntry = {
   total_rows: number;
   total_missing_steps: number;
   total_feature_rows: number | null;
+  label_version?: string | null;
+  label_params?: {tp_mult: number; sl_mult: number; vertical_bars: number} | null;
+  total_labeled_rows?: number | null;
+  label_counts?: Record<string, number> | null;
+  label_counts_pct?: Record<string, number> | null;
+  label_excluded?: Record<string, number> | null;
   first_errors?: {symbol: string; issue: string}[];
 };
 export type HistoryDatasetStatus = {
@@ -356,9 +369,7 @@ export type BaselineHorizonComparisonReport = {
   horizons: number[];
   comparisons: BaselineHorizonComparisonEntry[];
 };
-export type TripleBarrierReport = {
-  symbol: string;
-  interval: string;
+export type TripleBarrierSummary = {
   version: string;
   tp_mult: number;
   sl_mult: number;
@@ -368,6 +379,10 @@ export type TripleBarrierReport = {
   excluded: Record<string, number>;
   counts: Record<string, number>;
   counts_pct: Record<string, number>;
+};
+export type TripleBarrierReport = TripleBarrierSummary & {
+  symbol: string;
+  interval: string;
 };
 export type BaselineReport = {
   mode?: string;

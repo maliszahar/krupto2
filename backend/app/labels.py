@@ -73,16 +73,40 @@ def _series_values(columns: dict, name: str) -> list[float]:
     return values
 
 
+def empty_label_summary(rows_total: int = 0) -> dict:
+    """Zeroed summary for series that cannot/should not be labeled."""
+    return {
+        "version": LABEL_VERSION,
+        "tp_mult": DEFAULT_TP_MULT,
+        "sl_mult": DEFAULT_SL_MULT,
+        "vertical_bars": DEFAULT_VERTICAL_BARS,
+        "rows_total": rows_total,
+        "labeled_rows": 0,
+        "excluded": {
+            "missing_atr": 0,
+            "zero_atr": 0,
+            "insufficient_future": 0,
+            "gap_in_lookahead": 0,
+        },
+        "counts": {name: 0 for name in LABEL_NAMES},
+        "counts_pct": {name: 0.0 for name in LABEL_NAMES},
+    }
+
+
 def label_columns(columns: dict, *, tp_mult=DEFAULT_TP_MULT, sl_mult=DEFAULT_SL_MULT,
-                  vertical_bars=DEFAULT_VERTICAL_BARS, step_ms: int | None = None) -> dict:
-    """Label every row of one series; returns summary counts + the labels."""
+                  vertical_bars=DEFAULT_VERTICAL_BARS, step_ms: int | None = None,
+                  feature_rows: list[dict] | None = None) -> dict:
+    """Label every row of one series; returns summary counts + the labels.
+
+    ``feature_rows`` may be supplied by callers that already computed the
+    causal features for exactly these columns (dataset builds), so the
+    features are not computed twice. When supplied, they must be the
+    :func:`backend.app.features.compute_features` output for the same
+    columns and ``step_ms`` segmentation.
+    """
     tp = _valid_multiplier("tp_mult", tp_mult)
     sl = _valid_multiplier("sl_mult", sl_mult)
     vertical = _valid_vertical(vertical_bars)
-    try:
-        feature_rows = compute_features(columns, step_ms=step_ms)
-    except (FeatureError, KeyError, TypeError, ValueError) as exc:
-        raise LabelError(f"Не вдалося обчислити ознаки для міток: {exc}") from exc
     closes = _series_values(columns, "close")
     highs = _series_values(columns, "high")
     lows = _series_values(columns, "low")
@@ -90,9 +114,22 @@ def label_columns(columns: dict, *, tp_mult=DEFAULT_TP_MULT, sl_mult=DEFAULT_SL_
     n = len(closes)
     if not (len(highs) == len(lows) == n):
         raise LabelError("Колонки OHLC різної довжини — мітки не рахуються.")
+    if step_ms is not None and len(opens) != n:
+        raise LabelError("Колонка open_time_ms не відповідає довжині серії — мітки не рахуються.")
     for i in range(n):
         if highs[i] < lows[i]:
             raise LabelError(f"Рядок {i}: high < low — мітки не рахуються.")
+    if feature_rows is None:
+        try:
+            feature_rows = compute_features(columns, step_ms=step_ms)
+        except (FeatureError, KeyError, TypeError, ValueError) as exc:
+            raise LabelError(f"Не вдалося обчислити ознаки для міток: {exc}") from exc
+    elif len(feature_rows) != n:
+        raise LabelError("Надані ознаки не відповідають довжині серії — мітки не рахуються.")
+    bad_step = [False] * n
+    if step_ms is not None:
+        for j in range(1, n):
+            bad_step[j] = int(opens[j]) - int(opens[j - 1]) != step_ms
 
     labels: list[dict] = []
     excluded = {
@@ -120,7 +157,7 @@ def label_columns(columns: dict, *, tp_mult=DEFAULT_TP_MULT, sl_mult=DEFAULT_SL_
         touch_index = None
         gap = False
         for j in range(i + 1, i + vertical + 1):
-            if step_ms is not None and int(opens[j]) - int(opens[j - 1]) != step_ms:
+            if bad_step[j]:
                 gap = True
                 break
             hit_tp = highs[j] >= tp_price

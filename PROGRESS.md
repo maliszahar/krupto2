@@ -192,6 +192,12 @@
 - API/UI: `triple_barrier: bool` (strict) на `/api/history/baselines`, Electron body-validator дозволяє лише boolean; кнопки «Мітки» (крок 4) і «Мітки triple-barrier», нота з класами та %. Інтеграція міток у датасет/моделі та прогнозний журнал — наступні окремі кроки (PRED-001/002 лишаються NOT_STARTED).
 - Тести: Python 345, Vitest 85, Node 35, build OK.
 
+## 0.1.78 — LABEL-001: мітки в маніфесті датасету
+
+- За Windows-нотою користувача (ZILUSDT 1m, 1613 розмічених рядків) інтеграція міток у датасет: `label_columns` приймає вже порахований `feature_rows` (валідація довжини) і попередньо рахує `bad_step` сітки, тож збірка датасету не платить подвійний прохід ознак.
+- `DatasetStore.build`: для OK/DEGRADED серій у маніфест іде `labels` (підсумок без погорового списку); INVALID/ERROR серіям — `empty_label_summary`. Звіт доповнено `label_version`, `label_params`, `total_labeled_rows`, `label_counts(_pct)`, `label_excluded`; версія/параметри міток увійшли в identity, отже dataset_id їх враховує. Успадковані маніфести без міток читаються як null у статусі.
+- UI: нота «Зібрати датасет» показує розмічені рядки та чотири класи у відсотках; рядок датасету панелі системи показує «міток: N» для нових датасетів. Тести: Python 347, Vitest 85, Node 35, build OK.
+
 ## Важливі обмеження
 
 - Тільки відкриті Spot REST endpoints; event time для ціни/Bid/Ask не підтверджений.
