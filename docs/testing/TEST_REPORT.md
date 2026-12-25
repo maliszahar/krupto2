@@ -325,3 +325,8 @@ Stage 08 ML-001 друга родина: backend/app/forest.py (детермін
 ## Прогін 2026-12-25 (версія 0.1.62 — автоперезбірка датасету, налаштування/логи, чиста шапка, Linux sandbox сесії розробки)
 
 За запитами користувача: (1) guideDatasetReady вимагає статус OK/DEGRADED і error_count=0 (INCOMPLETE з 522 помилковими серіями більше не «готовий»); крок 3 показує статус, «Зараз головне» → runAutoPipeline; тест: stale Parquet + INCOMPLETE → автоматика переекспортовує і перезбирає без backfill (історія є). (2) sidebar-bottom: «Налаштування» (settingsPanel, keep-awake перенесено з панелі системи) і «Логи» (ScrollText + side-alert-dot при systemAttention) → модалка з diagnosticsText (версія 0.1.62, connection, метрики, універс, історія, Parquet, датасет, самоперевірка) і копіюванням у буфер. (3) topbar: видалено кнопку «Допомога» (HelpCircle) і .avatar; текст плашки в .topbar-safety-text, ≤760px — лише іконка щита. Тести: Python 330, Vitest 63, Node 35, build OK.
+
+
+## Прогін 2026-12-25 (версія 0.1.63 — статус-слово в меню, круг оновлення, плашка у верхньому ряду, Linux sandbox сесії розробки)
+
+За скріншотом користувача 0.1.62 (шапка пів-екрана): (1) nav-alert-dot замінено на .nav-status-chip: dataReady=guideDatasetReady&&!systemAttention → «ГОТОВО» (.ok) або «НЕ ГОТОВО» (.warn, пульс navAlertPulse) на пункті «Стан системи»; (2) .topbar-safety-text ховається вже ≤1100px (було ≤760) — плашка-щит лишається у першому ряду, у другий не падає; (3) .page-heading («ВАША КРИПТОПАНЕЛЬ/Доброго дня») видалено, замість refresh-button — .page-tools>.refresh-circle (той самий loadPrices/tooltip/disabled/spin), бейдж .refresh-alert «!» миготить при connection!=='connected'||priceError||universe.error. Тести: Python 330, Vitest 66, Node 35, build OK.

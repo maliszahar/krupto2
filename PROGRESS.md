@@ -102,6 +102,12 @@
 - sidebar-bottom: Settings→сторінка Налаштування (keep-awake перенесено з systemPanel), ScrollText «Логи» (side-alert-dot при systemAttention) → модалка logs з diagnosticsText (state) + clipboard copy + loadSelfcheck при відкритті.
 - topbar: прибрано icon-btn Допомога та .avatar; pill текст у .topbar-safety-text, ≤760px ховається (лишається ShieldCheck).
 
+## 0.1.63 — Menu status word; refresh circle + alert; pill stays top row
+
+- nav-status-chip замість nav-alert-dot на пункті «Стан системи»: dataReady=guideDatasetReady&&!systemAttention → «ГОТОВО» ok, інакше «НЕ ГОТОВО» warn+пульс.
+- .page-heading видалено; .page-tools>.refresh-circle (loadPrices, той самий tooltip/disabled/spin) + .refresh-alert «!» при connection!=='connected'||priceError||universe.error.
+- Пилка: .topbar-safety-text ховається ≤1100px (було ≤760) → щит лишається у першому ряду.
+
 ## Важливі обмеження
 
 - Тільки відкриті Spot REST endpoints; event time для ціни/Bid/Ask не підтверджений.

@@ -791,7 +791,7 @@ describe('App system section navigation + alert badge (0.1.60)', () => {
     }));
     await renderApp();
     expect(container.querySelector('.system-panel')).toBeNull();
-    expect(container.querySelector('.nav-alert-dot')).not.toBeNull();
+    expect(container.querySelector('.nav-status-chip.warn')?.textContent).toBe('НЕ ГОТОВО');
 
     const navButton = [...container.querySelectorAll<HTMLButtonElement>('button')]
       .find(button => button.textContent?.includes('Стан системи'))!;
@@ -817,7 +817,7 @@ describe('0.1.62 topbar cleanup, sidebar settings/logs, auto dataset rebuild', (
     await act(async () => { logsButton.click(); });
     const area = container.querySelector<HTMLTextAreaElement>('.logs-text')!;
     expect(area).toBeTruthy();
-    expect(area.value).toContain('Версія: 0.1.62');
+    expect(area.value).toContain('Версія: 0.1.63');
     expect(area.value).toContain('Самоперевірка:');
     const copyButton = [...container.querySelectorAll<HTMLButtonElement>('button')]
       .find(button => button.textContent?.includes('Копіювати діагностику'))!;
@@ -869,5 +869,40 @@ describe('0.1.62 topbar cleanup, sidebar settings/logs, auto dataset rebuild', (
     expect(mockedApi.historyParquetExport).toHaveBeenCalledWith('ALL', '1m');
     expect(mockedApi.historyDatasetBuild).toHaveBeenCalledWith('ALL', '1m');
     expect(container.textContent).toContain('Автоматика завершила всі кроки');
+  });
+});
+
+describe('0.1.63 refresh circle, heading removed, menu status word', () => {
+  it('has no big greeting heading; refresh is a circle and clicking reloads prices', async () => {
+    await renderApp();
+    expect(container.querySelector('.page-heading')).toBeNull();
+    expect(container.textContent).not.toContain('Доброго дня');
+    const circle = container.querySelector<HTMLButtonElement>('.refresh-circle')!;
+    expect(circle).toBeTruthy();
+    expect(circle.getAttribute('aria-label')).toBe('Оновити дані');
+    expect(container.querySelector('.refresh-alert')).toBeNull();
+    const callsBefore = mockedApi.prices.mock.calls.length;
+    await act(async () => { circle.click(); });
+    expect(mockedApi.prices.mock.calls.length).toBeGreaterThan(callsBefore);
+  });
+
+  it('shows a blinking red exclamation on the circle when prices fail', async () => {
+    mockedApi.prices.mockRejectedValue(new Error('мережа недоступна'));
+    await renderApp();
+    expect(container.querySelector('.refresh-circle')).toBeTruthy();
+    expect(container.querySelector('.refresh-alert')?.textContent).toBe('!');
+  });
+
+  it('shows ГОТОВО chip when dataset is OK and selfcheck is clean', async () => {
+    mockedApi.systemSelfcheck.mockResolvedValue({
+      checks: [{id: 'mock', title: 'Все працює', status: 'ok', detail: 'Зауважень немає', advice: null}],
+      overall: 'ok',
+    } as never);
+    mockedApi.historyDatasetStatus.mockResolvedValue({
+      datasets: [{dataset_id: 'abc', interval: '1m', as_of_ms: null, built_at: '2026-12-21T10:00:00Z', status: 'OK', series_count: 5, ok_count: 5, degraded_count: 0, invalid_count: 0, error_count: 0, total_rows: 10000, total_missing_steps: 0, total_feature_rows: 9900}],
+      count: 1,
+    } as never);
+    await renderApp();
+    expect(container.querySelector('.nav-status-chip.ok')?.textContent).toBe('ГОТОВО');
   });
 });
