@@ -236,6 +236,32 @@ describe('WalletPanel trade errors (0.1.23)', () => {
     expect(mockedApi.walletBuy).toHaveBeenCalledTimes(1);
     expect(mockedApi.walletBuy.mock.calls[0][0]).toBe('BTCUSDT');
   });
+
+  it('shows a hint instead of silently ignoring the steppers without a price (0.1.99)', async () => {
+    await act(async () => { root.render(<WalletPanel />); });
+    const stepUp = [...container.querySelectorAll<HTMLButtonElement>('button')]
+      .find(button => button.getAttribute('aria-label') === 'Збільшити стоп-лос на 0,5%');
+    expect(stepUp).toBeTruthy();
+    await act(async () => { stepUp!.click(); });
+    expect(container.querySelector('.wallet-trade-error')?.textContent)
+      .toContain('Немає ціни цієї монети');
+  });
+
+  it('completes a base symbol on blur so the price and steppers can load (0.1.99)', async () => {
+    await act(async () => { root.render(<WalletPanel />); });
+    const coinInput = container.querySelector<HTMLInputElement>('input[aria-label="Монета для угоди"]');
+    expect(coinInput).not.toBeNull();
+    const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')!.set!;
+    await act(async () => {
+      setter.call(coinInput, 'BTC');
+      coinInput!.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(async () => {
+      coinInput!.focus();
+      coinInput!.blur();
+    });
+    expect(coinInput!.value).toBe('BTCUSDT');
+  });
 });
 
 describe('WalletPanel protective SL/TP (Stage 06 step 2)', () => {
@@ -251,6 +277,23 @@ describe('WalletPanel protective SL/TP (Stage 06 step 2)', () => {
 
     expect(mockedApi.protectiveCancel).toHaveBeenCalledWith('BNBUSDT');
     expect(container.textContent).toContain('Захисний ордер для BNBUSDT скасовано.');
+  });
+
+  it('steps the protective stop-loss by 0.5% with the minus/plus buttons (0.1.99)', async () => {
+    await act(async () => { root.render(<WalletPanel />); });
+    const stopInput = container.querySelector<HTMLInputElement>('input[aria-label="Ціна стоп-лосу"]');
+    expect(stopInput).not.toBeNull();
+    const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')!.set!;
+    await act(async () => {
+      setter.call(stopInput, '100');
+      stopInput!.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    const stepButton = (label: string) => [...container.querySelectorAll<HTMLButtonElement>('button')]
+      .find(button => button.getAttribute('aria-label') === label);
+    await act(async () => { stepButton('Збільшити стоп-лос захисного ордера на 0,5%')!.click(); });
+    expect(stopInput!.value).toBe('100.5');
+    await act(async () => { stepButton('Зменшити стоп-лос захисного ордера на 0,5%')!.click(); });
+    expect(stopInput!.value).toBe('99.9975');
   });
 });
 

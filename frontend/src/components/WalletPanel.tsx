@@ -170,7 +170,13 @@ export function WalletPanel({symbols, activeSymbol, onTradeSymbolChange, onOpenC
   // шукати ту саму монету двічі після повернення з гаманця (0.1.47).
   const adjustPriceField = (current: string, apply: (v: string) => void, pct: number, fallback?: string) => {
     const base = Number(normalizeAmount(current)) || Number(fallback);
-    if (!Number.isFinite(base) || base <= 0) return;
+    if (!Number.isFinite(base) || base <= 0) {
+      // Без ані введеного рівня, ані ціни монети крок нема від чого рахувати.
+      // Раніше це виглядало як «кнопка мертва» (0.1.98, повідомлення користувача).
+      setTradeError('Немає ціни цієї монети для кроку стопу/тейку: зачекай, поки підвантажиться '
+        + 'поточна ціна вище або на головній панелі, або впиши рівень вручну.');
+      return;
+    }
     apply(formatPriceInput(base * (1 + pct / 100)));
   };
   const setTradeSymbol = (value: string) => {
@@ -732,11 +738,19 @@ export function WalletPanel({symbols, activeSymbol, onTradeSymbolChange, onOpenC
               </label>
               <label className="wallet-trade-field">
                 <span>Стоп-лос</span>
-                <input type="text" inputMode="decimal" value={protSl} onChange={event => setProtSl(event.target.value)} placeholder="необов'язково" aria-label="Ціна стоп-лосу" />
+                <div className="wallet-stepper">
+                  <input type="text" inputMode="decimal" value={protSl} onChange={event => setProtSl(event.target.value)} placeholder="необов'язково" aria-label="Ціна стоп-лосу" />
+                  <button type="button" className="wallet-step-btn" aria-label="Зменшити стоп-лос захисного ордера на 0,5%" onClick={() => adjustPriceField(protSl, setProtSl, -0.5, prices[protSymbol]?.bid ?? prices[protSymbol]?.price)}>−</button>
+                  <button type="button" className="wallet-step-btn" aria-label="Збільшити стоп-лос захисного ордера на 0,5%" onClick={() => adjustPriceField(protSl, setProtSl, 0.5, prices[protSymbol]?.bid ?? prices[protSymbol]?.price)}>+</button>
+                </div>
               </label>
               <label className="wallet-trade-field">
                 <span>Тейк-профіт</span>
-                <input type="text" inputMode="decimal" value={protTp} onChange={event => setProtTp(event.target.value)} placeholder="необов'язково" aria-label="Ціна тейк-профіту" />
+                <div className="wallet-stepper">
+                  <input type="text" inputMode="decimal" value={protTp} onChange={event => setProtTp(event.target.value)} placeholder="необов'язково" aria-label="Ціна тейк-профіту" />
+                  <button type="button" className="wallet-step-btn" aria-label="Зменшити тейк-профіт захисного ордера на 0,5%" onClick={() => adjustPriceField(protTp, setProtTp, -0.5, prices[protSymbol]?.ask ?? prices[protSymbol]?.price)}>−</button>
+                  <button type="button" className="wallet-step-btn" aria-label="Збільшити тейк-профіт захисного ордера на 0,5%" onClick={() => adjustPriceField(protTp, setProtTp, 0.5, prices[protSymbol]?.ask ?? prices[protSymbol]?.price)}>+</button>
+                </div>
               </label>
               <button type="button" disabled={protBusy || status.positions.length === 0} onClick={() => void placeProtective()}>Встановити</button>
               <button type="button" disabled={protBusy || !orderFor(protSymbol)} onClick={() => void cancelProtective(protSymbol)}>Скасувати ордер</button>
@@ -763,7 +777,15 @@ export function WalletPanel({symbols, activeSymbol, onTradeSymbolChange, onOpenC
               </div>
               <label className="wallet-trade-field">
                 <span>Монета</span>
-                <input type="text" list="wallet-trade-symbols" value={tradeSymbol} onChange={event => setTradeSymbol(event.target.value.toUpperCase())} aria-label="Монета для угоди" placeholder="напр. PEPEUSDT" autoComplete="off" spellCheck={false}/>
+                <input type="text" list="wallet-trade-symbols" value={tradeSymbol} onChange={event => setTradeSymbol(event.target.value.toUpperCase())}
+                  onBlur={() => {
+                    const base = tradeSymbol.trim().toUpperCase();
+                    if (!isTradeSymbol(base) && /^[A-Z0-9]{2,20}$/.test(base)
+                      && tradeSymbols.includes(`${base}USDT`)) {
+                      setTradeSymbol(`${base}USDT`);
+                    }
+                  }}
+                  aria-label="Монета для угоди" placeholder="напр. PEPEUSDT" autoComplete="off" spellCheck={false}/>
                 <datalist id="wallet-trade-symbols">{tradeSymbols.map(symbol => <option key={symbol} value={symbol}/>)}</datalist>
               </label>
               <label className="wallet-trade-field">
@@ -784,16 +806,16 @@ export function WalletPanel({symbols, activeSymbol, onTradeSymbolChange, onOpenC
                     <span>Стоп-лос (необов'язково)</span>
                     <div className="wallet-stepper">
                       <input type="text" inputMode="decimal" value={buyStop} onChange={event => setBuyStop(event.target.value)} placeholder="необов'язково" aria-label="Стоп-лос для цієї купівлі" />
-                      <button type="button" className="wallet-step-btn" aria-label="Зменшити стоп-лос на 0,5%" onClick={() => adjustPriceField(buyStop, setBuyStop, -0.5, prices[tradeSymbol]?.bid)}>−</button>
-                      <button type="button" className="wallet-step-btn" aria-label="Збільшити стоп-лос на 0,5%" onClick={() => adjustPriceField(buyStop, setBuyStop, 0.5, prices[tradeSymbol]?.bid)}>+</button>
+                      <button type="button" className="wallet-step-btn" aria-label="Зменшити стоп-лос на 0,5%" onClick={() => adjustPriceField(buyStop, setBuyStop, -0.5, prices[tradeSymbol]?.bid ?? prices[tradeSymbol]?.price)}>−</button>
+                      <button type="button" className="wallet-step-btn" aria-label="Збільшити стоп-лос на 0,5%" onClick={() => adjustPriceField(buyStop, setBuyStop, 0.5, prices[tradeSymbol]?.bid ?? prices[tradeSymbol]?.price)}>+</button>
                     </div>
                   </label>
                   <label className="wallet-trade-field">
                     <span>Тейк-профіт (необов'язково)</span>
                     <div className="wallet-stepper">
                       <input type="text" inputMode="decimal" value={buyTp} onChange={event => setBuyTp(event.target.value)} placeholder="необов'язково" aria-label="Тейк-профіт для цієї купівлі" />
-                      <button type="button" className="wallet-step-btn" aria-label="Зменшити тейк-профіт на 0,5%" onClick={() => adjustPriceField(buyTp, setBuyTp, -0.5, prices[tradeSymbol]?.ask)}>−</button>
-                      <button type="button" className="wallet-step-btn" aria-label="Збільшити тейк-профіт на 0,5%" onClick={() => adjustPriceField(buyTp, setBuyTp, 0.5, prices[tradeSymbol]?.ask)}>+</button>
+                      <button type="button" className="wallet-step-btn" aria-label="Зменшити тейк-профіт на 0,5%" onClick={() => adjustPriceField(buyTp, setBuyTp, -0.5, prices[tradeSymbol]?.ask ?? prices[tradeSymbol]?.price)}>−</button>
+                      <button type="button" className="wallet-step-btn" aria-label="Збільшити тейк-профіт на 0,5%" onClick={() => adjustPriceField(buyTp, setBuyTp, 0.5, prices[tradeSymbol]?.ask ?? prices[tradeSymbol]?.price)}>+</button>
                     </div>
                   </label>
                 </div>
