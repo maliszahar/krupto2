@@ -116,6 +116,7 @@ export default function App() {
   const staleAfterSecondsRef=useRef(15);
   const candleInFlight=useRef(new Set<string>());
   const selfcheckInFlight=useRef(false);
+  const selfcheckReportRef=useRef<SelfCheckReport|null>(null);
   const selfcheckCountdownRef=useRef(30);
   const currentCandleSelection=useRef({symbol:activeSymbol,interval});
   currentCandleSelection.current={symbol:activeSymbol,interval};
@@ -206,9 +207,9 @@ export default function App() {
     if(selfcheckInFlight.current)return;
     selfcheckInFlight.current=true;
     setSelfcheckBusy(true);
-    try{const report=await api.systemSelfcheck();setSelfcheck(report);void loadHistory();void loadParquet();void loadDataset()}catch{/* наступна автоматична перевірка повторить */}finally{selfcheckInFlight.current=false;setSelfcheckBusy(false)}
+    try{const report=await api.systemSelfcheck();selfcheckReportRef.current=report;setSelfcheck(report);void loadHistory();void loadParquet();void loadDataset()}catch{/* наступна автоматична перевірка повторить */}finally{selfcheckInFlight.current=false;setSelfcheckBusy(false)}
   },[]);
-  useEffect(()=>{void loadSelfcheck()},[loadSelfcheck]);
+  useEffect(()=>{void loadSelfcheck();const timer=setTimeout(()=>{const report=selfcheckReportRef.current;if(!report||report.status!=='ok'){selfcheckCountdownRef.current=30;setSelfcheckCountdown(30);void loadSelfcheck()}},3000);return()=>clearTimeout(timer)},[loadSelfcheck]); // 0.1.80: на старті ще одна перевірка за 3 с, якщо перша не показала «ок»
   const collectParquet=async()=>{setParquetBusy(true);setHistoryNote(null);try{const histInterval=HISTORY_INTERVALS.includes(interval)?interval:'1m';const data=await api.historyParquetExport('ALL',histInterval);const rows=data.results.reduce((sum,item)=>sum+item.rows,0);setHistoryNote(`Експортовано в Parquet (${histInterval}): ${data.results.length} файлів, ${rows.toLocaleString('en-US')} рядків.${data.skipped.length?` Пропущено без свічок: ${data.skipped.length}.`:''}${data.failed.length?` Не вдалося (${data.failed.length}): ${data.failed.slice(0,8).map(item=>item.symbol).join(', ')}${data.failed.length>8?'…':''}.`:''}`);void loadParquet()}catch(cause){setHistoryNote(cause instanceof Error&&cause.message?cause.message:'Не вдалося експортувати в Parquet. Потрібно один раз запустити SETUP.bat (встановлює pyarrow) і перезапустити програму.')}finally{setParquetBusy(false)}};
   const applyKeepAwake=(enabled:boolean)=>{try{localStorage.setItem('crypto-ai-scalper.keep-awake.v1',enabled?'1':'0')}catch{};window.marketApi?.setKeepAwake?.(enabled)?.catch(()=>{})};
   useEffect(()=>{if(keepAwake)applyKeepAwake(true)},[]); // blocker не переживає перезапуск програми
@@ -463,9 +464,11 @@ export default function App() {
   const [showLogs,setShowLogs]=useState(false);
   const [logsCopied,setLogsCopied]=useState(false);
   const [logsErrorsCopied,setLogsErrorsCopied]=useState(false);
+  const [logsProblemSnapshot,setLogsProblemSnapshot]=useState<string[]|null>(null);
+  const [logsChecksSnapshot,setLogsChecksSnapshot]=useState<string[]|null>(null);
   const diagnosticsText=[
     'Crypto AI Scalper Pro 2 Z — діагностика для розробника',
-    'Версія: 0.1.79',
+    'Версія: 0.1.80',
     `Час: ${new Date().toLocaleString('uk-UA',{timeZone:'Europe/Kyiv',hour12:false})}`,
     `Підключення Binance: ${statusLabel}`,
     `Процесор: ${system?.cpu_percent??'—'}% · Пам’ять: ${system?.ram_used_gb??'—'} із ${system?.ram_total_gb??'—'} ГБ · Диск вільно: ${system?.disk_free_gb??'—'} ГБ · GPU: ${system?.gpu||'немає даних'}${system?.vram_total_mb!=null?` · VRAM ${system.vram_used_mb!=null?`${system.vram_used_mb} із `:''}${system.vram_total_mb} МБ`:''}`,
@@ -477,20 +480,25 @@ export default function App() {
     `Перші помилки серій датасету: ${guideDatasetEntry?.first_errors?.length?guideDatasetEntry.first_errors.map(item=>`${item.symbol}: ${item.issue}`).join(' · '):'—'}`,
     `Нота програми: ${historyNote||'—'}`,
     'Самоперевірка:',
-    ...(selfcheck?selfcheck.checks.map(item=>`  [${item.status}] ${item.title}: ${item.detail}${item.advice&&item.status!=='ok'?` Що робити: ${item.advice}`:''}`):['  (ще завантажується…)']),
+    ...(showLogs&&logsChecksSnapshot?logsChecksSnapshot:selfcheck?selfcheck.checks.map(item=>`  [${item.status}] ${item.title}: ${item.detail}${item.advice&&item.status!=='ok'?` Що робити: ${item.advice}`:''}`):['  (ще завантажується…)']),
   ].join('\n');
-  const openLogs=()=>{setShowLogs(true);setLogsCopied(false);setLogsErrorsCopied(false);void loadSelfcheck()};
   const copyLogs=async()=>{try{await navigator.clipboard.writeText(diagnosticsText);setLogsCopied(true)}catch{setLogsCopied(false)}};
   const problemLines=[
     ...(selfcheck?selfcheck.checks.filter(item=>item.status!=='ok').map(item=>`[${item.status}] ${item.title}: ${item.detail}${item.advice?` Що робити: ${item.advice}`:''}`):[]),
     ...(historyFailed.length?[`Не завантажені пари історії: ${historyFailed.join(', ')}`]:[]),
     ...(guideDatasetEntry?.first_errors?.length?guideDatasetEntry.first_errors.map(item=>`${item.symbol}: ${item.issue}`):[]),
   ];
+  const displayedProblemLines=showLogs&&logsProblemSnapshot!==null?logsProblemSnapshot:problemLines;
+  const openLogs=()=>{
+    setLogsProblemSnapshot(problemLines);
+    setLogsChecksSnapshot(selfcheck?selfcheck.checks.map(item=>`  [${item.status}] ${item.title}: ${item.detail}${item.advice&&item.status!=='ok'?` Що робити: ${item.advice}`:''}`):['  (ще завантажується…)']);
+    setShowLogs(true);setLogsCopied(false);setLogsErrorsCopied(false);void loadSelfcheck();
+  };
   const errorsText=[
     'Помилки та проблеми — Crypto AI Scalper Pro 2 Z (копія для розробника)',
-    'Версія: 0.1.79',
+    'Версія: 0.1.80',
     `Час: ${new Date().toLocaleString('uk-UA',{timeZone:'Europe/Kyiv',hour12:false})}`,
-    ...(problemLines.length?problemLines.map(line=>`• ${line}`):['Помилок не знайдено: усі перевірки самоперевірки — ок.']),
+    ...(displayedProblemLines.length?displayedProblemLines.map(line=>`• ${line}`):['Помилок не знайдено: усі перевірки самоперевірки — ок.']),
   ].join('\n');
   const copyErrors=async()=>{try{await navigator.clipboard.writeText(errorsText);setLogsErrorsCopied(true)}catch{setLogsErrorsCopied(false)}};
   const settingsPanel=(
@@ -506,7 +514,7 @@ export default function App() {
       <div className="brand"><div className="brand-mark"><Activity size={19}/></div>{sidebarOpen&&<div className="brand-copy"><b>CRYPTO<span>AI</span></b><small>SCALPER PRO 2 Z</small><span className="brand-clock" title="Поточний час (Київ)"><KyivClock/></span></div>}<button className="sidebar-toggle has-tooltip" data-tooltip={sidebarOpen?'Згорнути меню: лишити тільки значки.':'Розгорнути меню з назвами розділів.'} onClick={()=>setSidebarOpen(!sidebarOpen)} aria-label={sidebarOpen?'Згорнути меню':'Розгорнути меню'}><Menu size={17}/></button></div>
       <div className="demo-indicator"><span className="pulse-dot"/>{sidebarOpen&&<><span>РЕЖИМ СПОСТЕРЕЖЕННЯ</span><CircleHelp size={14} onClick={()=>setHelp(true)}/></>}</div>
       <nav>{menuItems.map(section=><div className="nav-section" key={section.label}>{sidebarOpen&&<div className="nav-label">{section.label}</div>}{section.items.map(([label,Icon,description])=><button key={label} className={`nav-item has-tooltip ${activePage===label?'selected':''}${label==='Стан системи'&&!dataReady?' needs-attention':''}`} data-tooltip={description} onClick={()=>setActivePage(label)}><Icon size={17}/>{sidebarOpen&&<span>{label}</span>}{label==='Стан системи'&&sidebarOpen&&<span className={`nav-status-chip ${dataReady?'ok':'warn'}`} title={dataReady?'Дані готові, зауважень немає':'Дані ще не готові або є зауваження — відкрийте розділ «Стан системи»'}>{dataReady?'ГОТОВО':'НЕ ГОТОВО'}</span>}{activePage===label&&sidebarOpen&&<i/>}</button>)}</div>)}</nav>
-      <div className="sidebar-bottom"><div className="safety-card"><ShieldCheck size={17}/>{sidebarOpen&&<div><b>Віртуальні угоди</b><small>Реальні кошти не використовуються</small></div>}</div><button type="button" className={`nav-item side-action${activePage==='Налаштування'?' selected':''}`} onClick={()=>setActivePage('Налаштування')} title="Налаштування програми"><Settings size={17}/>{sidebarOpen&&<span>Налаштування</span>}</button><button type="button" className="nav-item side-action" onClick={openLogs} title="Діагностика та логи: скопіювати текст і надіслати розробнику"><ScrollText size={17}/>{sidebarOpen&&<span>Логи</span>}{problemLines.length>0&&<span className="side-alert-dot"/>}</button><button className="nav-item help-link has-tooltip" data-tooltip="Проста інструкція: що вміє програма і як нею користуватись." onClick={()=>setHelp(true)}><BookOpen size={17}/>{sidebarOpen&&<span>Проста інструкція</span>}</button><div className="version">{sidebarOpen?'Версія 0.1.79 · ранній доступ':'0.1.79'}</div></div>
+      <div className="sidebar-bottom"><div className="safety-card"><ShieldCheck size={17}/>{sidebarOpen&&<div><b>Віртуальні угоди</b><small>Реальні кошти не використовуються</small></div>}</div><button type="button" className={`nav-item side-action${activePage==='Налаштування'?' selected':''}`} onClick={()=>setActivePage('Налаштування')} title="Налаштування програми"><Settings size={17}/>{sidebarOpen&&<span>Налаштування</span>}</button><button type="button" className="nav-item side-action" onClick={openLogs} title="Діагностика та логи: скопіювати текст і надіслати розробнику"><ScrollText size={17}/>{sidebarOpen&&<span>Логи</span>}{problemLines.length>0&&<span className="side-alert-dot"/>}</button><button className="nav-item help-link has-tooltip" data-tooltip="Проста інструкція: що вміє програма і як нею користуватись." onClick={()=>setHelp(true)}><BookOpen size={17}/>{sidebarOpen&&<span>Проста інструкція</span>}</button><div className="version">{sidebarOpen?'Версія 0.1.80 · ранній доступ':'0.1.80'}</div></div>
     </aside>
 
     <main className="main-area">
@@ -577,7 +585,7 @@ export default function App() {
         <footer className="footer"><span>Crypto AI Scalper Pro  2 Z <b>0.1.47</b></span><span>Дані для дослідження, не фінансова порада.</span><button onClick={()=>setHelp(true)}>Як користуватися?</button></footer>
       </div>
     </main>
-    {showLogs&&<div className="modal-backdrop" onClick={()=>setShowLogs(false)}><div className="help-modal logs-modal" role="dialog" aria-label="Діагностика та логи" onClick={event=>event.stopPropagation()}><button type="button" className="modal-close" onClick={()=>setShowLogs(false)} aria-label="Закрити діагностику"><X size={16}/></button><h2>Діагностика для розробника</h2><p className="modal-intro">Тут зібрано стан програми: версія, підключення, історія, Parquet, датасет і самоперевірка. Натисніть «Копіювати діагностику» та надішліть текст у чат — за ним видно проблему і без скріншотів.</p><textarea className="logs-text" readOnly value={diagnosticsText} aria-label="Текст діагностики"/>{problemLines.length>0&&<div className="logs-problems"><b>Проблеми в програмі:</b>{problemLines.map((line,index)=><p key={index}>{line}</p>)}</div>}<div className="logs-actions"><button type="button" className="modal-done" onClick={()=>void copyLogs()}>{logsCopied?'Скопійовано ✓ — вставте текст у чат':'Копіювати діагностику'}</button><button type="button" className="logs-copy-errors" onClick={()=>void copyErrors()}>{logsErrorsCopied?'Скопійовано ✓ — тільки помилки':'Копіювати тільки помилки'}</button></div></div></div>}{help&&<div className="modal-backdrop" onClick={()=>setHelp(false)}><section className="help-modal" onClick={e=>e.stopPropagation()}><button className="modal-close" onClick={()=>setHelp(false)}><X size={18}/></button><div className="modal-icon"><BookOpen size={22}/></div><div className="eyebrow">ПОЯСНЮЄМО ПРОСТО</div><h2>Перша прогулянка програмою</h2><p className="modal-intro">Це інструмент, який показує ринок. Він не бере ваші гроші й не може торгувати на біржі.</p><div className="help-steps"><HelpStep n="1" title="Виберіть монету" text="Натисніть на картку BTC, ETH, SOL, BNB або XRP — графік нижче переключиться."/><HelpStep n="2" title="Подивіться відповідь джерела" text="Програма оновлює відповідь приблизно кожні 5 секунд. Це не гарантує точного часу ринкової події."/><HelpStep n="3" title="Bid та Ask — це просто" text="Bid — скільки зараз готовий заплатити покупець. Ask — за скільки продавець готовий продати. Різниця між ними не є комісією."/><HelpStep n="4" title="Якщо даних немає" text="Перевірте інтернет і натисніть «Оновити дані». Програма не вигадує ціни, коли джерело недоступне."/></div><div className="modal-warning"><ShieldCheck size={17}/><span>Доступні лише віртуальні (paper) угоди у гаманці. Реальні кошти не використовуються.</span></div><button className="modal-done" onClick={()=>setHelp(false)}>Зрозуміло</button></section></div>}
+    {showLogs&&<div className="modal-backdrop" onClick={()=>setShowLogs(false)}><div className="help-modal logs-modal" role="dialog" aria-label="Діагностика та логи" onClick={event=>event.stopPropagation()}><button type="button" className="modal-close" onClick={()=>setShowLogs(false)} aria-label="Закрити діагностику"><X size={16}/></button><h2>Діагностика для розробника</h2><p className="modal-intro">Тут зібрано стан програми: версія, підключення, історія, Parquet, датасет і самоперевірка. Натисніть «Копіювати діагностику» та надішліть текст у чат — за ним видно проблему і без скріншотів.</p><textarea className="logs-text" readOnly value={diagnosticsText} aria-label="Текст діагностики"/>{displayedProblemLines.length>0&&<div className="logs-problems"><b>Проблеми в програмі (стан на момент відкриття):</b>{displayedProblemLines.map((line,index)=><p key={index}>{line}</p>)}</div>}<div className="logs-actions"><button type="button" className="modal-done" onClick={()=>void copyLogs()}>{logsCopied?'Скопійовано ✓ — вставте текст у чат':'Копіювати діагностику'}</button><button type="button" className="logs-copy-errors" onClick={()=>void copyErrors()}>{logsErrorsCopied?'Скопійовано ✓ — тільки помилки':'Копіювати тільки помилки'}</button></div></div></div>}{help&&<div className="modal-backdrop" onClick={()=>setHelp(false)}><section className="help-modal" onClick={e=>e.stopPropagation()}><button className="modal-close" onClick={()=>setHelp(false)}><X size={18}/></button><div className="modal-icon"><BookOpen size={22}/></div><div className="eyebrow">ПОЯСНЮЄМО ПРОСТО</div><h2>Перша прогулянка програмою</h2><p className="modal-intro">Це інструмент, який показує ринок. Він не бере ваші гроші й не може торгувати на біржі.</p><div className="help-steps"><HelpStep n="1" title="Виберіть монету" text="Натисніть на картку BTC, ETH, SOL, BNB або XRP — графік нижче переключиться."/><HelpStep n="2" title="Подивіться відповідь джерела" text="Програма оновлює відповідь приблизно кожні 5 секунд. Це не гарантує точного часу ринкової події."/><HelpStep n="3" title="Bid та Ask — це просто" text="Bid — скільки зараз готовий заплатити покупець. Ask — за скільки продавець готовий продати. Різниця між ними не є комісією."/><HelpStep n="4" title="Якщо даних немає" text="Перевірте інтернет і натисніть «Оновити дані». Програма не вигадує ціни, коли джерело недоступне."/></div><div className="modal-warning"><ShieldCheck size={17}/><span>Доступні лише віртуальні (paper) угоди у гаманці. Реальні кошти не використовуються.</span></div><button className="modal-done" onClick={()=>setHelp(false)}>Зрозуміло</button></section></div>}
   </div>;
 }
 function SysBar({label,percent,color}:{label:string;percent:number|null;color:string}){const value=percent==null?null:Math.max(0,Math.min(100,percent));return <div className="sys-item"><span className="sys-label">{label}</span><span className="sys-track"><span className="sys-fill" style={{width:`${value??0}%`,background:color}}/></span><span className="sys-value">{value==null?'—':`${Math.round(value)}%`}</span></div>}

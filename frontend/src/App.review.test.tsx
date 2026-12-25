@@ -834,7 +834,7 @@ describe('0.1.62 topbar cleanup, sidebar settings/logs, auto dataset rebuild', (
     await act(async () => { logsButton.click(); });
     const area = container.querySelector<HTMLTextAreaElement>('.logs-text')!;
     expect(area).toBeTruthy();
-    expect(area.value).toContain('Версія: 0.1.79');
+    expect(area.value).toContain('Версія: 0.1.80');
     expect(area.value).toContain('Самоперевірка:');
     const copyButton = [...container.querySelectorAll<HTMLButtonElement>('button')]
       .find(button => button.textContent?.includes('Копіювати діагностику'))!;
@@ -1270,15 +1270,15 @@ describe('0.1.76 selfcheck countdown and live guide numbers', () => {
     mockedApi.historyDatasetStatus.mockClear();
 
     await act(async () => { await vi.advanceTimersByTimeAsync(10000); });
-    expect(container.querySelector('.selfcheck-auto-note')?.textContent).toContain('через 20 с');
-    expect(mockedApi.systemSelfcheck).toHaveBeenCalledTimes(1);
+    expect(container.querySelector('.selfcheck-auto-note')?.textContent).toMatch(/через 2[23] с/); // відлік перезапущено натисканням на +3 с
+    expect(mockedApi.systemSelfcheck).toHaveBeenCalledTimes(2); // стартова на стадії 0 + автоповтор на +3 с (0.1.80)
 
-    await act(async () => { await vi.advanceTimersByTimeAsync(20000); });
-    expect(mockedApi.systemSelfcheck).toHaveBeenCalledTimes(2);
+    await act(async () => { await vi.advanceTimersByTimeAsync(23000); });
+    expect(mockedApi.systemSelfcheck.mock.calls.length).toBeGreaterThanOrEqual(3);
     expect(mockedApi.historyStatus).toHaveBeenCalled();
     expect(mockedApi.historyParquetStatus).toHaveBeenCalled();
     expect(mockedApi.historyDatasetStatus).toHaveBeenCalled();
-    expect(container.querySelector('.selfcheck-auto-note')?.textContent).toContain('через 30 с');
+    expect(container.querySelector('.selfcheck-auto-note')?.textContent).toMatch(/через (29|30) с/);
   });
 });
 
@@ -1332,5 +1332,45 @@ describe('0.1.79 startup selfcheck pending + VRAM', () => {
     const rows = container.querySelector('.system-compact-rows')?.textContent ?? '';
     expect(rows).toContain('NVIDIA RTX');
     expect(rows).toContain('VRAM 9,500 із 16,384 МБ');
+  });
+});
+
+describe('0.1.80 startup recheck at +3s and logs problem snapshot', () => {
+  const warnReport = {
+    status: 'warn', checked_at: '2026-12-21T10:17:00Z',
+    checks: [{ id: 'dataset', title: 'Датасет даних (DATA-003)', status: 'warn', detail: 'Датасет із прогалинами.', advice: 'Докачайте історію.' }],
+  } as never;
+  const okReport = {
+    status: 'ok', checked_at: '2026-12-21T10:17:00Z',
+    checks: [{ id: 'binance', title: 'Зв’язок із Binance', status: 'ok', detail: 'Binance відповідає.', advice: '' }],
+  } as never;
+
+  it('presses recheck itself at +3s on startup when the first report is not ok', async () => {
+    localStorage.setItem('crypto-ai-scalper.workspace.v1', JSON.stringify({
+      symbol: 'BTCUSDT', interval: '1m', sidebarOpen: true, page: 'Стан системи',
+    }));
+    mockedApi.systemSelfcheck.mockResolvedValueOnce(warnReport).mockResolvedValue(okReport);
+    await renderApp();
+    expect(mockedApi.systemSelfcheck).toHaveBeenCalledTimes(1);
+    await act(async () => { await vi.advanceTimersByTimeAsync(2999); });
+    expect(mockedApi.systemSelfcheck).toHaveBeenCalledTimes(1);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    expect(mockedApi.systemSelfcheck).toHaveBeenCalledTimes(2);
+    expect(container.querySelector('.selfcheck-auto-note')).toBeNull();
+    expect(container.textContent).toContain('все працює');
+  });
+
+  it('keeps the red problems snapshot in Logs after the refresh that opened it turns ok', async () => {
+    mockedApi.systemSelfcheck.mockResolvedValueOnce(warnReport).mockResolvedValue(okReport);
+    await renderApp();
+    const logsButton = [...container.querySelectorAll<HTMLButtonElement>('button')]
+      .find(button => button.textContent?.includes('Логи'))!;
+    await act(async () => { logsButton.click(); });
+    const problems = container.querySelector('.logs-problems')!;
+    expect(problems).toBeTruthy();
+    expect(problems.textContent).toContain('стан на момент відкриття');
+    expect(problems.textContent).toContain('Датасет із прогалинами.');
+    const area = container.querySelector<HTMLTextAreaElement>('.logs-text')!;
+    expect(area.value).toContain('[warn] Датасет даних (DATA-003): Датасет із прогалинами.');
   });
 });
