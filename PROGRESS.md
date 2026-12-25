@@ -84,6 +84,12 @@
 - Positions bar: .positions-close-btn першим у рядку → closePosition (confirm → walletSell усієї кількості → positionsNote → reload 15s-циклом одразу через loadWalletPositions).
 - Windows evidence: автоматика завершила ланцюжок на реальних даних (датасет INCOMPLETE 10 051 рядків); SL спрацював −6.70% і TP +0.88% на ZIL (історія операцій).
 
+## 0.1.60 — System section in sidebar; narrow-window percents; pagination backstop
+
+- systemPanel винесено з bottom-grid у const перед return; гілка сторінки «Стан системи»; меню: секція СИСТЕМА + Cpu; .nav-alert-dot за systemAttention (selfcheck warn/error, connection degraded/disconnected, last_error історії/Parquet, universe.error), ховається на активній сторінці.
+- CSS: .bottom-grid 1fr; @media ≤1100 .system-widget flex-компакт (бара 34px), ≤760 ховає лише .sys-label.
+- Overview effect: deps +activePage, resize-слухач, setInterval 2000ms proximity-check; підказка в more-row. Тести оновлено під сторінку системи (localStorage.clear у harness).
+
 ## Важливі обмеження
 
 - Тільки відкриті Spot REST endpoints; event time для ціни/Bid/Ask не підтверджений.

@@ -76,6 +76,7 @@ async function renderApp() {
 }
 
 beforeEach(() => {
+  localStorage.clear();
   vi.useFakeTimers();
   vi.setSystemTime(new Date('2026-12-21T10:17:00Z'));
   container = document.createElement('div');
@@ -290,6 +291,9 @@ describe('market dashboard review regressions', () => {
 
 describe('topbar system summary (0.1.23)', () => {
   it('shows rounded CPU/RAM/GPU/VRAM/HDD bars and the Binance glow dot in the top panel', async () => {
+    localStorage.setItem('crypto-ai-scalper.workspace.v1', JSON.stringify({
+      symbol: 'BTCUSDT', interval: '1m', sidebarOpen: true, page: 'Стан системи',
+    }));
     await renderApp();
     const widget = container.querySelector('.system-widget');
     expect(widget?.textContent).toContain('CPU');
@@ -307,6 +311,11 @@ describe('topbar system summary (0.1.23)', () => {
 });
 
 describe('history block on dashboard (Stage 07 step 1)', () => {
+  beforeEach(() => {
+    localStorage.setItem('crypto-ai-scalper.workspace.v1', JSON.stringify({
+      symbol: 'BTCUSDT', interval: '1m', sidebarOpen: true, page: 'Стан системи',
+    }));
+  });
   it('shows stored 1m candle count and collects history on button click', async () => {
     await renderApp();
     expect(container.textContent).toContain('Історія свічок 1m:');
@@ -370,6 +379,9 @@ describe('non-featured coin price diagnostics (0.1.35)', () => {
 
 describe('selfcheck block (0.1.36)', () => {
   it('shows plain-language problems with what-to-do advice', async () => {
+    localStorage.setItem('crypto-ai-scalper.workspace.v1', JSON.stringify({
+      symbol: 'BTCUSDT', interval: '1m', sidebarOpen: true, page: 'Стан системи',
+    }));
     await renderApp();
     expect(container.textContent).toContain('Самоперевірка:');
     expect(container.textContent).toContain('Список монет (універс)');
@@ -380,6 +392,9 @@ describe('selfcheck block (0.1.36)', () => {
 
 describe('dataset build button (0.1.37, DATA-003)', () => {
   it('builds the dataset for the current interval and reports gaps honestly', async () => {
+    localStorage.setItem('crypto-ai-scalper.workspace.v1', JSON.stringify({
+      symbol: 'BTCUSDT', interval: '1m', sidebarOpen: true, page: 'Стан системи',
+    }));
     await renderApp();
     const buttons = Array.from(container.querySelectorAll('button'));
     const button = buttons.find(candidate => candidate.textContent?.includes('Зібрати датасет') && !candidate.closest('.data-guide'));
@@ -402,6 +417,9 @@ describe('stale universe cache honesty (AUD-18)', () => {
     } as never);
     await renderApp();
     expect(container.textContent).toContain('кеш — список може бути застарілим');
+    const navButton = [...container.querySelectorAll<HTMLButtonElement>('button')]
+      .find(button => button.textContent?.includes('Стан системи'))!;
+    await act(async () => { navButton.click(); });
     expect(container.textContent).toContain('Список монет застарів (показано кеш)');
     expect(container.textContent).toContain('ConnectionError: reset');
   });
@@ -410,7 +428,7 @@ describe('stale universe cache honesty (AUD-18)', () => {
 describe('baselines button (0.1.41, ML-003)', () => {
   it('reports momentum accuracy against the naive always-up bar', async () => {
     localStorage.setItem('crypto-ai-scalper.workspace.v1', JSON.stringify({
-      symbol: 'BTCUSDT', interval: '1m', sidebarOpen: true, page: 'Панель керування',
+      symbol: 'BTCUSDT', interval: '1m', sidebarOpen: true, page: 'Стан системи',
     }));
     await renderApp();
     const buttons = Array.from(container.querySelectorAll('button'));
@@ -427,7 +445,7 @@ describe('baselines button (0.1.41, ML-003)', () => {
 describe('walk-forward button (0.1.42, ML-002)', () => {
   it('reports pooled logistic accuracy across folds', async () => {
     localStorage.setItem('crypto-ai-scalper.workspace.v1', JSON.stringify({
-      symbol: 'BTCUSDT', interval: '1m', sidebarOpen: true, page: 'Панель керування',
+      symbol: 'BTCUSDT', interval: '1m', sidebarOpen: true, page: 'Стан системи',
     }));
     await renderApp();
     const buttons = Array.from(container.querySelectorAll('button'));
@@ -618,7 +636,7 @@ describe('App overview wheel fallback pagination (0.1.53)', () => {
 describe('App data preparation guide (0.1.54)', () => {
   it('names the next button to press based on actual history/parquet state', async () => {
     localStorage.setItem('crypto-ai-scalper.workspace.v1', JSON.stringify({
-      symbol: 'BTCUSDT', interval: '1m', sidebarOpen: true, page: 'Панель керування',
+      symbol: 'BTCUSDT', interval: '1m', sidebarOpen: true, page: 'Стан системи',
     }));
     mockedApi.historyStatus.mockResolvedValue({
       entries: [{symbol: 'BTCUSDT', interval: '1m', candles: 1500, first_open_time_ms: 1, last_open_time_ms: 2, gaps_total: 0, gaps: [], conflicts: 0, updated_at: '2026-12-23T00:00:00+00:00'}],
@@ -650,7 +668,7 @@ describe('App data preparation guide (0.1.54)', () => {
 describe('App data preparation guide stale parquet (0.1.55)', () => {
   it('does not block on stale Parquet: next action is dataset, baseline stays disabled until dataset', async () => {
     localStorage.setItem('crypto-ai-scalper.workspace.v1', JSON.stringify({
-      symbol: 'BTCUSDT', interval: '1m', sidebarOpen: true, page: 'Панель керування',
+      symbol: 'BTCUSDT', interval: '1m', sidebarOpen: true, page: 'Стан системи',
     }));
     mockedApi.historyStatus.mockResolvedValue({
       entries: [{symbol: 'BTCUSDT', interval: '1m', candles: 1500, first_open_time_ms: 1, last_open_time_ms: 2, gaps_total: 0, gaps: [], conflicts: 0, updated_at: '2026-12-23T00:00:00+00:00'}],
@@ -677,7 +695,7 @@ describe('App data preparation guide stale parquet (0.1.55)', () => {
 describe('App automatic data pipeline (0.1.56)', () => {
   function seedEmptyState() {
     localStorage.setItem('crypto-ai-scalper.workspace.v1', JSON.stringify({
-      symbol: 'BTCUSDT', interval: '1m', sidebarOpen: true, page: 'Панель керування',
+      symbol: 'BTCUSDT', interval: '1m', sidebarOpen: true, page: 'Стан системи',
     }));
     mockedApi.historyStatus.mockResolvedValue({
       entries: [], total_candles: 0, total_bytes: 0, disk_limit_bytes: 536870912,
@@ -760,5 +778,25 @@ describe('App safety pill, brand clock, positions close button (0.1.59)', () => 
     } finally {
       vi.restoreAllMocks();
     }
+  });
+});
+
+describe('App system section navigation + alert badge (0.1.60)', () => {
+  it('moves the system panel into its own sidebar section and dots it when selfcheck warns', async () => {
+    localStorage.setItem('crypto-ai-scalper.workspace.v1', JSON.stringify({
+      symbol: 'BTCUSDT', interval: '1m', sidebarOpen: true, page: 'Панель керування',
+    }));
+    await renderApp();
+    expect(container.querySelector('.system-panel')).toBeNull();
+    expect(container.querySelector('.nav-alert-dot')).not.toBeNull();
+
+    const navButton = [...container.querySelectorAll<HTMLButtonElement>('button')]
+      .find(button => button.textContent?.includes('Стан системи'))!;
+    expect(navButton).toBeTruthy();
+    await act(async () => { navButton.click(); });
+
+    expect(container.querySelector('.system-panel')).not.toBeNull();
+    expect(container.textContent).toContain('Самоперевірка:');
+    expect(container.querySelector('.data-guide')).not.toBeNull();
   });
 });

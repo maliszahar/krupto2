@@ -70,3 +70,8 @@
 .positions-close-btn:hover:not(:disabled){background:#3d1a22;color:#fda4af}
 .positions-close-btn:disabled{opacity:.5;cursor:not-allowed}
 .positions-note{font-size:11px;color:#7dd3a8;margin-top:6px}
+.bottom-grid{grid-template-columns:minmax(0,1fr)}
+.nav-alert-dot{width:8px;height:8px;border-radius:50%;background:#f5a623;box-shadow:0 0 8px #f5a623;flex:none;margin-left:auto;animation:navAlertPulse 1.2s ease-in-out infinite}
+@keyframes navAlertPulse{0%,100%{opacity:1}50%{opacity:.35}}
+@media(max-width:1100px){.system-widget{display:flex;gap:8px;padding:7px 10px}.sys-track{width:34px}.sys-value{min-width:24px}}
+@media(max-width:760px){.sys-label{display:none}.sys-track{width:26px}.system-widget{gap:6px}}
