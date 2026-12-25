@@ -15,8 +15,11 @@ from backend.app.main import app
 AUTH = {"x-session-token": "test-secret"}
 FRESH = {
     "symbol": "BTCUSDT", "status": "TIME_UNVERIFIED", "local_receive_age_seconds": 0.0,
-    "bid": "99900", "ask": "100000",
+    "bid": "99900", "ask": "100000", "quote_volume_24h": "50000000",
 }
+THIN_BODY = {"risk_per_trade_pct": "0.005", "daily_loss_limit_pct": "0.02",
+             "max_drawdown_pct": "0.10", "max_positions": 3,
+             "min_quote_volume_24h": "1000000"}
 
 
 @pytest.fixture()
@@ -259,3 +262,45 @@ def test_parallel_buys_cannot_both_pass_max_positions(risk_client):
 
     results = asyncio.run(run_parallel())
     assert sorted(r.status_code for r in results) == [200, 403]
+
+
+def _liq_settings(min_volume="1000000"):
+    return ("POST", "/api/risk/settings", {"headers": AUTH, "json": {
+        "risk_per_trade_pct": "0.005", "daily_loss_limit_pct": "0.02",
+        "max_drawdown_pct": "0.10", "max_positions": 3,
+        "min_quote_volume_24h": min_volume}})
+
+
+def test_thin_pair_is_blocked_by_liquidity_gate(risk_client):
+    # RISK-004 (0.1.97): 24h обсяг 50 тис. при мінімумі 1 млн → 403
+    # LIQUIDITY_GATE; продажі (після ручного дозволу) не блокуються гейтом.
+    state, run = risk_client
+    state["ticker"]["quote_volume_24h"] = "50000"
+    (init, settings, blocked) = run([_init("10000"), _liq_settings(), _buy()])
+    assert init.status_code == 200
+    assert settings.status_code == 200
+    assert settings.json()["config"]["min_quote_volume_24h"] == "1000000"
+    assert blocked.status_code == 403
+    assert "LIQUIDITY_GATE" in blocked.json()["detail"]
+
+
+def test_unverified_liquidity_fails_closed_for_new_entries(risk_client):
+    # Обсяг не знайдено/не свіжий — FAIL-CLOSED для нового входу з окремим
+    # кодом LIQUIDITY_UNVERIFIED (не тихий дозвіл).
+    state, run = risk_client
+    del state["ticker"]["quote_volume_24h"]
+    (init, blocked) = run([_init("10000"), _buy(key="liq-unknown")])
+    assert init.status_code == 200
+    assert blocked.status_code == 403
+    assert "LIQUIDITY_UNVERIFIED" in blocked.json()["detail"]
+
+
+def test_liquidity_gate_can_be_disabled_by_setting_zero(risk_client):
+    # Свідоме 0 у налаштуваннях: гейт вимкнено — купівля тонкої пари проходить
+    # і ticker навіть не потрібен для обсягу.
+    state, run = risk_client
+    state["ticker"]["quote_volume_24h"] = "10"
+    (init, settings, bought) = run([_init("10000"), _liq_settings("0"), _buy(key="liq-off")])
+    assert init.status_code == 200
+    assert settings.status_code == 200
+    assert bought.status_code == 200

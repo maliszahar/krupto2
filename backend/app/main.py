@@ -163,7 +163,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         await service.client.close()
 
 
-app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.1.96", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.1.97", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
 logger = logging.getLogger(__name__)
 
@@ -806,6 +806,20 @@ def _parse_trade_amount(text: object, label: str) -> Decimal:
     return amount
 
 
+def _parse_non_negative_amount(text: object, label: str) -> Decimal:
+    """Like _parse_trade_amount, but zero is allowed (0 = gate disabled)."""
+    amount_text = text.strip() if isinstance(text, str) else ""
+    if len(amount_text) > 40 or not _TRADE_AMOUNT_PATTERN.fullmatch(amount_text):
+        raise HTTPException(status_code=422, detail=f"{label} має бути невід'ємним числом, наприклад 0 або 1000000.")
+    try:
+        amount = Decimal(amount_text)
+    except InvalidOperation as exc:
+        raise HTTPException(status_code=422, detail=f"{label} має бути невід'ємним числом, наприклад 0 або 1000000.") from exc
+    if not amount.is_finite() or amount < 0:
+        raise HTTPException(status_code=422, detail=f"{label} має бути невід'ємним числом, наприклад 0 або 1000000.")
+    return amount
+
+
 def _parse_optional_price(text: object, label: str) -> Decimal | None:
     """Optional SL/TP level: None/blank means 'not set'; otherwise positive Decimal."""
     if text is None:
@@ -960,6 +974,20 @@ async def _enforce_risk_gate(symbol: str, amount_usdt: Decimal, idempotency_key:
             status_code=503,
             detail="Модуль ризиків недоступний: не вдалося оновити стан ризиків (risk.json).",
         ) from exc
+    # RISK-004 (0.1.97): ліквідність КАНДИДАТА. Обсяг — не ціна виконання,
+    # тому приймаємо і свіжий, і кешований ticker (статус TIME_UNVERIFIED
+    # або CACHED); STALE/відсутність поля = непідтверджено → fail-closed
+    # для НОВОГО входу, як AUD-05 для капіталу. Продажі гейт не бачать.
+    quote_volume: Decimal | None = None
+    if config.min_quote_volume_24h > 0:
+        try:
+            candidate_ticker = await service.ticker(symbol)
+            if candidate_ticker.get("status") in ("TIME_UNVERIFIED", "CACHED"):
+                parsed_volume = Decimal(str(candidate_ticker.get("quote_volume_24h")))
+                if parsed_volume.is_finite() and parsed_volume >= 0:
+                    quote_volume = parsed_volume
+        except Exception:
+            quote_volume = None
     is_new_position = all(position.symbol != symbol for position in snapshot.positions)
     decision = evaluate_entry(
         config,
@@ -969,11 +997,23 @@ async def _enforce_risk_gate(symbol: str, amount_usdt: Decimal, idempotency_key:
         is_new_position=is_new_position,
         proposed_notional_usdt=amount_usdt,
         proposed_risk_usdt=proposed_risk_usdt,
+        proposed_quote_volume_24h=quote_volume,
     )
     if not decision.allowed:
         raise HTTPException(
             status_code=403,
-            detail="Модуль ризиків блокує новий вхід: " + " ".join(decision.reasons),
+            detail=("Модуль ризиків блокує новий вхід ["
+                    + ",".join(decision.codes) + "]: " + " ".join(decision.reasons)),
+        )
+    if config.min_quote_volume_24h > 0 and quote_volume is None:
+        # Інші ліміти пройдено, але ліквідність не підтверджено — окремий
+        # fail-closed код, щоб причина не маскувалася іншими гейтами.
+        raise HTTPException(
+            status_code=403,
+            detail="Модуль ризиків блокує новий вхід [LIQUIDITY_UNVERIFIED]: не вдалося "
+                   "підтвердити 24-годинний обсяг пари з Binance, мінімальну ліквідність "
+                   f"({format(config.min_quote_volume_24h, 'f')} USDT) не перевірено. "
+                   "Продажі доступні завжди; спробуйте ще раз зі свіжими даними.",
         )
 
 
@@ -1028,6 +1068,7 @@ async def _risk_status_payload() -> dict:
             "max_drawdown_pct": format(config.max_drawdown, "f"),
             "max_positions": config.max_positions,
             "max_leverage": format(config.max_leverage, "f"),
+            "min_quote_volume_24h": format(config.min_quote_volume_24h, "f"),
         },
         "day_date": state.day_date,
         "day_start_adjusted_equity_usdt": (
@@ -1386,6 +1427,9 @@ class RiskSettingsRequest(BaseModel):
     daily_loss_limit_pct: str
     max_drawdown_pct: str
     max_positions: int
+    # RISK-004 (0.1.97): необов'язкове для сумісності зі старими клієнтами —
+    # відсутнє значення означає «лишити збережене».
+    min_quote_volume_24h: str | None = None
 
 
 class RiskEmergencyRequest(BaseModel):
@@ -1410,6 +1454,17 @@ async def risk_settings(payload: RiskSettingsRequest):
     if isinstance(payload.max_positions, bool) or not isinstance(payload.max_positions, int) \
             or not 1 <= payload.max_positions <= 20:
         raise HTTPException(status_code=422, detail="Максимум одночасних позицій має бути цілим числом від 1 до 20.")
+    if payload.min_quote_volume_24h is None:
+        try:
+            min_quote_volume = _get_risk_store().get()[0].min_quote_volume_24h
+        except (RiskError, OSError) as exc:
+            raise HTTPException(
+                status_code=503,
+                detail="Не вдалося прочитати налаштування ризиків (risk.json).",
+            ) from exc
+    else:
+        min_quote_volume = _parse_non_negative_amount(
+            payload.min_quote_volume_24h, "Мінімальний обсяг 24г")
     try:
         config = RiskConfig(
             risk_per_trade=risk_per_trade,
@@ -1417,6 +1472,7 @@ async def risk_settings(payload: RiskSettingsRequest):
             max_drawdown=max_drawdown,
             max_positions=payload.max_positions,
             max_leverage=Decimal("1"),
+            min_quote_volume_24h=min_quote_volume,
         )
     except RiskError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc

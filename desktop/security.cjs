@@ -63,7 +63,8 @@ function isAllowedRiskPostBody(route, body) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) return false;
   const keys = Object.keys(body).sort().join(',');
   if (route === '/api/risk/settings') {
-    return keys === 'daily_loss_limit_pct,max_drawdown_pct,max_positions,risk_per_trade_pct'
+    return keys === 'daily_loss_limit_pct,max_drawdown_pct,max_positions,min_quote_volume_24h,risk_per_trade_pct'
+      && isWalletAmount(body.min_quote_volume_24h)
       && isWalletAmount(body.risk_per_trade_pct)
       && isWalletAmount(body.daily_loss_limit_pct)
       && isWalletAmount(body.max_drawdown_pct)

@@ -23,6 +23,10 @@
 - `npm run typecheck`, `npm run build`, syntax checks; живий backend у sandbox: health 200, без токена 401, ціни без доступу до Binance — чесний DISCONNECTED/UNAVAILABLE.
 - Binance live, Electron binary/runtime, Windows GUI та installer не перевірені.
 
+## 0.1.97 — RISK-004 ядро: мінімальна ліквідність пари
+
+- Гейт ліквідності (`min_quote_volume_24h`, дефолт 1 млн USDT): тонкі пари блокуються для нових входів (`LIQUIDITY_GATE`), непідтверджений обсяг — `LIQUIDITY_UNVERIFIED`, 0 вимикає гейт; поле в налаштуваннях ризиків гаманця. Кореляція лишилася попереду в RISK-004.
+
 ## 0.1.96 — ML-004 вердикт + AI-001 пояснення
 
 - Logistic/forest отримують advantage_verdict (accuracy > majority І Brier < 0.25) у split/WF-звітах, журналі та нотах; live-звіт пояснює найновіший сигнал топ-3 внесками ознак у logit.

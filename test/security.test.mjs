@@ -210,12 +210,15 @@ test('risk routes (Stage 06) are the only additional POSTs through Electron IPC'
 });
 
 test('risk POST bodies must contain exactly the expected fields', () => {
-  const settings = { risk_per_trade_pct: '0.005', daily_loss_limit_pct: '0.02', max_drawdown_pct: '0.10', max_positions: 3 };
+  const settings = { risk_per_trade_pct: '0.005', daily_loss_limit_pct: '0.02', max_drawdown_pct: '0.10', max_positions: 3, min_quote_volume_24h: '1000000' };
   assert.equal(isAllowedRiskPostBody('/api/risk/settings', settings), true);
   assert.equal(isAllowedRiskPostBody('/api/risk/settings', { ...settings, max_positions: 0 }), false);
   assert.equal(isAllowedRiskPostBody('/api/risk/settings', { ...settings, max_positions: 21 }), false);
   assert.equal(isAllowedRiskPostBody('/api/risk/settings', { ...settings, max_positions: 2.5 }), false);
   assert.equal(isAllowedRiskPostBody('/api/risk/settings', { ...settings, risk_per_trade_pct: '1e-2' }), false);
+  assert.equal(isAllowedRiskPostBody('/api/risk/settings', { ...settings, min_quote_volume_24h: '0' }), true);
+  assert.equal(isAllowedRiskPostBody('/api/risk/settings', { ...settings, min_quote_volume_24h: '-5' }), false);
+  assert.equal(isAllowedRiskPostBody('/api/risk/settings', { ...settings, min_quote_volume_24h: '1.5e6' }), false);
   assert.equal(isAllowedRiskPostBody('/api/risk/settings', { ...settings, admin: true }), false);
   assert.equal(isAllowedRiskPostBody('/api/risk/emergency', { action: 'STOP_ENTRIES' }), true);
   assert.equal(isAllowedRiskPostBody('/api/risk/emergency', { action: 'CLOSE_ALL' }), true);

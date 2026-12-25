@@ -233,6 +233,7 @@ export type RiskStatus = {
     max_drawdown_pct: string;
     max_positions: number;
     max_leverage: string;
+    min_quote_volume_24h?: string;
   };
   day_date: string | null;
   day_start_adjusted_equity_usdt: string | null;
@@ -694,8 +695,8 @@ export const api = {
   walletSell: (symbol:string, quantity:string, idempotencyKey:string) =>
     post<PaperTradeResult>('/api/wallet/trades/sell', {symbol, quantity, idempotency_key: idempotencyKey}),
   riskStatus: () => get<RiskStatus>('/api/risk/status'),
-  riskSettings: (riskPerTradePct:string, dailyLossLimitPct:string, maxDrawdownPct:string, maxPositions:number) =>
-    post<RiskStatus>('/api/risk/settings', {risk_per_trade_pct: riskPerTradePct, daily_loss_limit_pct: dailyLossLimitPct, max_drawdown_pct: maxDrawdownPct, max_positions: maxPositions}),
+  riskSettings: (riskPerTradePct:string, dailyLossLimitPct:string, maxDrawdownPct:string, maxPositions:number, minQuoteVolume24h:string) =>
+    post<RiskStatus>('/api/risk/settings', {risk_per_trade_pct: riskPerTradePct, daily_loss_limit_pct: dailyLossLimitPct, max_drawdown_pct: maxDrawdownPct, max_positions: maxPositions, min_quote_volume_24h: minQuoteVolume24h}),
   riskEmergency: async <T>(action:string) => post<T>('/api/risk/emergency', {action}),
   protectiveStatus: () => get<ProtectiveStatus>('/api/protective/status'),
   protectivePlace: (symbol:string, stopLossPrice:string|null, takeProfitPrice:string|null) =>

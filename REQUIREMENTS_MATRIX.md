@@ -58,7 +58,7 @@
 | EXEC-002 | P0 / 05,08 | Partial fills, queue/market impact та безпечне скасування | NOT_STARTED | — |
 | RISK-002 | P0 / 06 | Нові входи зупиняються за лімітами; виходи доступні | TESTED | Купівля при порушенні → 403 із причинами; продаж і CLOSE_ALL не гейтяться; ідемпотентний replay не блокується; повідомлення блокування містить суми ризику/ліміту (0.1.23); тести `test_risk_api.py` + `test_risk.py` (0.1.21). Windows UNVERIFIED |
 | RISK-003 | P0 / 06 | Daily loss, HWM drawdown, external flow adjustment | TESTED | Скоригований капітал (equity − external net) для денного якоря (Europe/Kyiv; з 0.1.39 якір = останнє значення попереднього дня, fallback без tzdata за DST-правилом) і HWM; межові тести рівно на лімітах 2%/10% та зовнішніх рухів; у гаманці зовнішніх рухів після відкриття ще немає (механіка готова і протестована). Windows UNVERIFIED |
-| RISK-004 | P0 / 06 | Кореляція, відкриті ордери, ліквідність, stale/latency gates | NOT_STARTED | Захисні SL/TP ордери (відкриті ордери) та stale-гейт виконання додані в 0.1.22; кореляція та ліквідність ще попереду |
+| RISK-004 | P0 / 06 | Кореляція, відкриті ордери, ліквідність, stale/latency gates | IN_PROGRESS | Захисні SL/TP ордери та stale-гейт виконання додані в 0.1.22; ліквідність (0.1.97): `min_quote_volume_24h` (дефолт 1 000 000 USDT, 0 = вимкнено) — тонка пара блокує новий вхід (`LIQUIDITY_GATE`), непідтверджений обсяг — fail-closed `LIQUIDITY_UNVERIFIED`; кореляційний гейт ще попереду |
 | DATA-004 | P0 / 07 | Chunked history, контроль диска/checksum/пропусків | TESTED | Сторінковий добір (1000×20), JSONL+Parquet спільний бюджет диска, SHA-256 маніфести (кешовані хеші AUD-11), прогалини в статусі/деталях; тести sandbox 0.1.26–0.1.40. Політика очищення/резерву — STOR-001 окремо |
 | DATA-005 | P0 / 07 | Online/offline однакові ознаки та доступність даних | TESTED | `backend/app/features.py` (0.1.38): одна причинна `compute_features` для офлайн-датасету й майбутнього онлайну; префіксна тотожність та анти-look-ahead у тестах; повнота ознак у маніфесті датасету. Живий онлайн-шлях — Stage 08+ |
 | BACKTEST-002 | P0 / 08 | Event-clock, повторний прогін відтворюваний | NOT_STARTED | — |
@@ -118,5 +118,5 @@
 Підсумок нижче генерується та перевіряється `scripts/check_requirements.py`; не редагуйте його вручну.
 
 <!-- generated-requirements-summary:start -->
-**Згенеровано перевіркою:** 101 унікальних ID. IMPLEMENTED 16; TESTED 29; IN_PROGRESS 18; NOT_STARTED 14; DEFERRED 20; BLOCKED 2; VERIFIED 2.
+**Згенеровано перевіркою:** 101 унікальних ID. IMPLEMENTED 16; TESTED 29; IN_PROGRESS 19; NOT_STARTED 13; DEFERRED 20; BLOCKED 2; VERIFIED 2.
 <!-- generated-requirements-summary:end -->

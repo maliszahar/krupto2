@@ -4,7 +4,9 @@ Expected values are hand-computed from the §22 defaults:
 risk/trade 0.5%, daily loss 2%, max drawdown 10%, 3 positions, 1x.
 No network, no floats: Decimal everywhere.
 """
+import json
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from decimal import Decimal
 
 import pytest
@@ -267,3 +269,46 @@ def test_reanchor_resets_day_and_hwm(tmp_path):
     assert state.day_start_adjusted_equity == Decimal("9000")
     assert state.adjusted_high_water_mark == Decimal("9000")
     assert daily_loss_fraction(state, Decimal("9000")) == Decimal("0")
+
+
+def test_liquidity_gate_blocks_thin_pairs_but_not_liquid_ones():
+    # RISK-004 (0.1.97): обсяг нижче мінімуму блокує новий вхід; вище —
+    # пропускає; без параметра (None) перевірка спить, як stop-risk без стопа.
+    config = RiskConfig(min_quote_volume_24h=Decimal("1000000"))
+    state = _state()
+    thin = evaluate_entry(
+        config, state, equity=Decimal("10000"), open_position_count=0,
+        is_new_position=True, proposed_quote_volume_24h=Decimal("999999"))
+    assert not thin.allowed and "LIQUIDITY_GATE" in thin.codes
+    enough = evaluate_entry(
+        config, state, equity=Decimal("10000"), open_position_count=0,
+        is_new_position=True, proposed_quote_volume_24h=Decimal("1000000"))
+    assert enough.allowed
+    unknown = evaluate_entry(
+        config, state, equity=Decimal("10000"), open_position_count=0,
+        is_new_position=True)
+    assert unknown.allowed  # API-шар окремо fail-closить на невідомий обсяг
+
+
+def test_liquidity_gate_disabled_with_zero_threshold():
+    # 0 = свідоме вимкнення гейта налаштуванням; навіть нульовий обсяг проходить.
+    config = RiskConfig(min_quote_volume_24h=Decimal("0"))
+    decision = evaluate_entry(
+        config, state=_state(), equity=Decimal("10000"), open_position_count=0,
+        is_new_position=True, proposed_quote_volume_24h=Decimal("0"))
+    assert decision.allowed
+
+
+def test_liquidity_threshold_persists_and_old_files_default(tmp_path: Path):
+    # Збереження/читання порога + сумісність зі старими risk.json без поля.
+    store = RiskStore(tmp_path / "risk.json")
+    store.initialize_anchors(Decimal("10000"), now=NOW)
+    config = RiskConfig(min_quote_volume_24h=Decimal("250000"))
+    store.set_config(config)
+    assert RiskStore(tmp_path / "risk.json").get()[0].min_quote_volume_24h == Decimal("250000")
+
+    legacy = tmp_path / "risk.json"
+    data = json.loads(legacy.read_text(encoding="utf-8"))
+    del data["config"]["min_quote_volume_24h"]
+    legacy.write_text(json.dumps(data), encoding="utf-8")
+    assert RiskStore(legacy).get()[0].min_quote_volume_24h == Decimal("1000000")

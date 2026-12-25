@@ -15,7 +15,7 @@ from backend.app.main import app
 AUTH = {"x-session-token": "test-secret"}
 FRESH = {
     "symbol": "BTCUSDT", "status": "TIME_UNVERIFIED", "local_receive_age_seconds": 0.0,
-    "bid": "99900", "ask": "100000",
+    "bid": "99900", "ask": "100000", "quote_volume_24h": "50000000",
 }
 
 

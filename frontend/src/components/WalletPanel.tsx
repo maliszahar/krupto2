@@ -192,6 +192,7 @@ export function WalletPanel({symbols, activeSymbol, onTradeSymbolChange, onOpenC
   const [dailyPct, setDailyPct] = useState('0.02');
   const [drawdownPct, setDrawdownPct] = useState('0.10');
   const [maxPos, setMaxPos] = useState('3');
+  const [minVolume, setMinVolume] = useState('1000000');
   const [orders, setOrders] = useState<ProtectiveOrderInfo[]>([]);
   const [protBusy, setProtBusy] = useState(false);
   const [protNote, setProtNote] = useState<string | null>(null);
@@ -212,6 +213,7 @@ export function WalletPanel({symbols, activeSymbol, onTradeSymbolChange, onOpenC
     setDailyPct(data.config.daily_loss_limit_pct);
     setDrawdownPct(data.config.max_drawdown_pct);
     setMaxPos(String(data.config.max_positions));
+    setMinVolume(data.config.min_quote_volume_24h ?? '1000000');
   }, []);
 
   const loadRisk = useCallback(async () => {
@@ -449,16 +451,17 @@ export function WalletPanel({symbols, activeSymbol, onTradeSymbolChange, onOpenC
 
   const saveRiskSettings = async () => {
     const positionsValue = Number(maxPos);
+    const volumeText = normalizeAmount(minVolume);
     if (!AMOUNT_PATTERN.test(normalizeAmount(riskPct)) || !AMOUNT_PATTERN.test(normalizeAmount(dailyPct))
-      || !AMOUNT_PATTERN.test(normalizeAmount(drawdownPct)) || !/^\d+$/.test(maxPos.trim())
+      || !AMOUNT_PATTERN.test(normalizeAmount(drawdownPct)) || !AMOUNT_PATTERN.test(volumeText) || !/^\d+$/.test(maxPos.trim())
       || !(positionsValue >= 1 && positionsValue <= 20)) {
-      setRiskNote('Перевірте ліміти: частки — додатні числа (0.005 = 0.5%), кількість позицій — ціле від 1 до 20.');
+      setRiskNote('Перевірте ліміти: частки та мінімальний обсяг — невід\'ємні числа (обсяг: 0 вимикає гейт ліквідності, 1000000 = 1 млн USDT), кількість позицій — ціле від 1 до 20.');
       return;
     }
     setRiskBusy(true);
     setRiskNote(null);
     try {
-      applyRisk(await api.riskSettings(normalizeAmount(riskPct), normalizeAmount(dailyPct), normalizeAmount(drawdownPct), positionsValue));
+      applyRisk(await api.riskSettings(normalizeAmount(riskPct), normalizeAmount(dailyPct), normalizeAmount(drawdownPct), positionsValue, volumeText));
       setRiskNote('Ліміти ризиків збережено.');
     } catch (cause) {
       setRiskNote(errorText(cause, 'Не вдалося зберегти ліміти.'));
@@ -918,6 +921,10 @@ export function WalletPanel({symbols, activeSymbol, onTradeSymbolChange, onOpenC
                 <label>
                   <span>Макс. одночасних позицій</span>
                   <input type="text" inputMode="numeric" value={maxPos} onChange={event => setMaxPos(event.target.value)} aria-label="Максимум одночасних позицій" />
+                </label>
+                <label>
+                  <span>Мін. обсяг 24г пари (USDT; 0 = без гейта ліквідності)</span>
+                  <input type="text" inputMode="decimal" value={minVolume} onChange={event => setMinVolume(event.target.value)} aria-label="Мінімальний 24-годинний обсяг у котирувальній валюті для нового входу" />
                 </label>
                 <button type="button" disabled={riskBusy} onClick={() => void saveRiskSettings()}>Зберегти ліміти</button>
               </div>

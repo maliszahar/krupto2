@@ -53,6 +53,9 @@ class RiskConfig:
     max_drawdown: Decimal = Decimal("0.10")
     max_positions: int = 3
     max_leverage: Decimal = Decimal("1")
+    # RISK-004 (0.1.97): мінімальний 24h quote-обсяг пари для НОВОГО входу.
+    # 0 вимикає гейт ліквідності повністю (свідомо, через налаштування).
+    min_quote_volume_24h: Decimal = Decimal("1000000")
 
     def __post_init__(self) -> None:
         _check_fraction(self.risk_per_trade, "Ризик на угоду", Decimal("0.10"))
@@ -64,6 +67,12 @@ class RiskConfig:
         if not isinstance(self.max_leverage, Decimal) or not self.max_leverage.is_finite() \
                 or self.max_leverage != Decimal("1"):
             raise RiskError("Плече відмінне від 1x ще не підтримується для Spot paper (Stage 06 крок 1).")
+        if not isinstance(self.min_quote_volume_24h, Decimal) \
+                or not self.min_quote_volume_24h.is_finite() \
+                or not Decimal("0") <= self.min_quote_volume_24h <= Decimal("1000000000000"):
+            raise RiskError(
+                "Мінімальний обсяг 24г має бути скінченним Decimal від 0 до 1e12 USDT "
+                "(0 вимикає гейт ліквідності).")
 
 
 @dataclass(slots=True)
@@ -158,6 +167,7 @@ def evaluate_entry(
     is_new_position: bool,
     proposed_notional_usdt: Decimal | None = None,
     proposed_risk_usdt: Decimal | None = None,
+    proposed_quote_volume_24h: Decimal | None = None,
 ) -> RiskDecision:
     """Decide whether a NEW paper entry may increase exposure right now.
 
@@ -208,6 +218,20 @@ def evaluate_entry(
             "Зменшіть суму або підніміть стоп-лос ближче до ціни купівлі."
         )
 
+    # RISK-004 (0.1.97): гейт ліквідності. None = викликач не надав обсяг
+    # (старі шляхи/тести без параметра) — перевірка спить, як і stop-risk
+    # без стопа. API-шар САМ вирішує fail-closed, коли обсяг мав бути
+    # отриманий із Binance, але не отримався (LIQUIDITY_UNVERIFIED там).
+    if config.min_quote_volume_24h > 0 and proposed_quote_volume_24h is not None \
+            and proposed_quote_volume_24h < config.min_quote_volume_24h:
+        codes.append("LIQUIDITY_GATE")
+        reasons.append(
+            f"Ліквідність пари занадто низька: обсяг 24г "
+            f"{format(proposed_quote_volume_24h, 'f')} USDT при мінімумі "
+            f"{format(config.min_quote_volume_24h, 'f')} USDT. "
+            "Такі пари легко «зрушити» і важко вийти без втрат — вхід заблоковано."
+        )
+
     if proposed_notional_usdt is not None and equity > 0 \
             and proposed_notional_usdt > equity * config.max_leverage:
         codes.append("LEVERAGE_LIMIT")
@@ -250,6 +274,8 @@ class RiskStore:
                 max_drawdown=Decimal(str(stored_config["max_drawdown"])),
                 max_positions=int(stored_config["max_positions"]),
                 max_leverage=Decimal(str(stored_config.get("max_leverage", "1"))),
+                min_quote_volume_24h=Decimal(str(
+                    stored_config.get("min_quote_volume_24h", "1000000"))),
             )
             state = RiskState(
                 day_date=stored_state.get("day_date"),
@@ -284,6 +310,7 @@ class RiskStore:
                 "max_drawdown": format(config.max_drawdown, "f"),
                 "max_positions": config.max_positions,
                 "max_leverage": format(config.max_leverage, "f"),
+                "min_quote_volume_24h": format(config.min_quote_volume_24h, "f"),
             },
             "state": {
                 "day_date": state.day_date,

@@ -46,7 +46,7 @@ const riskFixture = {
   initialized: true, equity_usdt: '9999.9001', equity_basis: 'COST',
   config: {
     risk_per_trade_pct: '0.005', daily_loss_limit_pct: '0.02',
-    max_drawdown_pct: '0.10', max_positions: 3, max_leverage: '1',
+    max_drawdown_pct: '0.10', max_positions: 3, max_leverage: '1', min_quote_volume_24h: '250000',
   },
   day_date: '2026-12-23', day_start_adjusted_equity_usdt: '10000',
   adjusted_high_water_mark_usdt: '10000', external_net_total_usdt: '0',
@@ -128,6 +128,21 @@ describe('WalletPanel risk section (Stage 06 step 1)', () => {
     expect(mockedApi.riskEmergency).toHaveBeenCalledWith('STOP_ENTRIES');
     expect(container.textContent).toContain('Нові входи зупинено');
     expect(container.textContent).toContain('Входи зупинено');
+  });
+
+  it('shows the minimum 24h volume field and sends it with saved limits (RISK-004)', async () => {
+    mockedApi.riskSettings.mockResolvedValue(riskFixture as never);
+    await act(async () => { root.render(<WalletPanel />); });
+    const volumeInput = container.querySelector<HTMLInputElement>('input[aria-label="Мінімальний 24-годинний обсяг у котирувальній валюті для нового входу"]');
+    expect(volumeInput?.value).toBe('250000');
+
+    const saveButton = [...container.querySelectorAll<HTMLButtonElement>('button')]
+      .find(button => button.textContent === 'Зберегти ліміти');
+    expect(saveButton).toBeTruthy();
+    await act(async () => { saveButton!.click(); });
+
+    expect(mockedApi.riskSettings).toHaveBeenCalledWith('0.005', '0.02', '0.10', 3, '250000');
+    expect(container.textContent).toContain('Ліміти ризиків збережено.');
   });
 });
 
