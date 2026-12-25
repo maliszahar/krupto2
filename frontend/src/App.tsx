@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
-import { Activity, AlertCircle, BookOpen, Check, CircleHelp, Clock3, ExternalLink, HelpCircle, History, LayoutDashboard, Menu, RefreshCw, Search, ShieldCheck, Sparkles, Wallet, Wifi, X } from 'lucide-react';
+import { Activity, AlertCircle, BookOpen, Check, CircleHelp, ExternalLink, HelpCircle, History, LayoutDashboard, Menu, RefreshCw, Search, ShieldCheck, Sparkles, Wallet, Wifi, X } from 'lucide-react';
 import { MarketChart } from './components/MarketChart';
 import { WalletPanel } from './components/WalletPanel';
 import { TradeHistoryPanel } from './components/TradeHistoryPanel';
@@ -88,6 +88,8 @@ export default function App() {
   const tableSentinelRef=useRef<HTMLDivElement|null>(null);
   const [walletPositions,setWalletPositions]=useState<WalletStatus['positions']>([]);
   const [protectiveOrders,setProtectiveOrders]=useState<ProtectiveOrderInfo[]>([]);
+  const [sellingSymbol,setSellingSymbol]=useState<string|null>(null);
+  const [positionsNote,setPositionsNote]=useState<string|null>(null);
   const [connection,setConnection]=useState<Connection>('loading');
   const [error,setError]=useState('');
   const [help,setHelp]=useState(false);
@@ -175,6 +177,16 @@ export default function App() {
   useEffect(()=>{const loadTickers=()=>{void api.marketUniverseTickers().then(result=>{setUniverseTickers(result.tickers);setTickersFetchedAt(result.fetched_at)}).catch(()=>{})};loadTickers();const timer=setInterval(loadTickers,60000);return()=>clearInterval(timer)},[]);
   const loadWalletPositions=useCallback(async()=>{try{const s=await api.walletStatus();setWalletPositions(s?.initialized?s.positions??[]:[])}catch{setWalletPositions([])}try{const pr=await api.protectiveStatus();setProtectiveOrders(pr?.orders??[])}catch{setProtectiveOrders([])}},[]);
   useEffect(()=>{void loadWalletPositions();const timer=setInterval(()=>void loadWalletPositions(),15000);return()=>clearInterval(timer)},[loadWalletPositions]);
+  const closePosition=async(position:WalletStatus['positions'][number])=>{
+    try{if(typeof window.confirm==='function'&&!window.confirm(`Закрити позицію ${position.symbol}? Продасться вся кількість (${position.quantity}) за поточним Bid.`))return}catch{}
+    setSellingSymbol(position.symbol);setPositionsNote(null);
+    try{
+      await api.walletSell(position.symbol,position.quantity,crypto.randomUUID());
+      setPositionsNote(`Позицію ${position.symbol} закрито.`);
+    }catch(cause){
+      setPositionsNote(cause instanceof Error&&cause.message?cause.message:'Не вдалося закрити позицію.');
+    }finally{setSellingSymbol(null);void loadWalletPositions()}
+  };
   const loadHistory=useCallback(async()=>{try{setHistory(await api.historyStatus())}catch{setHistory(null)}},[]);
   useEffect(()=>{void loadHistory()},[loadHistory]);
   const loadParquet=useCallback(async()=>{try{setParquet(await api.historyParquetStatus())}catch{setParquet(null)}},[]);
@@ -316,10 +328,10 @@ export default function App() {
 
   return <div className="app-shell">
     <aside className={`sidebar ${sidebarOpen?'':'collapsed'}`}>
-      <div className="brand"><div className="brand-mark"><Activity size={19}/></div>{sidebarOpen&&<div className="brand-copy"><b>CRYPTO<span>AI</span></b><small>SCALPER PRO 2 Z</small></div>}<button className="sidebar-toggle has-tooltip" data-tooltip={sidebarOpen?'Згорнути меню: лишити тільки значки.':'Розгорнути меню з назвами розділів.'} onClick={()=>setSidebarOpen(!sidebarOpen)} aria-label={sidebarOpen?'Згорнути меню':'Розгорнути меню'}><Menu size={17}/></button></div>
+      <div className="brand"><div className="brand-mark"><Activity size={19}/></div>{sidebarOpen&&<div className="brand-copy"><b>CRYPTO<span>AI</span></b><small>SCALPER PRO 2 Z</small><span className="brand-clock" title="Поточний час (Київ)"><KyivClock/></span></div>}<button className="sidebar-toggle has-tooltip" data-tooltip={sidebarOpen?'Згорнути меню: лишити тільки значки.':'Розгорнути меню з назвами розділів.'} onClick={()=>setSidebarOpen(!sidebarOpen)} aria-label={sidebarOpen?'Згорнути меню':'Розгорнути меню'}><Menu size={17}/></button></div>
       <div className="demo-indicator"><span className="pulse-dot"/>{sidebarOpen&&<><span>РЕЖИМ СПОСТЕРЕЖЕННЯ</span><CircleHelp size={14} onClick={()=>setHelp(true)}/></>}</div>
       <nav>{menuItems.map(section=><div className="nav-section" key={section.label}>{sidebarOpen&&<div className="nav-label">{section.label}</div>}{section.items.map(([label,Icon,description])=><button key={label} className={`nav-item has-tooltip ${activePage===label?'selected':''}`} data-tooltip={description} onClick={()=>setActivePage(label)}><Icon size={17}/>{sidebarOpen&&<span>{label}</span>}{activePage===label&&sidebarOpen&&<i/>}</button>)}</div>)}</nav>
-      <div className="sidebar-bottom"><div className="safety-card"><ShieldCheck size={17}/>{sidebarOpen&&<div><b>Віртуальні угоди</b><small>Реальні кошти не використовуються</small></div>}</div><button className="nav-item help-link has-tooltip" data-tooltip="Проста інструкція: що вміє програма і як нею користуватись." onClick={()=>setHelp(true)}><BookOpen size={17}/>{sidebarOpen&&<span>Проста інструкція</span>}</button><div className="version">{sidebarOpen?'Версія 0.1.58 · ранній доступ':'0.1.58'}</div></div>
+      <div className="sidebar-bottom"><div className="safety-card"><ShieldCheck size={17}/>{sidebarOpen&&<div><b>Віртуальні угоди</b><small>Реальні кошти не використовуються</small></div>}</div><button className="nav-item help-link has-tooltip" data-tooltip="Проста інструкція: що вміє програма і як нею користуватись." onClick={()=>setHelp(true)}><BookOpen size={17}/>{sidebarOpen&&<span>Проста інструкція</span>}</button><div className="version">{sidebarOpen?'Версія 0.1.59 · ранній доступ':'0.1.59'}</div></div>
     </aside>
 
     <main className="main-area">
@@ -330,10 +342,9 @@ export default function App() {
 <SysBar label="VRAM" percent={system?.vram_percent??null} color="#60a5fa"/>
 <SysBar label="HDD" percent={system?.disk_free_gb!=null&&system?.disk_total_gb?((system.disk_total_gb-system.disk_free_gb)/system.disk_total_gb*100):null} color="#a855f7"/>
 <div className="sys-item"><span className={`glow-dot ${connection}`}/><span className="sys-label">BINANCE API</span></div>
-</div></div><div className="top-right"><div className="clock"><Clock3 size={15}/><KyivClock/></div><button className="icon-btn has-tooltip tooltip-left" data-tooltip="Проста інструкція: як користуватись програмою." onClick={()=>setHelp(true)} aria-label="Допомога"><HelpCircle size={18}/></button><div className="avatar">К</div></div></header>
+</div></div><div className="top-right"><span className="topbar-safety" title="Віртуальна платформа: реальні кошти не використовуються. Програма читає відкриті ринкові дані та виконує лише віртуальні (paper) угоди у гаманці; реальні біржові ордери вона розміщувати не може."><ShieldCheck size={13}/>БЕЗПЕЧНИЙ РЕЖИМ</span><button className="icon-btn has-tooltip tooltip-left" data-tooltip="Проста інструкція: як користуватись програмою." onClick={()=>setHelp(true)} aria-label="Допомога"><HelpCircle size={18}/></button><div className="avatar">К</div></div></header>
       <div className="workspace">
         <section className="page-heading"><div><div className="eyebrow"><span className="eyebrow-line"/>ВАША КРИПТОПАНЕЛЬ</div><h1>Доброго дня <span className="wave">✦</span></h1><p>Ось що відбувається на ринку. Віртуальні купівля/продаж — на сторінці гаманця.</p></div><button className="refresh-button has-tooltip tooltip-left" data-tooltip={retryAfterSeconds>0?`Binance тимчасово обмежив запити. Зачекайте ще приблизно ${retryAfterSeconds} с.`:'Запитати свіжі ціни п’яти монет у Binance зараз.'} onClick={()=>void loadPrices()} disabled={refreshing||retryAfterSeconds>0}><RefreshCw size={15} className={refreshing?'spin':''}/>{retryAfterSeconds>0?`Зачекайте ${retryAfterSeconds} с`:'Оновити дані'}</button></section>
-        <div className="safety-banner"><div className="safety-shield"><ShieldCheck size={19}/></div><div><b>ВІРТУАЛЬНА ПЛАТФОРМА — РЕАЛЬНІ КОШТИ НЕ ВИКОРИСТОВУЮТЬСЯ</b><span>Програма читає відкриті ринкові дані та виконує лише віртуальні (paper) угоди у гаманці. Реальні біржові ордери вона розміщувати не може.</span></div><span className="banner-tag">БЕЗПЕЧНИЙ РЕЖИМ</span></div>
 
         {activePage!=='Віртуальний гаманець'&&walletPositions.length>0&&(
           <section className="positions-bar" aria-label="Відкриті позиції">
@@ -344,6 +355,7 @@ export default function App() {
               const pnlUsdt=currentRaw&&Number.isFinite(current)&&Number.isFinite(cost)&&cost>0?quantity*current-cost:null;
               const order=protectiveOrders.find(item=>item.symbol===position.symbol);
               return <div key={position.symbol} className="positions-bar-row">
+                <button type="button" className="positions-close-btn" disabled={sellingSymbol===position.symbol} title="Закрити позицію: продати всю кількість за поточним Bid" onClick={()=>void closePosition(position)}>Закрити</button>
                 <button type="button" className="coin-link" onClick={()=>openCoin(position.symbol)} title="Відкрити графік монети">{position.symbol}</button>
                 <span>{fmt(position.quantity,8)} · середня {position.average_cost_usdt?fmtPrice(position.average_cost_usdt):'—'}</span>
                 <span>собівартість ≈ {fmt(position.cost_usdt,2)} USDT</span>
@@ -352,6 +364,7 @@ export default function App() {
                 <span>{order?`стоп ${fmtPrice(order.stop_loss_price)} · тейк ${fmtPrice(order.take_profit_price)}`:'без захисного ордера'}</span>
               </div>;
             })}
+            {positionsNote&&<div className="positions-note">{positionsNote}</div>}
           </section>
         )}
 

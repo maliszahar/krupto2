@@ -25,6 +25,7 @@ vi.mock('./lib/api', async importOriginal => {
       historyDatasetBuild: vi.fn(),
       historyBaselines: vi.fn(),
       walletStatus: vi.fn(),
+      walletSell: vi.fn(),
       protectiveStatus: vi.fn(),
     },
   };
@@ -724,5 +725,40 @@ describe('App automatic data pipeline (0.1.56)', () => {
     expect(container.textContent).toContain('Автоматика зупинилася');
     expect(container.textContent).toContain('мережа недоступна');
     expect(mockedApi.historyParquetExport).not.toHaveBeenCalled();
+  });
+});
+
+describe('App safety pill, brand clock, positions close button (0.1.59)', () => {
+  it('shows compact safety pill in topbar, clock under brand, and closes a position from the left button', async () => {
+    localStorage.setItem('crypto-ai-scalper.workspace.v1', JSON.stringify({
+      symbol: 'BTCUSDT', interval: '1m', sidebarOpen: true, page: 'Панель керування',
+    }));
+    mockedApi.walletStatus.mockResolvedValue({
+      initialized: true,
+      positions: [{ symbol: 'PEPEUSDT', quantity: '1000000', cost_usdt: '3.89', average_cost_usdt: '0.00000389' }],
+    } as never);
+    mockedApi.protectiveStatus.mockResolvedValue({ initialized: true, mode: 'PAPER_ONLY', orders: [] } as never);
+    mockedApi.walletSell.mockResolvedValue({
+      side: 'SELL', symbol: 'PEPEUSDT', price: '0.00000388', quantity: '1000000', fee_usdt: '0.0039',
+    } as never);
+    window.confirm = vi.fn(() => true);
+    try {
+      await renderApp();
+
+      expect(container.querySelector('.topbar-safety')?.textContent).toContain('БЕЗПЕЧНИЙ РЕЖИМ');
+      expect(container.querySelector('.brand-clock')?.textContent).toContain('КИЇВ');
+      expect(container.querySelector('.safety-banner')).toBeNull();
+
+      const bar = container.querySelector('.positions-bar')!;
+      const closeButton = bar.querySelector<HTMLButtonElement>('.positions-close-btn')!;
+      expect(closeButton.textContent).toBe('Закрити');
+      expect(bar.firstElementChild?.nextElementSibling?.querySelector('.positions-close-btn')).toBeTruthy();
+      await act(async () => { closeButton.click(); });
+
+      expect(mockedApi.walletSell).toHaveBeenCalledWith('PEPEUSDT', '1000000', expect.any(String));
+      expect(container.textContent).toContain('Позицію PEPEUSDT закрито.');
+    } finally {
+      vi.restoreAllMocks();
+    }
   });
 });

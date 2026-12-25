@@ -78,6 +78,12 @@
 - backend/app/forest.py: CART дерева (Gini, крокові кандидати ≤24 на ознаку за квантилями меж), bootstrap, 3 ознаки/спліт, сід 12345; контракт як у logreg (_usable abstain, constant-деградація).
 - baselines: STRATEGIES +forest; _fold_pairs повертає prob_data для logistic+forest; pooled/пофолдні Brier+ECE узагальнено. Sandbox timing WF/10k ≈ 18 с.
 
+## 0.1.59 — Topbar safety pill, brand clock, positions close button
+
+- App: safety-banner видалено; .topbar-safety пігулка (повний текст у title); KyivClock → .brand-clock під brand-copy; Clock3 прибрано з імпорту.
+- Positions bar: .positions-close-btn першим у рядку → closePosition (confirm → walletSell усієї кількості → positionsNote → reload 15s-циклом одразу через loadWalletPositions).
+- Windows evidence: автоматика завершила ланцюжок на реальних даних (датасет INCOMPLETE 10 051 рядків); SL спрацював −6.70% і TP +0.88% на ZIL (історія операцій).
+
 ## Важливі обмеження
 
 - Тільки відкриті Spot REST endpoints; event time для ціни/Bid/Ask не підтверджений.
