@@ -158,6 +158,7 @@ function isAllowedHistoryPostBody(route, body) {
     const tbModelOk = body.triple_barrier_model === undefined || typeof body.triple_barrier_model === 'boolean';
     const liveHistoryOk = body.live_history === undefined || typeof body.live_history === 'boolean';
     const backtestOk = body.backtest === undefined || typeof body.backtest === 'boolean';
+    const backtestModelOk = body.backtest_model === undefined || typeof body.backtest_model === 'boolean';
     const keysOk = keys === 'horizon,interval,symbol'
       || keys === 'folds,horizon,interval,symbol'
       || keys === 'compare_horizons,horizon,interval,symbol'
@@ -173,8 +174,10 @@ function isAllowedHistoryPostBody(route, body) {
       || keys === 'horizon,interval,live_history,symbol'
       || keys === 'folds,horizon,interval,live_history,symbol'
       || keys === 'backtest,horizon,interval,symbol'
-      || keys === 'backtest,folds,horizon,interval,symbol';
-    return keysOk && compareOk && tripleOk && perBarOk && liveOk && tbModelOk && liveHistoryOk && backtestOk
+      || keys === 'backtest,folds,horizon,interval,symbol'
+      || keys === 'backtest_model,horizon,interval,symbol'
+      || keys === 'backtest_model,folds,horizon,interval,symbol';
+    return keysOk && compareOk && tripleOk && perBarOk && liveOk && tbModelOk && liveHistoryOk && backtestOk && backtestModelOk
       && isUsdtPairSymbol(body.symbol) && intervalOk && foldsOk
       && Number.isInteger(body.horizon) && body.horizon >= 1 && body.horizon <= 60;
   }

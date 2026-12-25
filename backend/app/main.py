@@ -42,7 +42,7 @@ from .market import (
 from .fee_engine import FeePolicy
 from .history import INTERVALS_MS as HISTORY_INTERVALS_MS
 from .history import HistoryError, HistoryStore
-from .backtest import BacktestError, evaluate_parquet_backtest
+from .backtest import BacktestError, evaluate_parquet_backtest, evaluate_parquet_backtest_model
 from .baselines import (BaselineError, evaluate_parquet, evaluate_parquet_horizons,
                         evaluate_history_live_predictions, evaluate_parquet_live_predictions,
                         evaluate_parquet_per_bar,
@@ -152,7 +152,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         await service.client.close()
 
 
-app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.1.90", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.1.91", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
 logger = logging.getLogger(__name__)
 
@@ -1684,6 +1684,7 @@ class HistoryBaselinesRequest(BaseModel):
     triple_barrier_model: bool = False
     live_history: bool = False
     backtest: bool = False
+    backtest_model: bool = False
 
 
 async def _apply_live_predictions(report: dict, symbol: str, interval: str) -> None:
@@ -1821,6 +1822,12 @@ async def history_baselines(payload: HistoryBaselinesRequest):
             # BACKTEST-001 core (0.1.89): симуляція правила на історії з комісією 0.1%/бік.
             report = await asyncio.to_thread(
                 evaluate_parquet_backtest, _get_parquet_store(), symbol, interval)
+            builder = build_backtest_record
+        elif payload.backtest_model:
+            # BACKTEST-001 model (0.1.91): logistic walk-forward торгує з комісією.
+            report = await asyncio.to_thread(
+                evaluate_parquet_backtest_model, _get_parquet_store(), symbol, interval,
+                horizon=payload.horizon)
             builder = build_backtest_record
         elif payload.per_bar_predictions:
             # PRED-002 core (0.1.83): прогноз по кожній тестовій свічці

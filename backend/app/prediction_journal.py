@@ -202,6 +202,8 @@ def build_backtest_record(report: dict, *, app_version=None) -> dict:
         "fees_paid": report.get("fees_paid"),
         "max_drawdown_pct": report.get("max_drawdown_pct"),
         "bars": report.get("bars"),
+        "retrains": report.get("retrains"),
+        "test_bars": report.get("test_bars"),
     })
     return record
 

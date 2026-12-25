@@ -456,3 +456,29 @@ def test_backtest_must_be_bool(baselines_client):
     (report,) = baselines_client([
         _post({"symbol": "BTCUSDT", "interval": "1m", "horizon": 5, "backtest": "yes"})])
     assert report.status_code == 422
+
+
+def test_backtest_model_run_is_journaled(baselines_client):
+    _seed_and_export(n=300)
+    (report, status) = baselines_client([
+        _post({"symbol": "BTCUSDT", "interval": "1m", "horizon": 5, "backtest_model": True}),
+        ("GET", "/api/predictions/status", {"headers": AUTH}),
+    ])
+    assert report.status_code == 200, report.text
+    body = report.json()
+    assert body["strategy"] == "logistic_walkforward"
+    assert body["retrains"] >= 1
+    assert body["trades"] >= 1
+    assert body["final_equity"] > body["initial_cash"]
+    assert body["journal"]["seq"] == 1
+    record = status.json()["records"][0]
+    assert record["kind"] == "backtest_run"
+    assert record["strategy"] == "logistic_walkforward"
+    assert record["retrains"] == body["retrains"]
+
+
+def test_backtest_model_must_be_bool(baselines_client):
+    _seed_and_export(n=300)
+    (report,) = baselines_client([
+        _post({"symbol": "BTCUSDT", "interval": "1m", "horizon": 5, "backtest_model": "yes"})])
+    assert report.status_code == 422

@@ -499,6 +499,10 @@ export type BacktestReport = {
   fees_paid: number;
   max_drawdown_pct: number;
   bars: number;
+  model?: string;
+  horizon_bars?: number;
+  retrains?: number;
+  test_bars?: number;
   journal?: {seq: number; record_id: string};
   journal_error?: string;
 };
@@ -656,6 +660,9 @@ export const api = {
   historyBacktest: (symbol:string, interval:string) =>
     post<BacktestReport>('/api/history/baselines',
       {symbol, interval, horizon: 5, backtest: true}),
+  historyBacktestModel: (symbol:string, interval:string) =>
+    post<BacktestReport>('/api/history/baselines',
+      {symbol, interval, horizon: 5, backtest_model: true}),
   historyParquetExport: (symbol:string, interval:string) =>
     post<HistoryParquetExportResult>('/api/history/parquet', {symbol, interval}),
 };

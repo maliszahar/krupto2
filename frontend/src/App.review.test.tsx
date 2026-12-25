@@ -32,6 +32,7 @@ vi.mock('./lib/api', async importOriginal => {
       historyLiveFromHistory: vi.fn(),
       historyTripleBarrierModel: vi.fn(),
       historyBacktest: vi.fn(),
+      historyBacktestModel: vi.fn(),
       walletStatus: vi.fn(),
       walletSell: vi.fn(),
       protectiveStatus: vi.fn(),
@@ -842,7 +843,7 @@ describe('0.1.62 topbar cleanup, sidebar settings/logs, auto dataset rebuild', (
     await act(async () => { logsButton.click(); });
     const area = container.querySelector<HTMLTextAreaElement>('.logs-text')!;
     expect(area).toBeTruthy();
-    expect(area.value).toContain('Версія: 0.1.90');
+    expect(area.value).toContain('Версія: 0.1.91');
     expect(area.value).toContain('Самоперевірка:');
     const copyButton = [...container.querySelectorAll<HTMLButtonElement>('button')]
       .find(button => button.textContent?.includes('Копіювати діагностику'))!;
@@ -1586,5 +1587,28 @@ describe('0.1.90 both disks in the panel (data + program volumes)', () => {
     expect(container.textContent).toContain('Диск вільно (дані C:) 28.0 ГБ');
     expect(container.textContent).toContain('Диск програми F:');
     expect(container.textContent).toContain('94.4 ГБ');
+  });
+});
+
+
+describe('0.1.91 model backtest (BACKTEST-001 logistic walk-forward)', () => {
+  it('shows the model backtest note with retrains and journal seq', async () => {
+    localStorage.setItem('crypto-ai-scalper.workspace.v1', JSON.stringify({
+      symbol: 'BTCUSDT', interval: '1m', sidebarOpen: true, page: 'Стан системи',
+    }));
+    mockedApi.historyBacktestModel.mockResolvedValue({
+      symbol: 'BTCUSDT', interval: '1m', mode: 'backtest', strategy: 'logistic_walkforward',
+      fee_rate_each_side: 0.001, final_equity: 9876.5, total_return_pct: -1.24,
+      buy_hold_return_pct: 2.5, trades: 14, wins: 6, fees_paid: 123.4, max_drawdown_pct: 4.8,
+      retrains: 2, journal: {seq: 10, record_id: 'u'},
+    } as never);
+    await renderApp();
+    const button = [...container.querySelectorAll<HTMLButtonElement>('button')]
+      .find(candidate => candidate.textContent?.includes('Бектест моделі') && !candidate.closest('.data-guide'))!;
+    await act(async () => { button.click(); });
+    expect(mockedApi.historyBacktestModel).toHaveBeenCalledWith('BTCUSDT', '1m');
+    expect(container.textContent).toContain('Бектест моделі BTCUSDT (1m, logistic_walkforward, комісія 0.10% за бік)');
+    expect(container.textContent).toContain('перетренувань 2 на зростаючому вікні');
+    expect(container.textContent).toContain('Запис у журнал прогнозів: №10');
   });
 });

@@ -20,7 +20,7 @@ def _columns(closes):
         "high": [c * 1.001 for c in closes],
         "low": [c * 0.999 for c in closes],
         "close": list(closes),
-        "volume": [10.0] * n,
+        "volume": [10.0 + (i % 5) for i in range(n)],
         "received_at": [start + timedelta(minutes=i + 1) for i in range(n)],
     }
 
@@ -71,3 +71,27 @@ def test_unknown_strategy_and_short_series_are_honest_errors():
                          strategy="crystal_ball", step_ms=STEP_MS)
     with pytest.raises(BacktestError):
         backtest_columns(_columns([100.0 + i for i in range(50)]), step_ms=STEP_MS)
+
+
+def test_model_backtest_on_uptrend_constant_model_always_long():
+    from backend.app.backtest import backtest_model_columns
+    closes = [100.0 + i for i in range(300)]
+    report = backtest_model_columns(_columns(closes), step_ms=STEP_MS)
+    assert report["strategy"] == "logistic_walkforward"
+    assert report["retrains"] >= 1
+    assert report["test_bars"] > 0
+    # суцільний висхідний ряд: train лише UP → модель завжди «вгору»
+    assert report["trades"] == 1
+    assert report["wins"] == 1
+    assert report["final_equity"] > report["initial_cash"]
+    assert report["fees_paid"] > 0
+
+
+def test_model_backtest_on_pure_noise_completes_honestly():
+    import math as _math
+    closes = [100.0 + 5.0 * _math.sin(i / 7.0) + (i % 3) for i in range(300)]
+    from backend.app.backtest import backtest_model_columns
+    report = backtest_model_columns(_columns(closes), step_ms=STEP_MS)
+    assert report["mode"] == "backtest"
+    assert report["final_equity"] > 0
+    assert report["trades"] >= 0

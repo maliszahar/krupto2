@@ -1,32 +1,47 @@
-"""BACKTEST-001 core: rule simulation over historical bars, with fees.
+"""BACKTEST-001: rule/model simulation over historical bars, with fees.
 
-One honest question this answers: *after commissions, does the simplest
-rule beat doing nothing fancy (buy & hold) on this exact series?*
-The simulation is causal: the signal at a bar's close (DATA-005
-feature ``ret_5``) executes at the **next bar's open**, never at the
-signal bar's own prices. Fees use the same taker rate as the paper
-wallet (0.1% per side, spec section 17 conditional parameters) — a
-backtest with free trades would lie about the only thing that matters.
+One honest question this answers: *after commissions, does the rule (or
+the model) beat doing nothing fancy (buy & hold) on this exact series?*
+The simulation is causal: a signal computed at a bar's close executes
+at the **next bar's open**, never at the signal bar's own prices. Fees
+use the same taker rate as the paper wallet (0.1% per side, spec
+section 17 conditional parameters) — a backtest with free trades would
+lie about the only thing that matters.
 
-Core scope (0.1.89): a single all-in long/flat rule (``momentum``:
-long while ``ret_5 > 0``; ``mean_reversion``: long while ``ret_5 < 0``),
-no leverage, no partial fills, liquidation at the final close. This is
-a measurement tool over past bars, not a trading signal and not a
-promise about any future bar.
+Two layers share one simulation core:
+
+* rule strategies (``momentum`` / ``mean_reversion`` on the causal
+  ``ret_5`` feature) over the whole series;
+* ``logistic_walkforward`` (0.1.91): an expanding-window logistic model
+  retrained every ``retrain_every`` labelled bars, trading only where
+  its out-of-sample probability says long. The embargo before each
+  test block is the label horizon, exactly like the ML evaluators.
+
+Everything is long/flat, all-in, no leverage, liquidated at the final
+close. This is a measurement tool over past bars, not a trading signal
+and not a promise about any future bar.
 """
 from __future__ import annotations
 
 import math
 
-from .baselines import _load_parquet_columns, _parquet_fingerprints
+from .baselines import (
+    BaselineError,
+    _build_labeled,
+    _load_parquet_columns,
+    _parquet_fingerprints,
+)
 from .features import FeatureError, compute_features
 from .history import INTERVALS_MS
+from .logreg import predict_proba, train_logistic
 
 BACKTEST_VERSION = "backtest-v1"
 DEFAULT_FEE_RATE = 0.001  # 0.1% за бік — ті самі параметри, що в paper-гаманці
 DEFAULT_INITIAL_CASH = 10_000.0
 MIN_SIGNAL_BARS = 60
-STRATEGIES = ("momentum", "mean_reversion")
+RULE_STRATEGIES = ("momentum", "mean_reversion")
+MODEL_STRATEGY = "logistic_walkforward"
+DEFAULT_RETRAIN_EVERY = 100
 
 
 class BacktestError(ValueError):
@@ -46,44 +61,17 @@ def _series_numbers(columns: dict, name: str) -> list[float]:
     return values
 
 
-def backtest_columns(columns: dict, *, strategy: str = "momentum",
-                     fee_rate: float = DEFAULT_FEE_RATE,
-                     initial_cash: float = DEFAULT_INITIAL_CASH,
-                     step_ms: int | None = None) -> dict:
-    """Simulate one long/flat rule over a series' columns, fees included."""
-    if strategy not in STRATEGIES:
-        raise BacktestError(
-            f"Невідома стратегія бектесту: {strategy!r}. Доступні: {', '.join(STRATEGIES)}.")
+def _validate_money(fee_rate: float, initial_cash: float) -> tuple[float, float]:
     if isinstance(fee_rate, bool) or not 0.0 <= float(fee_rate) < 0.1:
         raise BacktestError("Комісія бектесту має бути від 0 до 10% за бік.")
     if isinstance(initial_cash, bool) or float(initial_cash) <= 0:
         raise BacktestError("Стартовий капітал бектесту має бути додатним.")
+    return float(fee_rate), float(initial_cash)
 
-    opens = _series_numbers(columns, "open")
-    closes = _series_numbers(columns, "close")
-    n = len(closes)
-    if len(opens) != n:
-        raise BacktestError("Колонки open/close різної довжини — бектест не рахується.")
-    if n < MIN_SIGNAL_BARS + 30:
-        raise BacktestError(
-            f"Замало свічок для бектесту ({n}); треба щонайменше {MIN_SIGNAL_BARS + 30}.")
-    try:
-        feature_rows = compute_features(columns, step_ms=step_ms)
-    except (FeatureError, KeyError, TypeError, ValueError) as exc:
-        raise BacktestError(f"Не вдалося обчислити ознаки для цієї серії: {exc}") from exc
 
-    want_long: dict[int, bool] = {}
-    for row in feature_rows:
-        ret5 = row["features"].get("ret_5")
-        if ret5 is None:
-            continue
-        want_long[row["index"]] = ret5 > 0 if strategy == "momentum" else ret5 < 0
-    if len(want_long) < MIN_SIGNAL_BARS:
-        raise BacktestError(
-            f"Замало свічок із сигналом (ret_5): {len(want_long)}; треба ≥ {MIN_SIGNAL_BARS}.")
-
-    fee_rate = float(fee_rate)
-    initial_cash = float(initial_cash)
+def _simulate(opens: list[float], closes: list[float], want_long: dict[int, bool],
+              *, start_index: int, fee_rate: float, initial_cash: float) -> dict:
+    """All-in long/flat simulation; signals execute at the next bar's open."""
     cash = initial_cash
     qty = 0.0
     entry_cost = 0.0  # gross + entry fee, everything paid to open
@@ -108,7 +96,7 @@ def backtest_columns(columns: dict, *, strategy: str = "momentum",
         qty = 0.0
         entry_cost = 0.0
 
-    for i in range(n):
+    for i in range(start_index, len(closes)):
         if pending is True and qty == 0.0:
             price = opens[i]
             gross = cash / (1.0 + fee_rate)
@@ -134,16 +122,11 @@ def backtest_columns(columns: dict, *, strategy: str = "momentum",
     if liquidated_at_end:
         sell_all(closes[-1])
 
-    first_signal_bar = min(want_long)
     bh_gross = initial_cash / (1.0 + fee_rate)
-    bh_qty = bh_gross / opens[first_signal_bar]
+    bh_qty = bh_gross / opens[start_index]
     bh_final = bh_qty * closes[-1] * (1.0 - fee_rate)
 
     return {
-        "mode": "backtest",
-        "strategy": strategy,
-        "backtest_version": BACKTEST_VERSION,
-        "fee_rate_each_side": fee_rate,
         "initial_cash": round(initial_cash, 2),
         "final_equity": round(cash, 2),
         "total_return_pct": round((cash / initial_cash - 1.0) * 100.0, 2),
@@ -154,9 +137,133 @@ def backtest_columns(columns: dict, *, strategy: str = "momentum",
         "win_rate_pct": round(100.0 * wins / trades, 2) if trades else None,
         "fees_paid": round(fees_paid, 2),
         "max_drawdown_pct": round(max_drawdown * 100.0, 2),
+        "liquidated_at_end": liquidated_at_end,
+    }
+
+
+def backtest_columns(columns: dict, *, strategy: str = "momentum",
+                     fee_rate: float = DEFAULT_FEE_RATE,
+                     initial_cash: float = DEFAULT_INITIAL_CASH,
+                     step_ms: int | None = None) -> dict:
+    """Simulate one ret_5 rule over a series' columns, fees included."""
+    if strategy not in RULE_STRATEGIES:
+        raise BacktestError(
+            f"Невідома стратегія бектесту: {strategy!r}. Доступні: {', '.join(RULE_STRATEGIES)}.")
+    fee_rate, initial_cash = _validate_money(fee_rate, initial_cash)
+
+    opens = _series_numbers(columns, "open")
+    closes = _series_numbers(columns, "close")
+    n = len(closes)
+    if len(opens) != n:
+        raise BacktestError("Колонки open/close різної довжини — бектест не рахується.")
+    if n < MIN_SIGNAL_BARS + 30:
+        raise BacktestError(
+            f"Замало свічок для бектесту ({n}); треба щонайменше {MIN_SIGNAL_BARS + 30}.")
+    try:
+        feature_rows = compute_features(columns, step_ms=step_ms)
+    except (FeatureError, KeyError, TypeError, ValueError) as exc:
+        raise BacktestError(f"Не вдалося обчислити ознаки для цієї серії: {exc}") from exc
+
+    want_long: dict[int, bool] = {}
+    for row in feature_rows:
+        ret5 = row["features"].get("ret_5")
+        if ret5 is None:
+            continue
+        want_long[row["index"]] = ret5 > 0 if strategy == "momentum" else ret5 < 0
+    if len(want_long) < MIN_SIGNAL_BARS:
+        raise BacktestError(
+            f"Замало свічок із сигналом (ret_5): {len(want_long)}; треба ≥ {MIN_SIGNAL_BARS}.")
+
+    result = _simulate(opens, closes, want_long, start_index=0,
+                       fee_rate=fee_rate, initial_cash=initial_cash)
+    # buy&hold у правила — від першої сигнальної свічки (стара поведінка звіту)
+    bh_gross = initial_cash / (1.0 + fee_rate)
+    bh_qty = bh_gross / opens[min(want_long)]
+    bh_final = bh_qty * closes[-1] * (1.0 - fee_rate)
+    result["buy_hold_return_pct"] = round((bh_final / initial_cash - 1.0) * 100.0, 2)
+    return {
+        "mode": "backtest",
+        "strategy": strategy,
+        "backtest_version": BACKTEST_VERSION,
+        "fee_rate_each_side": fee_rate,
+        **result,
         "bars": n,
         "signal_bars": len(want_long),
-        "liquidated_at_end": liquidated_at_end,
+    }
+
+
+def backtest_model_columns(columns: dict, *, horizon: int = 5,
+                           retrain_every: int = DEFAULT_RETRAIN_EVERY,
+                           fee_rate: float = DEFAULT_FEE_RATE,
+                           initial_cash: float = DEFAULT_INITIAL_CASH,
+                           step_ms: int | None = None) -> dict:
+    """Expanding-window logistic walk-forward traded with fees (0.1.91).
+
+    Same discipline as the ML evaluators: the first half of labelled
+    bars is the initial train part; each following block of
+    ``retrain_every`` labelled bars is predicted by a model trained on
+    everything before the block minus an embargo of ``horizon`` rows.
+    Trading starts at the first test bar; buy&hold is measured from
+    the same bar, so the comparison has one clock.
+    """
+    fee_rate, initial_cash = _validate_money(fee_rate, initial_cash)
+    if not isinstance(horizon, int) or isinstance(horizon, bool) or not 1 <= horizon <= 60:
+        raise BacktestError("Горизонт моделі бектесту має бути цілим від 1 до 60 барів.")
+    if not isinstance(retrain_every, int) or isinstance(retrain_every, bool) \
+            or not 10 <= retrain_every <= 5000:
+        raise BacktestError("Період перетренування має бути цілим від 10 до 5000 барів.")
+
+    opens = _series_numbers(columns, "open")
+    closes = _series_numbers(columns, "close")
+    n = len(closes)
+    if len(opens) != n:
+        raise BacktestError("Колонки open/close різної довжини — бектест не рахується.")
+    try:
+        labeled, excluded_flat, _total = _build_labeled(columns, horizon, step_ms)
+    except BaselineError as exc:
+        raise BacktestError(str(exc)) from exc
+
+    total = len(labeled)
+    initial = int(total * 0.5)
+    if initial - horizon < MIN_SIGNAL_BARS or total - initial < 20:
+        raise BacktestError(
+            f"Замало розмічених рядків для walk-forward бектесту ({total}); "
+            f"початкове тренування після ембарго має бути ≥ {MIN_SIGNAL_BARS}, "
+            "тестова частина — ≥ 20 рядків.")
+    want_long: dict[int, bool] = {}
+    retrains = 0
+    cursor = initial
+    while cursor < total:
+        block_end = min(total, cursor + retrain_every)
+        train = labeled[:cursor - horizon]
+        model = train_logistic([(feats, actual) for _i, feats, actual in train])
+        retrains += 1
+        for index, feats, _actual in labeled[cursor:block_end]:
+            prob = predict_proba(model, feats)
+            if prob is None:
+                continue
+            want_long[index] = prob >= 0.5
+        cursor = block_end
+
+    start_index = labeled[initial][0]
+    result = _simulate(opens, closes, want_long, start_index=start_index,
+                       fee_rate=fee_rate, initial_cash=initial_cash)
+    return {
+        "mode": "backtest",
+        "strategy": MODEL_STRATEGY,
+        "backtest_version": BACKTEST_VERSION,
+        "fee_rate_each_side": fee_rate,
+        "model": "logistic",
+        "horizon_bars": horizon,
+        "retrain_every_bars": retrain_every,
+        "retrains": retrains,
+        "labeled_rows": total,
+        "excluded_flat_rows": excluded_flat,
+        "train_initial_rows": initial - horizon,
+        "test_bars": total - initial,
+        **result,
+        "bars": n,
+        "signal_bars": len(want_long),
     }
 
 
@@ -166,6 +273,20 @@ def evaluate_parquet_backtest(parquet_store, symbol: str, interval: str,
     columns = _load_parquet_columns(parquet_store, symbol, interval)
     report = backtest_columns(
         columns, strategy=strategy, step_ms=INTERVALS_MS[interval])
+    return {
+        "symbol": symbol,
+        "interval": interval,
+        **_parquet_fingerprints(parquet_store, symbol, interval),
+        **report,
+    }
+
+
+def evaluate_parquet_backtest_model(parquet_store, symbol: str, interval: str,
+                                    *, horizon: int = 5) -> dict:
+    """Load one verified Parquet series and run the walk-forward model backtest."""
+    columns = _load_parquet_columns(parquet_store, symbol, interval)
+    report = backtest_model_columns(
+        columns, horizon=horizon, step_ms=INTERVALS_MS[interval])
     return {
         "symbol": symbol,
         "interval": interval,
