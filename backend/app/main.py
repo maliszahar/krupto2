@@ -43,7 +43,7 @@ from .history import INTERVALS_MS as HISTORY_INTERVALS_MS
 from .history import HistoryError, HistoryStore
 from .baselines import (BaselineError, evaluate_parquet, evaluate_parquet_horizons,
                         evaluate_parquet_live_predictions, evaluate_parquet_per_bar,
-                        evaluate_parquet_triple_barrier)
+                        evaluate_parquet_triple_barrier, evaluate_parquet_triple_barrier_model)
 from .labels import LabelError
 from .prediction_journal import (
     PredictionJournalError,
@@ -53,6 +53,7 @@ from .prediction_journal import (
     build_labels_record,
     build_live_record,
     build_per_bar_record,
+    build_triple_barrier_model_record,
 )
 from .prediction_log import (
     MODEL_VERSION as PREDICTION_MODEL_VERSION,
@@ -139,7 +140,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         await service.client.close()
 
 
-app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.1.84", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.1.85", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
 logger = logging.getLogger(__name__)
 
@@ -1657,6 +1658,7 @@ class HistoryBaselinesRequest(BaseModel):
     triple_barrier: bool = False
     per_bar_predictions: bool = False
     live_predictions: bool = False
+    triple_barrier_model: bool = False
 
 
 @app.post("/api/history/baselines")
@@ -1687,6 +1689,12 @@ async def history_baselines(payload: HistoryBaselinesRequest):
             report = await asyncio.to_thread(
                 evaluate_parquet_triple_barrier, _get_parquet_store(), symbol, interval)
             builder = build_labels_record
+        elif payload.triple_barrier_model:
+            # LABEL-001 model (0.1.85): logistic вчиться передбачати самі
+            # triple-barrier мітки (спочатку тейк чи стоп) на причинних ознаках.
+            report = await asyncio.to_thread(
+                evaluate_parquet_triple_barrier_model, _get_parquet_store(), symbol, interval)
+            builder = build_triple_barrier_model_record
         elif payload.per_bar_predictions:
             # PRED-002 core (0.1.83): прогноз по кожній тестовій свічці
             # (logistic, той самий спліт з ембарго) — записи підуть у

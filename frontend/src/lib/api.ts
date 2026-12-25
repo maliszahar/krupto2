@@ -446,6 +446,34 @@ export type LivePredictionsReport = {
   journal?: {seq: number; record_id: string};
   journal_error?: string;
 };
+export type TripleBarrierModelReport = {
+  symbol: string;
+  interval: string;
+  mode: string;
+  strategy: string;
+  target: string;
+  labels_version: string;
+  tp_mult: number;
+  sl_mult: number;
+  vertical_bars: number;
+  rows_total: number;
+  labeled_rows: number;
+  counts: Record<string, number>;
+  model_rows: number;
+  excluded_timeout_rows: number;
+  excluded_ambiguous_rows: number;
+  train_rows: number;
+  embargo_rows: number;
+  test_rows: number;
+  scored: number;
+  correct: number;
+  accuracy_pct: number | null;
+  majority_accuracy_pct: number | null;
+  brier_score: number | null;
+  expected_calibration_error: number | null;
+  journal?: {seq: number; record_id: string};
+  journal_error?: string;
+};
 export type BaselineReport = {
   mode?: string;
   folds_count?: number;
@@ -591,6 +619,9 @@ export const api = {
   historyLivePredictions: (symbol:string, interval:string, horizon=5) =>
     post<LivePredictionsReport>('/api/history/baselines',
       {symbol, interval, horizon, live_predictions: true}),
+  historyTripleBarrierModel: (symbol:string, interval:string) =>
+    post<TripleBarrierModelReport>('/api/history/baselines',
+      {symbol, interval, horizon: 5, triple_barrier_model: true}),
   historyParquetExport: (symbol:string, interval:string) =>
     post<HistoryParquetExportResult>('/api/history/parquet', {symbol, interval}),
 };

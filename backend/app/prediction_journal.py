@@ -155,6 +155,34 @@ def build_live_record(report: dict, *, app_version=None) -> dict:
     return record
 
 
+def build_triple_barrier_model_record(report: dict, *, app_version=None) -> dict:
+    """Journal payload for one triple-barrier model run (LABEL-001 model)."""
+    record = _common(report, "triple_barrier_model", app_version)
+    record.update({
+        "mode": report.get("mode", "triple_barrier_model"),
+        "strategy": report.get("strategy"),
+        "target": report.get("target"),
+        "labels_version": report.get("labels_version"),
+        "tp_mult": report.get("tp_mult"),
+        "sl_mult": report.get("sl_mult"),
+        "vertical_bars": report.get("vertical_bars"),
+        "model_rows": report.get("model_rows"),
+        "excluded_timeout_rows": report.get("excluded_timeout_rows"),
+        "excluded_ambiguous_rows": report.get("excluded_ambiguous_rows"),
+        "train_rows": report.get("train_rows"),
+        "embargo_rows": report.get("embargo_rows"),
+        "test_rows": report.get("test_rows"),
+        "scored": report.get("scored"),
+        "correct": report.get("correct"),
+        "accuracy_pct": report.get("accuracy_pct"),
+        "majority_accuracy_pct": report.get("majority_accuracy_pct"),
+        "brier_score": report.get("brier_score"),
+        "expected_calibration_error": report.get("expected_calibration_error"),
+        "counts": copy.deepcopy(report.get("counts")),
+    })
+    return record
+
+
 class PredictionJournalStore:
     """Append-only JSONL journal under ``<data_dir>/prediction_journal/``."""
 

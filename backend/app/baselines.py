@@ -775,6 +775,108 @@ def evaluate_columns_live_predictions(columns: dict, *, horizon: int = 5,
     }
 
 
+def evaluate_columns_triple_barrier_model(columns: dict, *, tp_mult=DEFAULT_TP_MULT,
+                                          sl_mult=DEFAULT_SL_MULT,
+                                          vertical_bars=DEFAULT_VERTICAL_BARS,
+                                          test_fraction: float = 0.3,
+                                          step_ms: int | None = None) -> dict:
+    """LABEL-001 model integration: learn to predict TP_FIRST vs SL_FIRST.
+
+    Target rows are bars whose triple-barrier outcome is a definite
+    first touch (TP_FIRST → 1, SL_FIRST → -1); TIMEOUT and AMBIGUOUS
+    bars are counted honestly and stay out of training/testing — the
+    model answers "which barrier came first, when one did". Features
+    are the same causal DATA-005 features as everywhere else. The
+    chronological split purges ``vertical_bars`` model rows before the
+    test part: a label looks up to that many bars ahead, so train rows
+    whose lookahead window reaches into the test part are dropped.
+    """
+    if not 0.05 < test_fraction < 0.9:
+        raise BaselineError("Частка тестової частини має бути між 0.05 і 0.9.")
+    try:
+        feature_rows = compute_features(columns, step_ms=step_ms)
+    except (FeatureError, KeyError, TypeError, ValueError) as exc:
+        raise BaselineError(f"Не вдалося обчислити ознаки для цієї серії: {exc}") from exc
+    try:
+        labeled_report = label_columns(
+            columns, tp_mult=tp_mult, sl_mult=sl_mult, vertical_bars=vertical_bars,
+            step_ms=step_ms, feature_rows=feature_rows)
+    except LabelError as exc:
+        raise BaselineError(str(exc)) from exc
+
+    features_by_index = {row["index"]: row["features"] for row in feature_rows}
+    model_rows: list[tuple[int, dict, int]] = []
+    for entry in labeled_report["labels"]:
+        if entry["label"] == "TP_FIRST":
+            target = 1
+        elif entry["label"] == "SL_FIRST":
+            target = -1
+        else:
+            continue
+        model_rows.append((entry["index"], features_by_index[entry["index"]], target))
+    counts = labeled_report["counts"]
+    if len(model_rows) < _MIN_LABELED:
+        raise BaselineError(
+            f"Замало рядків із визначеним першим дотиком для моделі міток "
+            f"({len(model_rows)}); треба ≥ {_MIN_LABELED}. "
+            f"Класи міток: {counts}."
+        )
+    split = int(len(model_rows) * (1 - test_fraction))
+    embargo = int(vertical_bars)
+    train = model_rows[:max(0, split - embargo)]
+    test = model_rows[split:]
+    if not train or not test:
+        raise BaselineError("Не вдалося сформувати навчальну/тестову частини без перетину в часі.")
+
+    model = train_logistic([(feats, actual) for _i, feats, actual in train])
+    majority = _majority(train)
+    scored = correct = majority_correct = 0
+    brier_terms: list[float] = []
+    prob_pairs: list[tuple[float, int]] = []
+    for _i, feats, actual in test:
+        prob = _logreg_proba(model, feats)
+        if prob is None:
+            continue
+        scored += 1
+        if (prob >= 0.5) == (actual == 1):
+            correct += 1
+        if majority == actual:
+            majority_correct += 1
+        brier_terms.append((prob - (1.0 if actual == 1 else 0.0)) ** 2)
+        prob_pairs.append((prob, actual))
+    calibration = _calibration(prob_pairs)
+    return {
+        "mode": "triple_barrier_model",
+        "strategy": "logistic",
+        "target": "TP_FIRST_vs_SL_FIRST",
+        "labels_version": labeled_report["version"],
+        "tp_mult": labeled_report["tp_mult"],
+        "sl_mult": labeled_report["sl_mult"],
+        "vertical_bars": labeled_report["vertical_bars"],
+        "rows_total": labeled_report["rows_total"],
+        "labeled_rows": labeled_report["labeled_rows"],
+        "counts": counts,
+        "counts_pct": labeled_report["counts_pct"],
+        "model_rows": len(model_rows),
+        "excluded_timeout_rows": counts.get("TIMEOUT", 0),
+        "excluded_ambiguous_rows": counts.get("AMBIGUOUS", 0),
+        "train_rows": len(train),
+        "embargo_rows": split - len(train),
+        "test_rows": len(test),
+        "test_tp_rows": sum(1 for _i, _f, a in test if a == 1),
+        "test_sl_rows": sum(1 for _i, _f, a in test if a != 1),
+        "train_majority": "TP_FIRST" if majority == 1 else "SL_FIRST",
+        "scored": scored,
+        "correct": correct,
+        "accuracy_pct": round(100.0 * correct / scored, 2) if scored else None,
+        "majority_accuracy_pct": round(100.0 * majority_correct / scored, 2) if scored else None,
+        "brier_score": round(sum(brier_terms) / len(brier_terms), 4) if brier_terms else None,
+        "expected_calibration_error": (
+            calibration["expected_calibration_error"] if calibration else None
+        ),
+    }
+
+
 def _load_parquet_columns(parquet_store: ParquetStore, symbol: str, interval: str) -> dict:
     if interval not in INTERVALS_MS:
         raise BaselineError(f"Непідтримуваний інтервал: {interval!r}.")
@@ -870,6 +972,22 @@ def evaluate_parquet_live_predictions(parquet_store: ParquetStore, symbol: str, 
     columns = _load_parquet_columns(parquet_store, symbol, interval)
     report = evaluate_columns_live_predictions(
         columns, horizon=horizon, step_ms=INTERVALS_MS[interval])
+    return {
+        "symbol": symbol,
+        "interval": interval,
+        **_parquet_fingerprints(parquet_store, symbol, interval),
+        **report,
+    }
+
+
+def evaluate_parquet_triple_barrier_model(parquet_store: ParquetStore, symbol: str, interval: str,
+                                          *, tp_mult=DEFAULT_TP_MULT, sl_mult=DEFAULT_SL_MULT,
+                                          vertical_bars=DEFAULT_VERTICAL_BARS) -> dict:
+    """Load one verified Parquet series and train/evaluate the label model."""
+    columns = _load_parquet_columns(parquet_store, symbol, interval)
+    report = evaluate_columns_triple_barrier_model(
+        columns, tp_mult=tp_mult, sl_mult=sl_mult, vertical_bars=vertical_bars,
+        step_ms=INTERVALS_MS[interval])
     return {
         "symbol": symbol,
         "interval": interval,

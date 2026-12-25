@@ -29,6 +29,7 @@ vi.mock('./lib/api', async importOriginal => {
       historyTripleBarrier: vi.fn(),
       historyPerBarPredictions: vi.fn(),
       historyLivePredictions: vi.fn(),
+      historyTripleBarrierModel: vi.fn(),
       walletStatus: vi.fn(),
       walletSell: vi.fn(),
       protectiveStatus: vi.fn(),
@@ -839,7 +840,7 @@ describe('0.1.62 topbar cleanup, sidebar settings/logs, auto dataset rebuild', (
     await act(async () => { logsButton.click(); });
     const area = container.querySelector<HTMLTextAreaElement>('.logs-text')!;
     expect(area).toBeTruthy();
-    expect(area.value).toContain('Версія: 0.1.84');
+    expect(area.value).toContain('Версія: 0.1.85');
     expect(area.value).toContain('Самоперевірка:');
     const copyButton = [...container.querySelectorAll<HTMLButtonElement>('button')]
       .find(button => button.textContent?.includes('Копіювати діагностику'))!;
@@ -1482,5 +1483,35 @@ describe('0.1.84 live predictions (PRED-002 live layer)', () => {
     expect(container.textContent).toContain('нових прогнозів 5 (результат ще не настав)');
     expect(container.textContent).toContain('закрито старих 5');
     expect(container.textContent).toContain('Запис у журнал прогнозів: №4');
+  });
+});
+
+
+describe('0.1.85 triple-barrier model + guide button hints (LABEL-001 model)', () => {
+  it('explains step-4 buttons in plain words and records the model note', async () => {
+    localStorage.setItem('crypto-ai-scalper.workspace.v1', JSON.stringify({
+      symbol: 'BTCUSDT', interval: '1m', sidebarOpen: true, page: 'Стан системи',
+    }));
+    mockedApi.historyTripleBarrierModel.mockResolvedValue({
+      symbol: 'BTCUSDT', interval: '1m', mode: 'triple_barrier_model', strategy: 'logistic',
+      tp_mult: 2.0, sl_mult: 1.0, vertical_bars: 30,
+      correct: 40, scored: 80, accuracy_pct: 50.0, majority_accuracy_pct: 55.0,
+      brier_score: 0.26, train_rows: 120, embargo_rows: 30,
+      excluded_timeout_rows: 3, excluded_ambiguous_rows: 2,
+      journal: {seq: 7, record_id: 'z'},
+    } as never);
+    await renderApp();
+    const guide = container.querySelector('.data-guide')!;
+    expect(guide.textContent).toContain('Що робити кнопками кроку 4');
+    expect(guide.textContent).toContain('Live — прогноз для найновіших свічок');
+    expect(guide.textContent).toContain('Модель — вчиться вгадувати самі мітки');
+    const button = [...container.querySelectorAll<HTMLButtonElement>('button')]
+      .find(candidate => candidate.textContent?.includes('Модель міток') && !candidate.closest('.data-guide'))!;
+    await act(async () => { button.click(); });
+    expect(mockedApi.historyTripleBarrierModel).toHaveBeenCalledWith('BTCUSDT', '1m');
+    expect(container.textContent).toContain('Модель міток BTCUSDT');
+    expect(container.textContent).toContain('влучень 40 з 80 (50%)');
+    expect(container.textContent).toContain('таймаут/неоднозначні (5 рядків) у навчання не ввійшли');
+    expect(container.textContent).toContain('Запис у журнал прогнозів: №7');
   });
 });

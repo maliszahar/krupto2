@@ -320,3 +320,32 @@ def test_live_predictions_must_be_bool(baselines_client):
     (report,) = baselines_client([
         _post({"symbol": "BTCUSDT", "interval": "1m", "horizon": 5, "live_predictions": "yes"})])
     assert report.status_code == 422
+
+
+def test_triple_barrier_model_run_is_journaled(baselines_client):
+    _seed_and_export(n=300)
+    (report, status) = baselines_client([
+        _post({"symbol": "BTCUSDT", "interval": "1m", "horizon": 5, "triple_barrier_model": True}),
+        ("GET", "/api/predictions/status", {"headers": AUTH}),
+    ])
+    assert report.status_code == 200, report.text
+    body = report.json()
+    assert body["mode"] == "triple_barrier_model"
+    assert body["target"] == "TP_FIRST_vs_SL_FIRST"
+    assert body["scored"] > 0
+    assert 0 <= body["correct"] <= body["scored"]
+    assert body["accuracy_pct"] == round(100.0 * body["correct"] / body["scored"], 2)
+    assert body["embargo_rows"] == body["vertical_bars"]
+    assert body["excluded_timeout_rows"] + body["excluded_ambiguous_rows"] >= 0
+    assert body["journal"]["seq"] == 1
+    record = status.json()["records"][0]
+    assert record["kind"] == "triple_barrier_model"
+    assert record["target"] == "TP_FIRST_vs_SL_FIRST"
+    assert record["accuracy_pct"] == body["accuracy_pct"]
+
+
+def test_triple_barrier_model_must_be_bool(baselines_client):
+    _seed_and_export(n=300)
+    (report,) = baselines_client([
+        _post({"symbol": "BTCUSDT", "interval": "1m", "horizon": 5, "triple_barrier_model": "yes"})])
+    assert report.status_code == 422
