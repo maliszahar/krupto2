@@ -705,7 +705,8 @@ describe('App data preparation guide stale parquet (0.1.55)', () => {
     await renderApp();
 
     const guide = container.querySelector('.data-guide')!;
-    expect(guide.textContent).toContain('є застарілі');
+    expect(guide.textContent).not.toContain('є застарілі'); // 0.1.82: 1 файл = хвіст графіка, не тривога
+    expect(guide.textContent).toContain('✓ 2 · Експорт у Parquet'); // 0.1.82: 1 застарілий файл — не «!» (поріг як у самоперевірці, панель/підказка більше не тривожать)
     expect(guide.querySelector('.data-guide-now')).toBeNull();
     const baselineBtn = [...guide.querySelectorAll<HTMLButtonElement>('button')]
       .find(button => button.textContent?.includes('Бейзлайн'))!;
@@ -1402,5 +1403,27 @@ describe('0.1.81 prediction journal (PRED-001 core)', () => {
     await act(async () => { button.click(); });
     expect(container.textContent).toContain('Запис у журнал прогнозів: №5');
     expect(mockedApi.predictionJournalStatus).toHaveBeenCalled();
+  });
+});
+
+describe('0.1.82 stale Parquet threshold >2 flags the guide and panel', () => {
+  it('shows ! and the stale note only when more than two files are stale', async () => {
+    localStorage.setItem('crypto-ai-scalper.workspace.v1', JSON.stringify({
+      symbol: 'BTCUSDT', interval: '1m', sidebarOpen: true, page: 'Стан системи',
+    }));
+    const staleEntry = (symbol: string) => ({
+      symbol, interval: '1m', rows: 1500, bytes: 100, sha256: 'x', source_sha256: 'y',
+      exported_at: null, checksum_ok: true, stale: true,
+    });
+    mockedApi.historyParquetStatus.mockResolvedValue({
+      entries: [staleEntry('BTCUSDT'), staleEntry('ETHUSDT'), staleEntry('SOLUSDT')],
+      total_rows: 4500, total_bytes: 300, files: 3, stale_files: 3,
+      all_checksums_ok: true, last_error: null,
+    } as never);
+    await renderApp();
+    const guide = container.querySelector('.data-guide')!;
+    expect(guide.textContent).toContain('! 2 · Експорт у Parquet');
+    expect(guide.textContent).toContain('є застарілі — бажано оновити');
+    expect(container.textContent).toContain('застарілих файлів: 3 (переекспортуйте)');
   });
 });
