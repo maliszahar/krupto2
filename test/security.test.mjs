@@ -21,7 +21,10 @@ test('candle HTTP operation budget is shorter than Electron IPC timeout', () => 
   const main = fs.readFileSync(new URL('../desktop/main.cjs', import.meta.url), 'utf8');
   const market = fs.readFileSync(new URL('../backend/app/market.py', import.meta.url), 'utf8');
   assert.match(main, /BACKEND_API_REQUEST_TIMEOUT_MS = 8000/);
-  assert.match(main, /timeoutMs: BACKEND_API_REQUEST_TIMEOUT_MS/);
+  assert.match(main, /BACKEND_LONG_API_REQUEST_TIMEOUT_MS = 15 \* 60 \* 1000/);
+  assert.match(main, /timeoutMs: apiTimeoutForRoute\(route\)/);
+  assert.match(main, /'\/api\/history\/dataset-build'/);
+  assert.match(main, /'\/api\/history\/parquet-export'/);
   assert.match(market, /CANDLE_OPERATION_BUDGET_SECONDS = 6\.5/);
   assert.ok(6500 < 8000, 'the backend deadline must leave time for its controlled HTTP error to reach Electron');
 });

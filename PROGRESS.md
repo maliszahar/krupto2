@@ -137,6 +137,12 @@
 
 - Користувач помітив дві пульсуючі кнопки з однією дією (data-guide-auto + data-guide-now «Зараз головне», чий dataset-крок із 0.1.62 вів у runAutoPipeline). Видалено small-рядок «Зараз головне» та всю guideNextAction-конструкцію; data-guide-now більше не рендериться (тести асертять null).
 
+## 0.1.69 — Electron IPC timeout per route (8s default, 15min long history ops)
+
+- Діагностика Windows (0.1.67): історія 810 898 свічок/195 МБ повна, Parquet 518 файлів, але auto-нота «Error invoking remote method 'wallet:post': Час очікування локального backend вичерпано» — desktop/main.cjs BACKEND_API_REQUEST_TIMEOUT_MS=8000 на всіх маршрутах; export 518ф/dataset 529 серій довші → auto падав до rebuild, маніфест лишався INCOMPLETE, пульс не гаснув.
+- main.cjs: LONG_RUNNING_API_ROUTES (backfill, parquet-export, dataset-build, baselines) → 15*60*1000 мс + 16 МБ; решта 8000/512KБ як було. security.test асерти оновлено (константа 8000 збережена для коротких).
+- api.ts: friendlyIpcError() — таймаут → людський текст, зріз префікса remote-method; get/post IPC-гілки обгорнуто; юніт-тести в api.test.ts.
+
 ## Важливі обмеження
 
 - Тільки відкриті Spot REST endpoints; event time для ціни/Bid/Ask не підтверджений.

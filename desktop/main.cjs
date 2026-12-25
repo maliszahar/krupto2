@@ -29,6 +29,26 @@ const BACKEND_TERMINATION_GRACE_MS = 1500;
 const BACKEND_HEARTBEAT_INTERVAL_MS = 5000;
 const BACKEND_HEARTBEAT_TIMEOUT_MS = 1500;
 const BACKEND_API_REQUEST_TIMEOUT_MS = 8000;
+// Довгі операції історії (0.1.69): експорт Parquet на сотні файлів і
+// перезбірка датасету на 529 серій не вкладаються у 8 с — IPC падав за
+// таймаутом (Windows: «Час очікування локального backend вичерпано»),
+// хоча бекенд працював. Короткі запити (ціни, гаманець) лишаються на 8 с.
+const BACKEND_LONG_API_REQUEST_TIMEOUT_MS = 15 * 60 * 1000;
+const LONG_RUNNING_API_ROUTES = new Set([
+  '/api/history/backfill',
+  '/api/history/parquet-export',
+  '/api/history/dataset-build',
+  '/api/history/baselines',
+]);
+function isLongRunningApiRoute(route) {
+  return LONG_RUNNING_API_ROUTES.has(String(route).split('?')[0]);
+}
+function apiTimeoutForRoute(route) {
+  return isLongRunningApiRoute(route) ? BACKEND_LONG_API_REQUEST_TIMEOUT_MS : BACKEND_API_REQUEST_TIMEOUT_MS;
+}
+function apiMaxResponseBytesForRoute(route) {
+  return isLongRunningApiRoute(route) ? 16 * 1024 * 1024 : 524288;
+}
 const BACKEND_HEARTBEAT_FAILURE_THRESHOLD = 3;
 const projectRoot = path.resolve(__dirname, '..');
 const userDataPath = app.isPackaged ? app.getPath('userData') : path.join(projectRoot, '.local');
@@ -291,7 +311,8 @@ async function callLocalBackend(event, route, options = {}) {
   if (ownedChildHasExited(child) || !port || !token) throw new Error('Власний локальний backend наразі недоступний.');
   const { statusCode, body } = await requestLocalBackend(port, route, {
     headers: { 'x-session-token': token },
-    timeoutMs: BACKEND_API_REQUEST_TIMEOUT_MS,
+    timeoutMs: apiTimeoutForRoute(route),
+    maxResponseBytes: apiMaxResponseBytesForRoute(route),
     method: options.method ?? 'GET',
     body: options.body,
   });

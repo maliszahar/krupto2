@@ -359,6 +359,18 @@ export type ProtectiveEvaluateResult = {
 };
 declare global { interface Window { marketApi?: { request: (path: string) => Promise<unknown>; post?: (path: string, body: unknown) => Promise<unknown>; setKeepAwake?: (enabled: boolean) => Promise<unknown> } } }
 
+export function friendlyIpcError(error: unknown): Error {
+  const message = error instanceof Error ? error.message : String(error ?? '');
+  if (/Час очікування локального backend|локального backend вичерпано/i.test(message)) {
+    return new Error('Локальний сервер довго виконував операцію і не встиг відповісти вчасно. Зачекайте хвилину і спробуйте ще раз — готові кроки автоматика пропустить, а не почне спочатку.');
+  }
+  if (/Error invoking remote method/i.test(message)) {
+    const cleaned = message.replace(/^(Error invoking remote method '[^']+':\s*Error:\s*)+/i, '').trim();
+    return new Error(cleaned || 'Локальна помилка обміну з сервером програми.');
+  }
+  return error instanceof Error ? error : new Error(message || 'Невідома помилка локального сервера.');
+}
+
 export function formatApiError(status: number, body: unknown): string {
   const detail = typeof body === 'object' && body !== null && 'detail' in body
     ? (body as { detail?: unknown }).detail
@@ -369,7 +381,7 @@ export function formatApiError(status: number, body: unknown): string {
 }
 
 async function get<T>(path: string): Promise<T> {
-  if (window.marketApi) return await window.marketApi.request(path) as T;
+  if (window.marketApi) { try { return await window.marketApi.request(path) as T; } catch (error) { throw friendlyIpcError(error); } }
   const response = await fetch(path);
   const contentType = response.headers.get('content-type') || '';
   if (!response.ok) {
@@ -380,7 +392,7 @@ async function get<T>(path: string): Promise<T> {
   return await response.json() as T;
 }
 async function post<T>(path: string, body: unknown): Promise<T> {
-  if (window.marketApi?.post) return await window.marketApi.post(path, body) as T;
+  if (window.marketApi?.post) { try { return await window.marketApi.post(path, body) as T; } catch (error) { throw friendlyIpcError(error); } }
   if (window.marketApi) throw new Error('Локальний сервер даних недоступний. Запустіть програму через START.bat.');
   const response = await fetch(path, {
     method: 'POST',
