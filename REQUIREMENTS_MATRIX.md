@@ -28,7 +28,7 @@
 | PRED-001 | P0 / 10 | Append-only прогнозний журнал та triple barrier | IN_PROGRESS | `backend/app/prediction_journal.py` (0.1.81): append-only JSONL журнал прогонів оцінки (baseline/walk-forward/горизонти/мітки) із seq, SHA-256 відбитком запису, версією програми та SHA-256 Parquet-даних; пошкоджені рядки виявляються і зупиняють дописування; статус `GET /api/predictions/status` + рядок у панелі та нотах. Погорові live-прогнози з результатом — PRED-002 |
 | ML-001 | P0 / 11–12 | Walk-forward ML, calibration, no leakage | IN_PROGRESS | `backend/app/logreg.py` (0.1.42): детермінована логістична регресія stdlib, стандартизація лише тренуванням, Brier у walk-forward. Калібрувальні криві надійності, сильніші моделі та GPU-шлях попереду |
 | STAT-001 | P0 / 12–13 | Вимірювання статистики монет з обмеженнями | IN_PROGRESS | 0.1.93: сторінка «Статистика монет» — агреговані по монетах свічки/Parquet (сховища історії), PRED-002 (прогнози/вирішено/точність/Brier по UP/DOWN, FLAT не оцінюється), PRED-001 (прогони) одним ендпоінтом `/api/statistics/coins` |
-| PAPER-001 | P0 / 14 | Автономний Spot paper cycle, real trading відсутній | NOT_STARTED | — |
+| PAPER-001 | P0 / 14 | Автономний Spot paper cycle, real trading відсутній | IN_PROGRESS | 0.1.94: ядро — opt-in фоновий цикл (вимкнено за замовчуванням, `paper_cycle.json`, fail-closed), watched-серії PRED-002 → `_execute_buy/_execute_sell` (той самий шлях, що ручні угоди: свіжі ціни, ризик-гейт, ідемпотентність), пороги p(UP) купівлі/продажу, дедуп по свічці incl. BLOCKED; real trading відсутній |
 | FUTURES-001 | P1 / 16 | Ізольований USDT-M futures simulator | DEFERRED | Після перевірки Spot ledger |
 | MARKET-001 | P1 / 17–18 | Order flow, Coin DNA, regime, cross-asset | DEFERRED | — |
 | ARENA-001 | P1 / 19–20 | Shadow/Arena/model registry/quarantine | DEFERRED | — |
@@ -118,5 +118,5 @@
 Підсумок нижче генерується та перевіряється `scripts/check_requirements.py`; не редагуйте його вручну.
 
 <!-- generated-requirements-summary:start -->
-**Згенеровано перевіркою:** 101 унікальних ID. IMPLEMENTED 16; TESTED 29; IN_PROGRESS 15; NOT_STARTED 17; DEFERRED 20; BLOCKED 2; VERIFIED 2.
+**Згенеровано перевіркою:** 101 унікальних ID. IMPLEMENTED 16; TESTED 29; IN_PROGRESS 16; NOT_STARTED 16; DEFERRED 20; BLOCKED 2; VERIFIED 2.
 <!-- generated-requirements-summary:end -->

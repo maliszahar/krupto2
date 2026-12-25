@@ -568,7 +568,7 @@ export default function App() {
   const [logsChecksSnapshot,setLogsChecksSnapshot]=useState<string[]|null>(null);
   const diagnosticsText=[
     'Crypto AI Scalper Pro 2 Z — діагностика для розробника',
-    'Версія: 0.1.93',
+    'Версія: 0.1.94',
     `Час: ${new Date().toLocaleString('uk-UA',{timeZone:'Europe/Kyiv',hour12:false})}`,
     `Підключення Binance: ${statusLabel}`,
     `Процесор: ${system?.cpu_percent??'—'}% · Пам’ять: ${system?.ram_used_gb??'—'} із ${system?.ram_total_gb??'—'} ГБ · Диск вільно (дані${system?.disk_drive?` ${system.disk_drive}`:''}): ${system?.disk_free_gb??'—'} ГБ${system?.program_disk_free_gb!=null?` · Диск програми${system.program_disk_drive?` ${system.program_disk_drive}`:''}: ${system.program_disk_free_gb} ГБ`:''} · GPU: ${system?.gpu||'немає даних'}${system?.vram_total_mb!=null?` · VRAM ${system.vram_used_mb!=null?`${system.vram_used_mb} із `:''}${system.vram_total_mb} МБ`:''}`,
@@ -598,7 +598,7 @@ export default function App() {
   };
   const errorsText=[
     'Помилки та проблеми — Crypto AI Scalper Pro 2 Z (копія для розробника)',
-    'Версія: 0.1.93',
+    'Версія: 0.1.94',
     `Час: ${new Date().toLocaleString('uk-UA',{timeZone:'Europe/Kyiv',hour12:false})}`,
     ...(displayedProblemLines.length?displayedProblemLines.map(line=>`• ${line}`):['Помилок не знайдено: усі перевірки самоперевірки — ок.']),
   ].join('\n');
@@ -657,7 +657,7 @@ export default function App() {
       <div className="brand"><div className="brand-mark"><Activity size={19}/></div>{sidebarOpen&&<div className="brand-copy"><b>CRYPTO<span>AI</span></b><small>SCALPER PRO 2 Z</small><span className="brand-clock" title="Поточний час (Київ)"><KyivClock/></span></div>}<button className="sidebar-toggle has-tooltip" data-tooltip={sidebarOpen?'Згорнути меню: лишити тільки значки.':'Розгорнути меню з назвами розділів.'} onClick={()=>setSidebarOpen(!sidebarOpen)} aria-label={sidebarOpen?'Згорнути меню':'Розгорнути меню'}><Menu size={17}/></button></div>
       <div className="demo-indicator"><span className="pulse-dot"/>{sidebarOpen&&<><span>РЕЖИМ СПОСТЕРЕЖЕННЯ</span><CircleHelp size={14} onClick={()=>setHelp(true)}/></>}</div>
       <nav>{menuItems.map(section=><div className="nav-section" key={section.label}>{sidebarOpen&&<div className="nav-label">{section.label}</div>}{section.items.map(([label,Icon,description])=><button key={label} className={`nav-item has-tooltip ${activePage===label?'selected':''}${label==='Стан системи'&&!dataReady?' needs-attention':''}`} data-tooltip={description} onClick={()=>setActivePage(label)}><Icon size={17}/>{sidebarOpen&&<span>{label}</span>}{label==='Стан системи'&&sidebarOpen&&<span className={`nav-status-chip ${dataReady?'ok':'warn'}`} title={dataReady?'Дані готові, зауважень немає':'Дані ще не готові або є зауваження — відкрийте розділ «Стан системи»'}>{dataReady?'ГОТОВО':'НЕ ГОТОВО'}</span>}{activePage===label&&sidebarOpen&&<i/>}</button>)}</div>)}</nav>
-      <div className="sidebar-bottom"><div className="safety-card"><ShieldCheck size={17}/>{sidebarOpen&&<div><b>Віртуальні угоди</b><small>Реальні кошти не використовуються</small></div>}</div><button type="button" className={`nav-item side-action${activePage==='Налаштування'?' selected':''}`} onClick={()=>setActivePage('Налаштування')} title="Налаштування програми"><Settings size={17}/>{sidebarOpen&&<span>Налаштування</span>}</button><button type="button" className="nav-item side-action" onClick={openLogs} title="Діагностика та логи: скопіювати текст і надіслати розробнику"><ScrollText size={17}/>{sidebarOpen&&<span>Логи</span>}{problemLines.length>0&&<span className="side-alert-dot"/>}</button><button className="nav-item help-link has-tooltip" data-tooltip="Проста інструкція: що вміє програма і як нею користуватись." onClick={()=>setHelp(true)}><BookOpen size={17}/>{sidebarOpen&&<span>Проста інструкція</span>}</button><div className="version">{sidebarOpen?'Версія 0.1.93 · ранній доступ':'0.1.93'}</div></div>
+      <div className="sidebar-bottom"><div className="safety-card"><ShieldCheck size={17}/>{sidebarOpen&&<div><b>Віртуальні угоди</b><small>Реальні кошти не використовуються</small></div>}</div><button type="button" className={`nav-item side-action${activePage==='Налаштування'?' selected':''}`} onClick={()=>setActivePage('Налаштування')} title="Налаштування програми"><Settings size={17}/>{sidebarOpen&&<span>Налаштування</span>}</button><button type="button" className="nav-item side-action" onClick={openLogs} title="Діагностика та логи: скопіювати текст і надіслати розробнику"><ScrollText size={17}/>{sidebarOpen&&<span>Логи</span>}{problemLines.length>0&&<span className="side-alert-dot"/>}</button><button className="nav-item help-link has-tooltip" data-tooltip="Проста інструкція: що вміє програма і як нею користуватись." onClick={()=>setHelp(true)}><BookOpen size={17}/>{sidebarOpen&&<span>Проста інструкція</span>}</button><div className="version">{sidebarOpen?'Версія 0.1.94 · ранній доступ':'0.1.94'}</div></div>
     </aside>
 
     <main className="main-area">

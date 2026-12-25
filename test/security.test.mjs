@@ -11,7 +11,7 @@ import { createServer } from 'vite';
 import { buildDevCommands, buildViteServerOptions, getLocalDevUrl } from '../scripts/dev-config.mjs';
 
 const require = createRequire(import.meta.url);
-const { isAllowedApiRoute, isAllowedPostApiRoute, isAllowedWalletPostBody, isAllowedRiskPostBody, isAllowedProtectivePostBody, isAllowedHistoryPostBody, isAllowedNavigation, restartDelayMs, buildDevelopmentCsp, parseUvicornBoundPort, readinessMatchesSpawnedProcess, readinessRequestSignature, readinessResponseProof, verifyBackendReadiness, formatLocalApiError } = require('../desktop/security.cjs');
+const { isAllowedApiRoute, isAllowedPostApiRoute, isAllowedWalletPostBody, isAllowedRiskPostBody, isAllowedProtectivePostBody, isAllowedHistoryPostBody, isAllowedPaperCyclePostBody, isAllowedNavigation, restartDelayMs, buildDevelopmentCsp, parseUvicornBoundPort, readinessMatchesSpawnedProcess, readinessRequestSignature, readinessResponseProof, verifyBackendReadiness, formatLocalApiError } = require('../desktop/security.cjs');
 const { requestLocalBackend } = require('../desktop/local-backend.cjs');
 const { registerSingleInstance } = require('../desktop/single-instance.cjs');
 const { waitForBoundPort } = require('../desktop/process-ready.cjs');
@@ -530,4 +530,13 @@ test('market universe-tickers GET route is allowed, POST is not (0.1.47)', () =>
   // STAT-001 (0.1.93): статистика монет — лише GET.
   assert.equal(isAllowedApiRoute('/api/statistics/coins', 'GET'), true);
   assert.equal(isAllowedApiRoute('/api/statistics/coins', 'POST'), false);
+  // PAPER-001 (0.1.94): цикл лише через точні тіла; GET-статус окремо.
+  assert.equal(isAllowedApiRoute('/api/paper-cycle/status', 'GET'), true);
+  assert.equal(isAllowedApiRoute('/api/paper-cycle/settings', 'POST'), true);
+  assert.equal(isAllowedPaperCyclePostBody('/api/paper-cycle/settings', { enabled: true, buy_probability: 0.65, sell_probability: 0.35, order_percent: 5 }), true);
+  assert.equal(isAllowedPaperCyclePostBody('/api/paper-cycle/settings', { enabled: true, buy_probability: 0.65, sell_probability: 0.35 }), false);
+  assert.equal(isAllowedPaperCyclePostBody('/api/paper-cycle/settings', { enabled: 'yes', buy_probability: 0.65, sell_probability: 0.35, order_percent: 5 }), false);
+  assert.equal(isAllowedPaperCyclePostBody('/api/paper-cycle/settings', { enabled: true, buy_probability: 0.65, sell_probability: 0.35, order_percent: 5, extra: 1 }), false);
+  assert.equal(isAllowedPaperCyclePostBody('/api/paper-cycle/run-once', {}), true);
+  assert.equal(isAllowedPaperCyclePostBody('/api/paper-cycle/run-once', { force: true }), false);
 });

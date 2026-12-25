@@ -45,6 +45,7 @@ from .history import INTERVALS_MS as HISTORY_INTERVALS_MS
 from .history import HistoryError, HistoryStore
 from .backtest import BacktestError, evaluate_parquet_backtest, evaluate_parquet_backtest_model
 from .coin_stats import build_coin_statistics
+from .paper_cycle import PaperCycleError, PaperCycleStore, decide_action
 from .baselines import (BaselineError, evaluate_parquet, evaluate_parquet_horizons,
                         evaluate_history_live_predictions, evaluate_parquet_live_predictions,
                         evaluate_parquet_per_bar,
@@ -120,6 +121,9 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     # PRED-002 (0.1.88): фоновий live-цикл для серій, де користувач уже
     # запускав live-прогнози (nested: один прохід на хвилину, без спаму журналу).
     live_task = asyncio.create_task(_live_prediction_loop())
+    # PAPER-001 (0.1.94): автономний paper-цикл — одна хвилина, лише коли
+    # користувач сам увімкнув його в гаманці (за замовчуванням вимкнено).
+    paper_task = asyncio.create_task(_paper_cycle_loop())
     raw_main_pid = os.getenv("ELECTRON_MAIN_PID")
     if raw_main_pid is not None:
         try:
@@ -140,6 +144,11 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
             await live_task
         except asyncio.CancelledError:
             pass
+        paper_task.cancel()
+        try:
+            await paper_task
+        except asyncio.CancelledError:
+            pass
         protective_task.cancel()
         try:
             await protective_task
@@ -154,7 +163,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         await service.client.close()
 
 
-app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.1.93", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.1.94", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
 logger = logging.getLogger(__name__)
 
@@ -280,6 +289,19 @@ def _get_prediction_journal() -> PredictionJournalStore:
 
 _prediction_log: PredictionLogStore | None = None
 _prediction_log_lock = threading.Lock()
+
+
+_paper_cycle_store: PaperCycleStore | None = None
+_paper_cycle_lock = threading.Lock()
+
+
+def _get_paper_cycle_store() -> PaperCycleStore:
+    global _paper_cycle_store
+    if _paper_cycle_store is None:
+        with _paper_cycle_lock:
+            if _paper_cycle_store is None:
+                _paper_cycle_store = PaperCycleStore(default_data_dir())
+    return _paper_cycle_store
 
 
 def _get_prediction_log() -> PredictionLogStore:
@@ -1068,18 +1090,16 @@ async def wallet_restore(payload: WalletRestoreRequest):
 _buy_lock = asyncio.Lock()
 
 
-@app.post("/api/wallet/trades/buy")
-async def wallet_buy(payload: WalletBuyRequest):
-    symbol = payload.symbol.strip().upper()
-    if not is_usdt_pair(symbol):
-        raise HTTPException(
-            status_code=400,
-            detail=f"Непідтримуваний символ: {payload.symbol!r}. Потрібна USDT-пара у форматі BTCUSDT.",
-        )
-    amount = _parse_trade_amount(payload.amount_usdt, "Сума купівлі")
-    key = _parse_trade_key(payload.idempotency_key)
-    stop_loss = _parse_optional_price(payload.stop_loss_price, "Стоп-лос")
-    take_profit = _parse_optional_price(payload.take_profit_price, "Тейк-профіт")
+async def _execute_buy(symbol: str, amount: Decimal, key: str, *,
+                       stop_loss: Decimal | None = None,
+                       take_profit: Decimal | None = None) -> dict:
+    """One paper buy through fresh prices + risk gate + wallet (shared path).
+
+    The manual buy endpoint and the autonomous paper cycle (PAPER-001,
+    0.1.94) both trade through here, so automatic entries obey exactly
+    the same rules as manual ones: fresh Binance ask only, Stage 06
+    risk gate under the buy lock, idempotent ledger journal.
+    """
     price, bid_now, _ask_now = await _fresh_execution_prices(symbol, "BUY")
     if stop_loss is not None and stop_loss >= bid_now:
         # AUD-19: тригер стопа працює від Bid — SL у спреді Bid..Ask був би
@@ -1110,7 +1130,7 @@ async def wallet_buy(payload: WalletBuyRequest):
         # Stage 06: модуль ризиків може заблокувати НОВИЙ вхід (403).
         # Продажі цим шлюзом не проходять — захисні виходи доступні завжди.
         await _enforce_risk_gate(symbol, amount, key, proposed_risk_usdt=proposed_risk)
-        payload = _run_wallet_trade(_buy_call)
+        result_payload = _run_wallet_trade(_buy_call)
     result = executed[0] if executed else None
     if result is not None and not result.replayed and (stop_loss is not None or take_profit is not None):
         store = _get_protective_store()
@@ -1119,10 +1139,38 @@ async def wallet_buy(payload: WalletBuyRequest):
         except (ProtectiveError, OSError) as exc:
             # AUD-22: купівля ВЖЕ в журналі — не маскуємо успіх під 503;
             # повертаємо угоду з явним попередженням для UI.
-            payload["protective_warning"] = (
+            result_payload["protective_warning"] = (
                 "Купівлю виконано, але захисний ордер зберегти не вдалося; "
                 "встановіть його вручну для цієї позиції."
             )
+    return result_payload
+
+
+@app.post("/api/wallet/trades/buy")
+async def wallet_buy(payload: WalletBuyRequest):
+    symbol = payload.symbol.strip().upper()
+    if not is_usdt_pair(symbol):
+        raise HTTPException(
+            status_code=400,
+            detail=f"Непідтримуваний символ: {payload.symbol!r}. Потрібна USDT-пара у форматі BTCUSDT.",
+        )
+    amount = _parse_trade_amount(payload.amount_usdt, "Сума купівлі")
+    key = _parse_trade_key(payload.idempotency_key)
+    stop_loss = _parse_optional_price(payload.stop_loss_price, "Стоп-лос")
+    take_profit = _parse_optional_price(payload.take_profit_price, "Тейк-профіт")
+    return await _execute_buy(symbol, amount, key, stop_loss=stop_loss, take_profit=take_profit)
+
+
+async def _execute_sell(symbol: str, quantity: Decimal, key: str) -> dict:
+    """One paper sell through fresh bid (shared manual/cycle path).
+
+    Sells are never risk-gated; a full exit cleans up the standing
+    protective order exactly like a manual sell.
+    """
+    price = await _fresh_execution_price(symbol, "SELL")
+    wallet = _get_wallet()
+    payload = _run_wallet_trade(lambda: wallet.sell_market(symbol, quantity, price, _simulation_fee_policy(), key))
+    _drop_protective_if_position_closed(wallet, symbol)
     return payload
 
 
@@ -1136,12 +1184,7 @@ async def wallet_sell(payload: WalletSellRequest):
         )
     quantity = _parse_trade_amount(payload.quantity, "Кількість для продажу")
     key = _parse_trade_key(payload.idempotency_key)
-    price = await _fresh_execution_price(symbol, "SELL")
-    wallet = _get_wallet()
-    payload = _run_wallet_trade(lambda: wallet.sell_market(symbol, quantity, price, _simulation_fee_policy(), key))
-    _drop_protective_if_position_closed(wallet, symbol)
-    return payload
-
+    return await _execute_sell(symbol, quantity, key)
 
 def _drop_protective_if_position_closed(wallet: SpotPaperWallet, symbol: str) -> None:
     """Best-effort cleanup: a fully sold position needs no standing SL/TP.
@@ -1155,6 +1198,168 @@ def _drop_protective_if_position_closed(wallet: SpotPaperWallet, symbol: str) ->
             _get_protective_store().remove(symbol)
     except (WalletError, ProtectiveError, OSError):
         pass
+
+
+# --- Автономний paper-цикл (PAPER-001, 0.1.94) ---
+
+_PAPER_CYCLE_INTERVAL_SECONDS = 60
+
+
+class PaperCycleSettingsRequest(BaseModel):
+    enabled: bool
+    buy_probability: float
+    sell_probability: float
+    order_percent: float
+
+
+def _paper_cycle_bar_id(prediction: dict) -> str:
+    """Stable per-bar identity for idempotency keys and dedupe."""
+    open_time = prediction.get("bar_open_time_ms")
+    if isinstance(open_time, int) and not isinstance(open_time, bool):
+        return f"t{open_time}"
+    return f"i{prediction.get('bar_index')}"
+
+
+async def _paper_cycle_once() -> dict:
+    """One autonomous PAPER pass: latest model signal → paper trade.
+
+    Complete no-op while disabled (the default). When enabled, acts
+    only on series the user already watches (latest live predictions
+    in the PRED-002 log) and trades ONLY the paper wallet through
+    _execute_buy/_execute_sell — fresh prices, risk gate, idempotent
+    journal, protective cleanup on full exits. Risk blocks (403) are
+    recorded as BLOCKED decisions; the same (series, bar, action) is
+    never re-traded on the next minute.
+    """
+    store = _get_paper_cycle_store()
+    try:
+        settings, state = await asyncio.to_thread(store.get)
+    except Exception:
+        return {"enabled": False, "decisions": 0, "skipped": 0}
+    summary: dict = {"enabled": settings["enabled"], "decisions": 0, "skipped": 0}
+    if not settings["enabled"]:
+        return summary
+    decisions: list[dict] = []
+    try:
+        latest = await asyncio.to_thread(_get_prediction_log().latest_predictions)
+        wallet = _get_wallet()
+        snapshot = await asyncio.to_thread(wallet.snapshot)
+    except Exception as exc:
+        await asyncio.to_thread(store.record_cycle, [], error=str(exc)[:300])
+        summary["error"] = str(exc)[:300]
+        return summary
+    if not snapshot.initialized:
+        message = "Paper-гаманець ще не ініціалізовано — цикл нічого не робить."
+        await asyncio.to_thread(store.record_cycle, [], error=message)
+        summary["error"] = message
+        return summary
+    last_by_series = state.get("last_by_series") or {}
+    for (symbol, interval, horizon), prediction in sorted(latest.items()):
+        probability = float(prediction["probability_up"])
+        has_position = any(position.symbol == symbol for position in snapshot.positions)
+        action = decide_action(probability, has_position=has_position, settings=settings)
+        if action == "HOLD":
+            continue
+        bar_id = _paper_cycle_bar_id(prediction)
+        series_key = f"{symbol}|{interval}|{horizon}"
+        previous = last_by_series.get(series_key) or {}
+        if previous.get("bar_id") == bar_id and \
+                previous.get("intended", previous.get("action")) == action:
+            summary["skipped"] += 1
+            continue
+        decision: dict = {
+            "at": datetime.now(timezone.utc).isoformat(),
+            "series_key": series_key,
+            "symbol": symbol,
+            "interval": interval,
+            "horizon_bars": horizon,
+            "action": action,
+            "intended_action": action,
+            "probability_up": round(probability, 4),
+            "bar_open_time_ms": prediction.get("bar_open_time_ms"),
+            "bar_index": prediction.get("bar_index"),
+            "bar_id": bar_id,
+            "detail": "",
+        }
+        try:
+            if action == "BUY":
+                percent = Decimal(str(settings["order_percent"]))
+                amount = (snapshot.cash * percent / Decimal("100")).quantize(Decimal("0.01"))
+                if amount > snapshot.cash:
+                    amount = snapshot.cash.quantize(Decimal("0.01"))
+                if amount < Decimal("1"):
+                    decision.update(
+                        action="ERROR",
+                        detail=(f"Вільних коштів замало для ордера {settings['order_percent']}% "
+                                f"(є {snapshot.cash} USDT, мінімум 1 USDT)."),
+                    )
+                else:
+                    key = f"paper-cycle:{symbol}:{interval}:{horizon}:{bar_id}:buy"[:128]
+                    await _execute_buy(symbol, amount, key)
+                    decision["detail"] = (
+                        f"Куплено на {amount} USDT за сигналом моделі (p UP={probability:.2f}).")
+            else:  # SELL: продаємо всю позицію по монеті
+                position = next(item for item in snapshot.positions if item.symbol == symbol)
+                key = f"paper-cycle:{symbol}:{interval}:{horizon}:{bar_id}:sell"[:128]
+                await _execute_sell(symbol, position.quantity, key)
+                decision["detail"] = (
+                    f"Продано всю позицію ({position.quantity}) за сигналом моделі "
+                    f"(p UP={probability:.2f}).")
+            if decision["action"] in ("BUY", "SELL"):
+                snapshot = await asyncio.to_thread(wallet.snapshot)
+        except HTTPException as exc:
+            # 403 ризик-гейту (і replay-обхід гейту всередині нього) — рішення
+            # BLOCKED; 503/409/422 — ERROR. details чесно в журнал рішень.
+            decision["action"] = "BLOCKED" if exc.status_code == 403 else "ERROR"
+            decision["detail"] = str(exc.detail)[:300]
+        except Exception as exc:  # цикл не має права вбити застосунок
+            decision["action"] = "ERROR"
+            decision["detail"] = str(exc)[:300]
+        decisions.append(decision)
+        last_by_series[series_key] = {"bar_id": bar_id, "action": decision["action"]}
+    await asyncio.to_thread(store.record_cycle, decisions)
+    summary["decisions"] = len(decisions)
+    return summary
+
+
+async def _paper_cycle_loop() -> None:
+    """PAPER-001 background loop: one pass per minute, forever quiet."""
+    while True:
+        try:
+            await _paper_cycle_once()
+        except Exception:
+            pass  # наступний цикл повторить; цикл не має права вбити застосунок
+        await asyncio.sleep(_PAPER_CYCLE_INTERVAL_SECONDS)
+
+
+@app.get("/api/paper-cycle/status")
+async def paper_cycle_status():
+    """PAPER-001: налаштування, лічильники та останні рішення циклу."""
+    settings, state = await asyncio.to_thread(_get_paper_cycle_store().get)
+    return {"settings": settings, "state": state, "mode": "PAPER_ONLY"}
+
+
+@app.post("/api/paper-cycle/settings")
+async def paper_cycle_settings(payload: PaperCycleSettingsRequest):
+    raw = {
+        "enabled": payload.enabled,
+        "buy_probability": payload.buy_probability,
+        "sell_probability": payload.sell_probability,
+        "order_percent": payload.order_percent,
+    }
+    try:
+        settings = await asyncio.to_thread(_get_paper_cycle_store().set_settings, raw)
+    except (PaperCycleError, OSError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return {"settings": settings, "mode": "PAPER_ONLY"}
+
+
+@app.post("/api/paper-cycle/run-once")
+async def paper_cycle_run_once():
+    """Ручний один прохід циклу зараз (той самий код, що й фоновий)."""
+    summary = await _paper_cycle_once()
+    _settings, state = await asyncio.to_thread(_get_paper_cycle_store().get)
+    return {"summary": summary, "state": state, "mode": "PAPER_ONLY"}
 
 
 # --- API модуля ризиків (Stage 06, крок 1) ---

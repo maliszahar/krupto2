@@ -23,6 +23,10 @@
 - `npm run typecheck`, `npm run build`, syntax checks; живий backend у sandbox: health 200, без токена 401, ціни без доступу до Binance — чесний DISCONNECTED/UNAVAILABLE.
 - Binance live, Electron binary/runtime, Windows GUI та installer не перевірені.
 
+## 0.1.94 — Автономний paper-цикл (PAPER-001 ядро)
+
+- Opt-in фоновий цикл (вимкнено за замовчуванням): watched-серії PRED-002 → купівля/повний продаж паперового гаманця за порогами p(UP) тим самим шляхом виконання, що й ручні угоди; BLOCKED-рішення ризик-гейту дедупляться по свічці.
+
 ## 0.1.93 — Статистика монет (STAT-001 ядро)
 
 - `/api/statistics/coins` агрегує історію, Parquet, PRED-002 і PRED-001 по монетах; сторінка показує точність/Brier лише за вирішеними UP/DOWN-прогнозами (FLAT окремо).

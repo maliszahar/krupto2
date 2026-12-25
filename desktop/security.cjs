@@ -29,6 +29,7 @@ const ALLOWED_API_ROUTES = [
   /^\/api\/history\/dataset\/status$/,
   /^\/api\/predictions\/status$/, // PRED-001 (0.1.81): статус журналу прогнозів
   /^\/api\/statistics\/coins$/, // STAT-001 (0.1.93): статистика монет
+  /^\/api\/paper-cycle\/status$/, // PAPER-001 (0.1.94): стан автономного paper-циклу
 ];
 
 // Дозволені POST лише для віртуального paper-гаманця (Stage 05):
@@ -49,6 +50,8 @@ const ALLOWED_POST_API_ROUTES = [
   /^\/api\/history\/parquet$/,
   /^\/api\/history\/dataset$/,
   /^\/api\/history\/baselines$/,
+  /^\/api\/paper-cycle\/settings$/, // PAPER-001 (0.1.94)
+  /^\/api\/paper-cycle\/run-once$/,
 ];
 
 const RISK_EMERGENCY_ACTIONS = new Set([
@@ -199,6 +202,20 @@ function isAllowedApiRoute(route, method = 'GET') {
   return false;
 }
 
+// Тіло paper-циклу (PAPER-001, 0.1.94): точні ключі; run-once — лише {}.
+function isAllowedPaperCyclePostBody(route, body) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return false;
+  const keys = Object.keys(body).sort().join(',');
+  if (route === '/api/paper-cycle/run-once') return keys === '';
+  if (route !== '/api/paper-cycle/settings') return false;
+  if (keys !== 'buy_probability,enabled,order_percent,sell_probability') return false;
+  const finiteNumber = (value) => typeof value === 'number' && Number.isFinite(value);
+  return typeof body.enabled === 'boolean'
+    && finiteNumber(body.buy_probability)
+    && finiteNumber(body.sell_probability)
+    && finiteNumber(body.order_percent);
+}
+
 function isAllowedPostApiRoute(route) {
   return isAllowedApiRoute(route, 'POST');
 }
@@ -289,4 +306,4 @@ function restartDelayMs(attemptIndex) {
   return Math.min(16000, 1000 * (2 ** attemptIndex));
 }
 
-module.exports = { isAllowedApiRoute, isAllowedPostApiRoute, isAllowedWalletPostBody, isAllowedRiskPostBody, isAllowedProtectivePostBody, isAllowedHistoryPostBody, isAllowedNavigation, restartDelayMs, buildDevelopmentCsp, parseUvicornBoundPort, readinessMatchesSpawnedProcess, readinessRequestSignature, readinessResponseProof, verifyBackendReadiness, formatLocalApiError };
+module.exports = { isAllowedApiRoute, isAllowedPostApiRoute, isAllowedWalletPostBody, isAllowedRiskPostBody, isAllowedProtectivePostBody, isAllowedHistoryPostBody, isAllowedPaperCyclePostBody, isAllowedNavigation, restartDelayMs, buildDevelopmentCsp, parseUvicornBoundPort, readinessMatchesSpawnedProcess, readinessRequestSignature, readinessResponseProof, verifyBackendReadiness, formatLocalApiError };

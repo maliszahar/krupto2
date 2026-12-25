@@ -1,0 +1,240 @@
+"""PAPER-001 (0.1.94): autonomous paper cycle — opt-in, paper-only.
+
+The cycle must be a complete no-op while disabled, must trade only
+through the shared manual execution path (fresh prices + risk gate +
+idempotent journal — here with the price/gate seams stubbed and a REAL
+wallet underneath), and must never re-trade the same bar twice.
+"""
+import asyncio
+from decimal import Decimal
+from types import SimpleNamespace
+
+import pytest
+from httpx import ASGITransport, AsyncClient
+
+from backend.app import main as main_module
+from backend.app.main import app
+from backend.app.ledger import Ledger
+from backend.app.paper_cycle import (
+    PaperCycleError,
+    PaperCycleStore,
+    decide_action,
+    validate_settings,
+)
+from backend.app.prediction_log import PredictionLogStore
+from backend.app.wallet import SpotPaperWallet
+
+
+def _prediction(**overrides):
+    record = {
+        "prediction_version": "per-bar-predictions-v2",
+        "symbol": "BTCUSDT",
+        "interval": "1m",
+        "horizon_bars": 5,
+        "strategy": "logistic",
+        "model_version": "logistic-stdlib-v1",
+        "bar_index": 10,
+        "bar_open_time_ms": 600_000,
+        "predicted_probability_up": 0.9,
+        "predicted_direction": "UP",
+        "actual_direction": None,
+        "correct": None,
+        "app_version": "0.1.94",
+    }
+    record.update(overrides)
+    return record
+
+
+def test_validate_settings_ranges_and_types():
+    ok = validate_settings({
+        "enabled": True, "buy_probability": 0.7,
+        "sell_probability": 0.3, "order_percent": 10,
+    })
+    assert ok == {"enabled": True, "buy_probability": 0.7,
+                  "sell_probability": 0.3, "order_percent": 10.0}
+    for bad in (
+        {"enabled": "yes", "buy_probability": 0.7, "sell_probability": 0.3, "order_percent": 5},
+        {"enabled": True, "buy_probability": True, "sell_probability": 0.3, "order_percent": 5},
+        {"enabled": True, "buy_probability": 0.49, "sell_probability": 0.3, "order_percent": 5},
+        {"enabled": True, "buy_probability": 0.7, "sell_probability": 0.6, "order_percent": 5},
+        {"enabled": True, "buy_probability": 0.7, "sell_probability": 0.7, "order_percent": 5},
+        {"enabled": True, "buy_probability": 0.7, "sell_probability": 0.3, "order_percent": 26},
+        {"buy_probability": 0.7, "sell_probability": 0.3, "order_percent": 5},
+    ):
+        with pytest.raises(PaperCycleError):
+            validate_settings(bad)
+
+
+def test_decide_action_matrix():
+    settings = {"buy_probability": 0.65, "sell_probability": 0.35}
+    assert decide_action(0.9, has_position=False, settings=settings) == "BUY"
+    assert decide_action(0.9, has_position=True, settings=settings) == "HOLD"
+    assert decide_action(0.1, has_position=True, settings=settings) == "SELL"
+    assert decide_action(0.1, has_position=False, settings=settings) == "HOLD"
+    assert decide_action(0.5, has_position=False, settings=settings) == "HOLD"
+    assert decide_action(0.65, has_position=False, settings=settings) == "BUY"
+    assert decide_action(0.35, has_position=True, settings=settings) == "SELL"
+
+
+def test_store_defaults_disabled_and_corrupt_file_fails_closed(tmp_path):
+    store = PaperCycleStore(tmp_path)
+    settings, state = store.get()
+    assert settings["enabled"] is False  # ships disabled, always
+    assert state["cycles"] == 0
+
+    store.set_settings({
+        "enabled": True, "buy_probability": 0.7,
+        "sell_probability": 0.3, "order_percent": 5,
+    })
+    reopened = PaperCycleStore(tmp_path)
+    assert reopened.get()[0]["enabled"] is True
+
+    tmp_path.joinpath("paper_cycle.json").write_text("{broken", encoding="utf-8")
+    settings, state = PaperCycleStore(tmp_path).get()
+    assert settings["enabled"] is False
+    assert "пошкоджено" in (state["last_error"] or "")
+
+
+def test_latest_predictions_picks_newest_per_series(tmp_path):
+    log = PredictionLogStore(tmp_path)
+    log.append_many([
+        _prediction(bar_index=1, predicted_probability_up=0.55),
+        _prediction(bar_index=2, predicted_probability_up=0.9),
+        _prediction(symbol="ETHUSDT", bar_index=1, predicted_probability_up=0.2,
+                    predicted_direction="DOWN"),
+    ])
+    latest = log.latest_predictions()
+    assert latest[("BTCUSDT", "1m", 5)]["probability_up"] == 0.9
+    assert latest[("BTCUSDT", "1m", 5)]["bar_index"] == 2
+    assert latest[("ETHUSDT", "1m", 5)]["probability_up"] == 0.2
+
+
+def _cycle_env(monkeypatch, tmp_path, *, enabled=True, gate=None):
+    ledger = Ledger(tmp_path / "paper.sqlite3")
+    wallet = SpotPaperWallet(ledger, tmp_path / "backups")
+    wallet.initialize(Decimal("10000"))
+    predictions = PredictionLogStore(tmp_path)
+    cycle_store = PaperCycleStore(tmp_path)
+    if enabled:
+        cycle_store.set_settings({
+            "enabled": True, "buy_probability": 0.65,
+            "sell_probability": 0.35, "order_percent": 5,
+        })
+
+    async def fake_prices(symbol, side):
+        return Decimal("100"), Decimal("99.9"), Decimal("100")
+
+    async def fake_gate(symbol, amount, key, proposed_risk_usdt=None):
+        if gate is not None:
+            raise gate
+
+    monkeypatch.setattr(main_module, "_get_wallet", lambda: wallet)
+    monkeypatch.setattr(main_module, "_get_prediction_log", lambda: predictions)
+    monkeypatch.setattr(main_module, "_get_paper_cycle_store", lambda: cycle_store)
+    monkeypatch.setattr(main_module, "_fresh_execution_prices", fake_prices)
+    monkeypatch.setattr(main_module, "_enforce_risk_gate", fake_gate)
+    monkeypatch.setattr(
+        main_module, "_get_protective_store",
+        lambda: SimpleNamespace(remove=lambda symbol: None, upsert=lambda order: None))
+    return wallet, predictions, cycle_store
+
+
+def test_cycle_disabled_is_complete_noop(monkeypatch, tmp_path):
+    wallet, predictions, _store = _cycle_env(monkeypatch, tmp_path, enabled=False)
+    predictions.append_many([_prediction()])
+    summary = asyncio.run(main_module._paper_cycle_once())
+    assert summary == {"enabled": False, "decisions": 0, "skipped": 0}
+    assert not wallet.snapshot().positions
+
+
+def test_cycle_buys_once_per_bar_then_sells_on_flip(monkeypatch, tmp_path):
+    wallet, predictions, cycle_store = _cycle_env(monkeypatch, tmp_path)
+    predictions.append_many([_prediction()])  # p=0.9 UP, bar t600000
+
+    summary = asyncio.run(main_module._paper_cycle_once())
+    assert summary["enabled"] is True and summary["decisions"] == 1
+    snapshot = wallet.snapshot()
+    assert [p.symbol for p in snapshot.positions] == ["BTCUSDT"]
+    assert snapshot.positions[0].quantity > 0
+    _settings, state = cycle_store.get()
+    assert state["buys"] == 1 and state["cycles"] == 1
+    assert state["decisions"][0]["action"] == "BUY"
+
+    # Same bar again next minute: position held + bar already decided —
+    # no second trade either way.
+    summary = asyncio.run(main_module._paper_cycle_once())
+    assert summary["decisions"] == 0
+    assert cycle_store.get()[1]["buys"] == 1
+
+    # Newer bar flips the model: p=0.1 → sell the whole position.
+    predictions.append_many([_prediction(
+        bar_index=11, bar_open_time_ms=660_000,
+        predicted_probability_up=0.1, predicted_direction="DOWN")])
+    summary = asyncio.run(main_module._paper_cycle_once())
+    assert summary["decisions"] == 1
+    assert not wallet.snapshot().positions
+    state = cycle_store.get()[1]
+    assert state["sells"] == 1
+    assert state["decisions"][-1]["action"] == "SELL"
+
+
+def test_cycle_hold_band_and_risk_block_are_recorded_honestly(monkeypatch, tmp_path):
+    wallet, predictions, cycle_store = _cycle_env(monkeypatch, tmp_path)
+    predictions.append_many([_prediction(predicted_probability_up=0.5)])
+    summary = asyncio.run(main_module._paper_cycle_once())
+    assert summary["decisions"] == 0
+    assert not wallet.snapshot().positions
+
+    blocked_wallet, blocked_predictions, blocked_store = _cycle_env(
+        monkeypatch, tmp_path / "blocked",
+        gate=main_module.HTTPException(status_code=403, detail="Модуль ризиків блокує новий вхід: ліміт."))
+    blocked_predictions.append_many([_prediction()])
+    summary = asyncio.run(main_module._paper_cycle_once())
+    assert summary["decisions"] == 1
+    state = blocked_store.get()[1]
+    assert state["blocked"] == 1 and state["buys"] == 0
+    assert state["decisions"][0]["action"] == "BLOCKED"
+    assert "ризиків" in state["decisions"][0]["detail"]
+    assert not blocked_wallet.snapshot().positions
+
+    # BLOCKED bars are not retried blindly next minute: deduped.
+    summary = asyncio.run(main_module._paper_cycle_once())
+    assert summary["decisions"] == 0 and summary["skipped"] == 1
+    assert blocked_store.get()[1]["blocked"] == 1
+
+
+def test_paper_cycle_api_settings_status_and_run_once(monkeypatch, tmp_path):
+    monkeypatch.setenv("SESSION_TOKEN", "test-secret")
+    cycle_store = PaperCycleStore(tmp_path / "cycleapi")
+    predictions = PredictionLogStore(tmp_path / "predsapi")
+    wallet, _preds, _store = _cycle_env(monkeypatch, tmp_path)
+    monkeypatch.setattr(main_module, "_get_paper_cycle_store", lambda: cycle_store)
+    monkeypatch.setattr(main_module, "_get_prediction_log", lambda: predictions)
+    headers = {"x-session-token": "test-secret"}
+
+    async def run():
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            status = await client.get("/api/paper-cycle/status", headers=headers)
+            saved = await client.post("/api/paper-cycle/settings", headers=headers, json={
+                "enabled": True, "buy_probability": 0.7,
+                "sell_probability": 0.3, "order_percent": 5})
+            bad_range = await client.post("/api/paper-cycle/settings", headers=headers, json={
+                "enabled": True, "buy_probability": 0.4,
+                "sell_probability": 0.3, "order_percent": 5})
+            bad_type = await client.post("/api/paper-cycle/settings", headers=headers, json={
+                "enabled": True, "buy_probability": "high",
+                "sell_probability": 0.3, "order_percent": 5})
+            once = await client.post("/api/paper-cycle/run-once", headers=headers, json={})
+            return status, saved, bad_range, bad_type, once
+
+    status, saved, bad_range, bad_type, once = asyncio.run(run())
+    assert status.status_code == 200, status.text
+    assert status.json()["settings"]["enabled"] is False
+    assert status.json()["mode"] == "PAPER_ONLY"
+    assert saved.status_code == 200 and saved.json()["settings"]["buy_probability"] == 0.7
+    assert bad_range.status_code == 422
+    assert bad_type.status_code == 422
+    assert once.status_code == 200, once.text
+    assert once.json()["summary"]["enabled"] is True
+    assert once.json()["summary"]["decisions"] == 0  # no predictions seeded
+    assert not wallet.snapshot().positions

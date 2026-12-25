@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertCircle, CheckCircle2, RefreshCw, ShieldCheck, Wallet } from 'lucide-react';
-import { api, fmt, type Price, type ProtectiveOrderInfo, type RiskCloseAllResult, type RiskStatus, type WalletSnapshotItem, type WalletStatus } from '../lib/api';
+import { api, fmt, type PaperCycleStatus, type Price, type ProtectiveOrderInfo, type RiskCloseAllResult, type RiskStatus, type WalletSnapshotItem, type WalletStatus } from '../lib/api';
 import { fmtPrice, freshnessLabel } from '../lib/presentation';
 
 const AMOUNT_PATTERN = /^\d+(\.\d+)?$/;
@@ -36,6 +36,115 @@ function equityBasisText(basis: string): string {
   if (basis === 'MIXED') return 'частково за ринком, частково за собівартістю';
   if (basis === 'CASH') return 'лише кошти на рахунку';
   return '—';
+}
+
+
+function PaperCycleSection() {
+  const [status, setStatus] = useState<PaperCycleStatus | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [note, setNote] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [buyProb, setBuyProb] = useState('0.65');
+  const [sellProb, setSellProb] = useState('0.35');
+  const [percent, setPercent] = useState('5');
+  const load = useCallback(async () => {
+    try {
+      const current = await api.paperCycleStatus();
+      if (!current) return;
+      setStatus(current);
+      setBuyProb(String(current.settings.buy_probability));
+      setSellProb(String(current.settings.sell_probability));
+      setPercent(String(current.settings.order_percent));
+    } catch (cause) {
+      setError(errorText(cause, 'Не вдалося прочитати стан paper-циклу.'));
+    }
+  }, []);
+  useEffect(() => { void load(); }, [load]);
+  const parseNumber = (text: string) => {
+    const value = Number(normalizeAmount(text));
+    return Number.isFinite(value) ? value : Number.NaN;
+  };
+  const save = async (enabled: boolean) => {
+    setBusy(true); setNote(null); setError(null);
+    try {
+      const result = await api.paperCycleSettings({
+        enabled,
+        buy_probability: parseNumber(buyProb),
+        sell_probability: parseNumber(sellProb),
+        order_percent: parseNumber(percent),
+      });
+      setStatus(previous => previous ? { ...previous, settings: result.settings } : previous);
+      setNote(enabled
+        ? 'Paper-цикл УВІМКНЕНО: він купуватиме/продаватиме лише цей паперовий гаманець за сигналами watched-серій. Ризик-гейт і далі діє; вимикається однією кнопкою.'
+        : 'Paper-цикл вимкнено; фонових угод не буде.');
+      await load();
+    } catch (cause) {
+      setError(errorText(cause, 'Не вдалося зберегти налаштування paper-циклу. Перевірте пороги: купівля 0.5–0.95, продаж 0.05–0.5 і продаж має бути нижчим за купівлю, ордер 0.5–25%.'));
+    } finally { setBusy(false); }
+  };
+  const runOnce = async () => {
+    setBusy(true); setNote(null); setError(null);
+    try {
+      const result = await api.paperCycleRunOnce();
+      setStatus(previous => previous ? { ...previous, state: result.state } : previous);
+      setNote(result.summary.enabled
+        ? `Цикл виконано зараз: рішень (угод/блокувань) ${result.summary.decisions}, пропусків дубів тієї самої свічки ${result.summary.skipped}.`
+        : 'Цикл вимкнений — угод не виконано. Увімкніть його вище, якщо хочете автопрохід.');
+      await load();
+    } catch (cause) {
+      setError(errorText(cause, 'Не вдалося запустити цикл зараз.'));
+    } finally { setBusy(false); }
+  };
+  const settings = status?.settings;
+  const state = status?.state;
+  return (
+    <div className="wallet-backups">
+      <h3>Автономний paper-цикл</h3>
+      <p className="wallet-price-hint">
+        За сильним сигналом моделі цикл САМ купує або продає у ВАШОМУ паперовому гаманці — лише
+        для серій, де ви вже запускали live-прогнози, лише за свіжими цінами Binance і лише якщо
+        модуль ризиків дозволяє вхід. Реальних коштів і реальних угод немає. За замовчуванням
+        цикл ВИМКНЕНО і нічого не робить.
+      </p>
+      {error && <p className="wallet-note">{error}</p>}
+      <p className="wallet-note">
+        Стан: <b>{!status ? 'завантажуємо…' : settings?.enabled ? 'УВІМКНЕНО' : 'Вимкнено'}</b>
+        {state ? ` · циклів виконано: ${state.cycles} · куплено: ${state.buys} · продано: ${state.sells} · заблоковано ризиком: ${state.blocked}` : ''}
+        {state?.last_cycle_at ? ` · останній цикл: ${new Date(state.last_cycle_at).toLocaleString('uk-UA')}` : ''}
+      </p>
+      <div className="wallet-risk-settings">
+        <label>
+          <span>Купівля за ймовірності вгору ≥</span>
+          <input type="text" inputMode="decimal" value={buyProb} onChange={event => setBuyProb(event.target.value)} aria-label="Поріг купівлі paper-циклу, ймовірність від 0.5 до 0.95" />
+        </label>
+        <label>
+          <span>Продаж за ймовірності вгору ≤</span>
+          <input type="text" inputMode="decimal" value={sellProb} onChange={event => setSellProb(event.target.value)} aria-label="Поріг продажу paper-циклу, ймовірність від 0.05 до 0.5" />
+        </label>
+        <label>
+          <span>Ордер, % вільних коштів</span>
+          <input type="text" inputMode="decimal" value={percent} onChange={event => setPercent(event.target.value)} aria-label="Розмір ордера paper-циклу у відсотках вільних коштів, від 0.5 до 25" />
+        </label>
+        <button type="button" disabled={busy || !status} onClick={() => void save(!(settings?.enabled ?? false))}>
+          {settings?.enabled ? 'Вимкнути цикл' : 'Увімкнути цикл'}
+        </button>
+        <button type="button" disabled={busy || !status} onClick={() => void save(settings?.enabled ?? false)}>Зберегти пороги</button>
+        <button type="button" disabled={busy || !status} onClick={() => void runOnce()}>Запустити цикл зараз</button>
+      </div>
+      {note && <p className="wallet-result">{note}</p>}
+      {state?.last_error && <p className="wallet-note">Остання помилка циклу: {state.last_error}</p>}
+      {state && state.decisions.length > 0 && (
+        <div>
+          <p className="wallet-note">Останні рішення циклу:</p>
+          {state.decisions.slice(-5).reverse().map((decision, index) => (
+            <p key={`${decision.at}-${index}`} className="wallet-note">
+              {new Date(decision.at).toLocaleString('uk-UA')} · {decision.symbol} · {decision.action} · p UP={decision.probability_up.toFixed(2)} · {decision.detail}
+            </p>
+          ))}
+        </div>
+      )}
+    </div>
+  );
 }
 
 export function WalletPanel({symbols, activeSymbol, onTradeSymbolChange, onOpenCoin}: {
@@ -824,6 +933,7 @@ export function WalletPanel({symbols, activeSymbol, onTradeSymbolChange, onOpenC
             Баланс і позиції відновлюються з фінансового журналу при кожному запуску; перед
             кожною зміною програма зберігає резервну копію журналу.
           </p>
+          <PaperCycleSection />
           <div className="wallet-backups">
             <h3>Резервні копії журналу</h3>
             <p className="wallet-price-hint">

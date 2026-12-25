@@ -68,6 +68,28 @@ export type CoinStatistics = {
   invalid_lines: { predictions?: number; journal?: number };
   generated_at: string;
 };
+export type PaperCycleSettings = {
+  enabled: boolean;
+  buy_probability: number;
+  sell_probability: number;
+  order_percent: number;
+};
+export type PaperCycleDecision = {
+  at: string; symbol: string; interval: string; horizon_bars: number;
+  action: string; probability_up: number;
+  bar_open_time_ms: number | null; bar_index: number | null; detail: string;
+};
+export type PaperCycleState = {
+  cycles: number; buys: number; sells: number; blocked: number;
+  last_cycle_at: string | null; last_error: string | null;
+  decisions: PaperCycleDecision[];
+  last_by_series: Record<string, { bar_id: string; action: string }>;
+};
+export type PaperCycleStatus = {
+  settings: PaperCycleSettings;
+  state: PaperCycleState;
+  mode: string;
+};
 export type PriceSnapshot = {
   quotes: Price[];
   status: 'CONNECTED' | 'DEGRADED' | 'DISCONNECTED';
@@ -680,6 +702,12 @@ export const api = {
   historyDatasetStatus: () => get<HistoryDatasetStatus>('/api/history/dataset/status'),
   predictionJournalStatus: () => get<PredictionJournalStatus>('/api/predictions/status'),
   coinStatistics: () => get<CoinStatistics>('/api/statistics/coins'),
+  paperCycleStatus: () => get<PaperCycleStatus>('/api/paper-cycle/status'),
+  paperCycleSettings: (settings: PaperCycleSettings) =>
+    post<{ settings: PaperCycleSettings; mode: string }>('/api/paper-cycle/settings', settings),
+  paperCycleRunOnce: () =>
+    post<{ summary: { enabled: boolean; decisions: number; skipped: number; error?: string }; state: PaperCycleState; mode: string }>(
+      '/api/paper-cycle/run-once', {}),
   historyDatasetBuild: (symbol:string, interval:string) =>
     post<DatasetReport>('/api/history/dataset', {symbol, interval, as_of: null}),
   historyBaselines: (symbol:string, interval:string, horizon=5, folds=0) =>

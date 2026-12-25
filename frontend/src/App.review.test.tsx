@@ -14,6 +14,9 @@ vi.mock('./lib/api', async importOriginal => {
       marketUniverseTickers: vi.fn(),
       marketScanner: vi.fn(),
       coinStatistics: vi.fn(),
+      paperCycleStatus: vi.fn(),
+      paperCycleSettings: vi.fn(),
+      paperCycleRunOnce: vi.fn(),
       candles: vi.fn(),
       system: vi.fn(),
       historyStatus: vi.fn(),
@@ -845,7 +848,7 @@ describe('0.1.62 topbar cleanup, sidebar settings/logs, auto dataset rebuild', (
     await act(async () => { logsButton.click(); });
     const area = container.querySelector<HTMLTextAreaElement>('.logs-text')!;
     expect(area).toBeTruthy();
-    expect(area.value).toContain('Версія: 0.1.93');
+    expect(area.value).toContain('Версія: 0.1.94');
     expect(area.value).toContain('Самоперевірка:');
     const copyButton = [...container.querySelectorAll<HTMLButtonElement>('button')]
       .find(button => button.textContent?.includes('Копіювати діагностику'))!;
@@ -1680,5 +1683,35 @@ describe('0.1.93 coin statistics page (STAT-001)', () => {
     expect(container.textContent).toContain('Монет із даними: 1');
     expect(container.textContent).toContain('53.06%');
     expect(container.textContent).toContain('0.2515');
+  });
+});
+
+
+describe('0.1.94 autonomous paper cycle section (PAPER-001)', () => {
+  it('shows the disabled-by-default cycle controls on the wallet page', async () => {
+    mockedApi.walletStatus.mockResolvedValue({
+      initialized: true, quote_asset: 'USDT', cash_usdt: '10000', reserved_usdt: '0',
+      available_usdt: '10000', mode: 'PAPER_ONLY', positions: [],
+      trading_fees_paid_usdt: '0', realized_gross_pnl_usdt: '0', net_trading_result_usdt: '0',
+      net_result_closed_usdt: '0', buy_fees_open_usdt: '0',
+      fee_assumptions: { maker_rate: '0.001', taker_rate: '0.001', bnb_discount: '0', source: 'test', as_of: '2026-12-23', note: 'test fixture' },
+    } as never);
+    mockedApi.protectiveStatus.mockResolvedValue({ initialized: true, mode: 'PAPER_ONLY', orders: [] } as never);
+    mockedApi.paperCycleStatus.mockResolvedValue({
+      settings: { enabled: false, buy_probability: 0.65, sell_probability: 0.35, order_percent: 5 },
+      state: {
+        cycles: 0, buys: 0, sells: 0, blocked: 0, last_cycle_at: null,
+        last_error: null, decisions: [], last_by_series: {},
+      },
+      mode: 'PAPER_ONLY',
+    } as never);
+    await renderApp();
+    const walletButton = [...container.querySelectorAll('button')]
+      .find(button => button.textContent?.includes('Віртуальний гаманець'))!;
+    await act(async () => { walletButton.click(); });
+    expect(mockedApi.paperCycleStatus).toHaveBeenCalled();
+    expect(container.textContent).toContain('Автономний paper-цикл');
+    expect(container.textContent).toContain('Вимкнено');
+    expect(container.textContent).toContain('Увімкнути цикл');
   });
 });

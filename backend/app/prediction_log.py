@@ -326,6 +326,38 @@ class PredictionLogStore:
             entry["brier"] = round(entry.pop("brier_sum") / scored, 4) if scored else None
         return stats
 
+    def latest_predictions(self) -> dict[tuple[str, str, int], dict]:
+        """Newest prediction per (symbol, interval, horizon) — paper-cycle input (0.1.94).
+
+        The background paper cycle (PAPER-001) trades only on these:
+        the latest model probability the log holds for each series the
+        user already watches. Chronological order means the last record
+        per key wins.
+        """
+        with self._lock:
+            records, _invalid = self._read_records()
+        latest: dict[tuple[str, str, int], dict] = {}
+        for record in records:
+            if not self._is_prediction(record):
+                continue
+            symbol, interval = record.get("symbol"), record.get("interval")
+            if not isinstance(symbol, str) or not isinstance(interval, str):
+                continue
+            horizon = record.get("horizon_bars")
+            key = (symbol, interval, horizon if _is_int(horizon) else 5)
+            try:
+                probability = float(record.get("predicted_probability_up"))
+            except (TypeError, ValueError):
+                continue
+            latest[key] = {
+                "probability_up": probability,
+                "direction": record.get("predicted_direction"),
+                "bar_index": record.get("bar_index"),
+                "bar_open_time_ms": record.get("bar_open_time_ms"),
+                "recorded_at": record.get("recorded_at"),
+            }
+        return latest
+
     def status(self) -> dict:
         """Honest counts: predictions, still-pending ones, damaged lines."""
         with self._lock:
