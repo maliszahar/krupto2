@@ -148,3 +148,6 @@
 /* 0.1.75: red Logs dot must stay visible in collapsed / half-screen sidebar
    (the ≤980px rule hides generic nav spans, including this dot). */
 .sidebar .nav-item .side-alert-dot{display:block;position:absolute;top:5px;right:5px;margin-left:0}
+
+/* 0.1.79: до першого звіту самоперевірки — нейтральне «перевіряємо…» без жовтого/червоного */
+.selfcheck-overall.pending{color:#7e8ba0}

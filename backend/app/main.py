@@ -122,7 +122,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         await service.client.close()
 
 
-app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.1.78", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.1.79", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
 logger = logging.getLogger(__name__)
 
@@ -400,7 +400,8 @@ def _gpu_metrics() -> dict:
     Fixed argument list, no shell. Percent values are display-only system
     telemetry (never financial data).
     """
-    empty = {"gpu": "Не перевірено", "gpu_percent": None, "vram_percent": None}
+    empty = {"gpu": "Не перевірено", "gpu_percent": None, "vram_percent": None,
+             "vram_used_mb": None, "vram_total_mb": None}
     query = ["--query-gpu=name,utilization.gpu,memory.used,memory.total",
              "--format=csv,noheader,nounits"]
     try:
@@ -438,10 +439,13 @@ def _gpu_metrics() -> dict:
     gpu_percent = max(0, min(100, gpu_raw)) if gpu_raw is not None else None
     used_mb = _int_or_none(parts[2])
     total_mb = _int_or_none(parts[3])
+    if total_mb is not None and total_mb <= 0:
+        total_mb = None
     vram_percent = None
     if used_mb is not None and total_mb:
         vram_percent = max(0, min(100, round(used_mb / total_mb * 100)))
-    return {"gpu": parts[0], "gpu_percent": gpu_percent, "vram_percent": vram_percent}
+    return {"gpu": parts[0], "gpu_percent": gpu_percent, "vram_percent": vram_percent,
+            "vram_used_mb": used_mb, "vram_total_mb": total_mb}
 
 
 @app.get("/api/system/status")
@@ -472,6 +476,8 @@ async def system_status():
             "gpu": "Не перевірено",
             "gpu_percent": None,
             "vram_percent": None,
+            "vram_used_mb": None,
+            "vram_total_mb": None,
             "poll_interval_seconds": service.poll_interval_seconds,
             "stale_after_seconds": service.stale_after_seconds,
         }

@@ -28,6 +28,7 @@ class _FakeMarket:
         self._connection = connection
         self._universe_cache = universe_cache
         self._universe_last_error = universe_error
+        self._universe_fallback_at = None
 
     def status(self):
         return {"connection": self._connection, "quotes_received": 5, "quotes_total": 5}
@@ -194,3 +195,34 @@ def test_disk_check_warns_when_space_is_low(tmp_path, monkeypatch):
     checks = _by_id(report)
     assert checks["disk"]["status"] == "warn"
     assert "звільніть" in checks["disk"]["advice"]
+
+
+def test_selfcheck_universe_cold_start_is_not_a_warning(tmp_path):
+    """0.1.79: ще не завершився перший запит списку монет — це прогрів, не warn."""
+    history, parquet = _stores(tmp_path)
+    market = _FakeMarket(universe_cache=None, universe_error=None)
+
+    async def run():
+        return await build_selfcheck(market_service=market, wallet=_FakeWalletOk(),
+                                     history_store=history, parquet_store=parquet,
+                                     data_dir=tmp_path, dataset_store=DatasetStore(parquet, tmp_path))
+
+    report = asyncio.run(run())
+    checks = _by_id(report)
+    assert checks["universe"]["status"] == "ok"
+    assert "ще завантажується" in checks["universe"]["detail"]
+
+
+def test_selfcheck_universe_fallback_without_cache_still_warns(tmp_path):
+    history, parquet = _stores(tmp_path)
+    market = _FakeMarket(universe_cache=None, universe_error=None)
+    market._universe_fallback_at = 123.0  # перша спроба вже була і не вдалася
+
+    async def run():
+        return await build_selfcheck(market_service=market, wallet=_FakeWalletOk(),
+                                     history_store=history, parquet_store=parquet,
+                                     data_dir=tmp_path, dataset_store=DatasetStore(parquet, tmp_path))
+
+    report = asyncio.run(run())
+    checks = _by_id(report)
+    assert checks["universe"]["status"] == "warn"

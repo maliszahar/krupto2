@@ -98,7 +98,7 @@ beforeEach(() => {
   } as never);
   mockedApi.system.mockResolvedValue({
     cpu_percent: 1, ram_used_gb: 1, ram_total_gb: 16, disk_free_gb: 10, disk_total_gb: 125,
-    gpu: 'NVIDIA RTX', gpu_percent: 42, vram_percent: 58,
+    gpu: 'NVIDIA RTX', gpu_percent: 42, vram_percent: 58, vram_used_mb: 9500, vram_total_mb: 16384,
     poll_interval_seconds: 5, stale_after_seconds: 30,
   });
   mockedApi.candles.mockResolvedValue(candleSnapshot([candle(1797848160)]));
@@ -316,6 +316,7 @@ describe('topbar system summary (0.1.23)', () => {
     // Окрему текстову пігулку підключення праворуч прибрано за проханням користувача (0.1.25).
     expect(container.querySelector('.top-right .connection')).toBeNull();
     expect(container.querySelector('.system-compact-rows')?.textContent).toContain('Binance API');
+    expect(container.querySelector('.system-compact-rows')?.textContent).toContain('VRAM 9,500 із 16,384 МБ');
   });
 });
 
@@ -833,7 +834,7 @@ describe('0.1.62 topbar cleanup, sidebar settings/logs, auto dataset rebuild', (
     await act(async () => { logsButton.click(); });
     const area = container.querySelector<HTMLTextAreaElement>('.logs-text')!;
     expect(area).toBeTruthy();
-    expect(area.value).toContain('Версія: 0.1.78');
+    expect(area.value).toContain('Версія: 0.1.79');
     expect(area.value).toContain('Самоперевірка:');
     const copyButton = [...container.querySelectorAll<HTMLButtonElement>('button')]
       .find(button => button.textContent?.includes('Копіювати діагностику'))!;
@@ -1253,7 +1254,7 @@ describe('0.1.76 selfcheck countdown and live guide numbers', () => {
     }));
     mockedApi.system.mockResolvedValue({
       cpu_percent: 4.26, ram_used_gb: 13.37, ram_total_gb: 31.8, disk_free_gb: 94.44, disk_total_gb: 125,
-      gpu: 'NVIDIA RTX', gpu_percent: 42, vram_percent: 58,
+      gpu: 'NVIDIA RTX', gpu_percent: 42, vram_percent: 58, vram_used_mb: 9500, vram_total_mb: 16384,
       poll_interval_seconds: 5, stale_after_seconds: 30,
     });
     mockedApi.systemSelfcheck.mockResolvedValue({
@@ -1305,5 +1306,31 @@ describe('0.1.77 triple-barrier labels (LABEL-001)', () => {
     expect(container.textContent).toContain('час вийшов 640 (43.93%)');
     expect(container.textContent).toContain('обидві межі в одній свічці 17 (1.17%)');
     expect(container.textContent).toContain('розмічено 1457 з 1500');
+  });
+});
+
+describe('0.1.79 startup selfcheck pending + VRAM', () => {
+  it('shows neutral перевіряємо… before the first selfcheck report (no yellow at startup)', async () => {
+    localStorage.setItem('crypto-ai-scalper.workspace.v1', JSON.stringify({
+      symbol: 'BTCUSDT', interval: '1m', sidebarOpen: true, page: 'Стан системи',
+    }));
+    const pending = deferred<never>();
+    mockedApi.systemSelfcheck.mockReturnValue(pending.promise as never);
+    await renderApp();
+    expect(container.querySelector('.selfcheck-overall.pending')?.textContent).toContain('перевіряємо…');
+    expect(container.querySelector('.selfcheck-overall.warn')).toBeNull();
+    expect(container.querySelector('.selfcheck-overall.error')).toBeNull();
+    expect(container.textContent).toContain('Завантажуємо результати самоперевірки…');
+    pending.reject(new Error('never in test'));
+  });
+
+  it('shows VRAM used/total in the system panel GPU row', async () => {
+    localStorage.setItem('crypto-ai-scalper.workspace.v1', JSON.stringify({
+      symbol: 'BTCUSDT', interval: '1m', sidebarOpen: true, page: 'Стан системи',
+    }));
+    await renderApp();
+    const rows = container.querySelector('.system-compact-rows')?.textContent ?? '';
+    expect(rows).toContain('NVIDIA RTX');
+    expect(rows).toContain('VRAM 9,500 із 16,384 МБ');
   });
 });

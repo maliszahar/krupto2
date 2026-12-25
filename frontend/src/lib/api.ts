@@ -78,6 +78,8 @@ export type SystemStatus = {
   gpu: string;
   gpu_percent: number | null;
   vram_percent: number | null;
+  vram_used_mb: number | null;
+  vram_total_mb: number | null;
   poll_interval_seconds: number;
   stale_after_seconds: number;
 };

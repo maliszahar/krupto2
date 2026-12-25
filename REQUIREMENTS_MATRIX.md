@@ -16,7 +16,7 @@
 | BINANCE-003 | P0 / 02 | OHLCV свічки та таймфрейми | IMPLEMENTED | `/api/market/candles/{symbol}`; SVG японські свічки, server-time closure |
 | DATA-001 | P0 / 02 | Показати received-with-unknown-event-time/stale/unavailable | TESTED | API/UI відокремлюють локальний receive time від невідомого event time; live integration UNVERIFIED |
 | DATA-002 | P0 / 02 | UTC timestamps і Kyiv display | IMPLEMENTED | API ISO UTC; UI Kyiv clock |
-| SYS-003 | P0 / 01 | Показувати системні ресурси без вигаданого GPU | IMPLEMENTED | psutil; GPU показує «не перевірено» |
+| SYS-003 | P0 / 01 | Показувати системні ресурси без вигаданого GPU | IMPLEMENTED | psutil CPU/RAM/диск; `nvidia-smi` GPU + VRAM використано/усього (МБ і %) у панелі системи та шапці (0.1.79); без NVIDIA — чесне «Не перевірено» |
 | TEST-001 | P0 / 01–03 | API, security, market і ledger tests | TESTED | Linux sandbox 2026-12-24 (0.1.47): backend/tests 320 passed (Golden 01–09 + wallet/risk/protective/history/dataset/features/baselines/logreg/market); Vitest 49 + Node 35 passed; typecheck/build passed; див. TEST_REPORT.md |
 | WIN-001 | P0 / 01 | Подвійне натискання SETUP/START/DIAGNOSTICS на Windows | IMPLEMENTED | scripts/*.bat; фізично на Windows не перевірено |
 | LEDGER-001 | P0 / 03 | Double-entry Decimal ledger з exact balances і rebuild | TESTED | Fraction-oracle regressions cover signed balances under precision 8/28; 27 ledger tests pass; Windows target UNVERIFIED |
