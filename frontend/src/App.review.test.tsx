@@ -818,7 +818,7 @@ describe('0.1.62 topbar cleanup, sidebar settings/logs, auto dataset rebuild', (
     await act(async () => { logsButton.click(); });
     const area = container.querySelector<HTMLTextAreaElement>('.logs-text')!;
     expect(area).toBeTruthy();
-    expect(area.value).toContain('Версія: 0.1.66');
+    expect(area.value).toContain('Версія: 0.1.67');
     expect(area.value).toContain('Самоперевірка:');
     const copyButton = [...container.querySelectorAll<HTMLButtonElement>('button')]
       .find(button => button.textContent?.includes('Копіювати діагностику'))!;
@@ -975,5 +975,53 @@ describe('0.1.66 universe collection progress', () => {
     }
     expect(container.querySelector('.auto-progress')).toBeNull();
     expect(container.textContent).toContain('Завантажено свічок 1m: +60');
+  });
+});
+
+describe('0.1.67 collection survives a brief network blip', () => {
+  it('retries a pair after a brief network blip and keeps loading', async () => {
+    localStorage.setItem('crypto-ai-scalper.workspace.v1', JSON.stringify({
+      symbol: 'BTCUSDT', interval: '1m', sidebarOpen: true, page: 'Стан системи',
+    }));
+    let btcAttempts = 0;
+    mockedApi.historyBackfill.mockImplementation((async (symbol: string) => {
+      if (symbol === 'BTCUSDT') {
+        btcAttempts++;
+        if (btcAttempts < 3) throw new Error('мережа недоступна');
+      }
+      return {results: [{symbol, added: 5}], failed: []};
+    }) as never);
+    await renderApp();
+    const allButton = [...container.querySelectorAll<HTMLButtonElement>('button')]
+      .find(button => button.textContent?.includes('Історія всього універсу'))!;
+    expect(allButton).toBeTruthy();
+    await act(async () => { allButton.click(); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(10000); });
+    await act(async () => {});
+    expect(btcAttempts).toBe(3);
+    expect(container.textContent).toContain('Завантажено свічок 1m: +30');
+    expect(container.textContent).not.toContain('Не вдалося (1)');
+  });
+
+  it('stops after 8 consecutive failed pairs instead of burning through the universe', async () => {
+    localStorage.setItem('crypto-ai-scalper.workspace.v1', JSON.stringify({
+      symbol: 'BTCUSDT', interval: '1m', sidebarOpen: true, page: 'Стан системи',
+    }));
+    mockedApi.universe.mockResolvedValue({
+      symbols: Array.from({length: 25}, (_, i) => `COIN${i}USDT`),
+      count: 25, featured: ['BTCUSDT'], source: 'BINANCE_EXCHANGEINFO',
+      discovered_at: '2026-12-21T10:00:00Z', error: null,
+    } as never);
+    mockedApi.historyBackfill.mockRejectedValue(new Error('мережа недоступна'));
+    await renderApp();
+    const allButton = [...container.querySelectorAll<HTMLButtonElement>('button')]
+      .find(button => button.textContent?.includes('Історія всього універсу'))!;
+    expect(allButton).toBeTruthy();
+    await act(async () => { allButton.click(); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(60000); });
+    await act(async () => {});
+    expect(mockedApi.historyBackfill.mock.calls.length).toBe(24);
+    expect(container.textContent).toContain('перервано');
+    expect(container.textContent).toContain('докачаються лише відсутні');
   });
 });

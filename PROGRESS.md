@@ -128,6 +128,11 @@
 - UI: .auto-progress (label «Іде прогін, зачекайте…» + track/fill width%) у data-guide після кнопки автоматики; null у finally.
 - Backend _backfill_symbol: asyncio.sleep(0.3) перед сторінками після першої (фронт по парах; ALL-loop пауза 0.1.65 лишається для сумісності API).
 
+## 0.1.67 — Collection loop survives brief blips (per-pair retries + circuit breaker)
+
+- collectHistory loop: спроба пари до 3 разів (backoff 1с/2с через setTimeout); успіх скидає consecutiveFailed; >=8 поспіль → aborted=true, break; нота «Збірку перервано… докачаються лише відсутні»; повертає {added,failed,aborted}.
+- runAutoPipeline: aborted → throw із вказівкою перезібрати натисканням (успадковується наявна catch-нота «Автоматика зупинилася»). Resume працює через watermark бекенду: готові пари = лише хвіст, відсутні = повне вікно.
+
 ## Важливі обмеження
 
 - Тільки відкриті Spot REST endpoints; event time для ціни/Bid/Ask не підтверджений.
