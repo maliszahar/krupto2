@@ -360,3 +360,8 @@ Stage 08 ML-001 друга родина: backend/app/forest.py (детермін
 ## Прогін 2026-12-25 (версія 0.1.69 — IPC-таймаути за маршрутами, людські помилки, Linux sandbox сесії розробки)
 
 Діагностичний текст користувача (0.1.67) локалізував корінь: докачка історії завершилась (810 898 свічок), але авто-нота = Electron IPC timeout `wallet:post` («Час очікування локального backend вичерпано») — desktop/main.cjs мав єдиний BACKEND_API_REQUEST_TIMEOUT_MS=8000 для всіх маршрутів; parquet-export (518 файлів) і dataset-build (529 серій) довші за 8 с → auto падав на експорті, датасет не перезбирався. Фікс: маршрути backfill/parquet-export/dataset-build/baselines отримали 15 хв і 16 МБ ліміт відповіді (apiTimeoutForRoute/apiMaxResponseBytesForRoute), короткі — без змін 8 с/512KБ; security.test.mjs оновлено під нові асерти (бюджет свічок 6.5с<8с збережено). api.ts: friendlyIpcError перекладає таймаут у людську ноту без внутрішньостей Electron (+2 юніт-тести). Python 330, Vitest 74, Node 35, build OK.
+
+
+## Прогін 2026-12-25 (версія 0.1.70 — реальні шляхи довгих маршрутів IPC, Linux sandbox сесії розробки)
+
+Діагностика Windows на 0.1.69: докачка повна (817 642 свічок), але автоматика знову зупинилась таймаутом — у 0.1.69 список LONG_RUNNING_API_ROUTES містив вигадані `/api/history/parquet-export` і `/api/history/dataset-build`, тоді як api.ts викликає `/api/history/parquet` і `/api/history/dataset`; ці операції лишались з 8 с. Плюс побічний ефект: перерваний експорт лишив файл із невідповідною контрольною сумою (selfcheck [error]) — перепишеться наступним успішним експортом. Фікс: шляхи в Set виправлено на реальні, security.test.mjs перевіряє саме їх. Python 330, Vitest 74, Node 35, build OK.

@@ -36,8 +36,8 @@ const BACKEND_API_REQUEST_TIMEOUT_MS = 8000;
 const BACKEND_LONG_API_REQUEST_TIMEOUT_MS = 15 * 60 * 1000;
 const LONG_RUNNING_API_ROUTES = new Set([
   '/api/history/backfill',
-  '/api/history/parquet-export',
-  '/api/history/dataset-build',
+  '/api/history/parquet',
+  '/api/history/dataset',
   '/api/history/baselines',
 ]);
 function isLongRunningApiRoute(route) {

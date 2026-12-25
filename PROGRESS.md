@@ -143,6 +143,11 @@
 - main.cjs: LONG_RUNNING_API_ROUTES (backfill, parquet-export, dataset-build, baselines) → 15*60*1000 мс + 16 МБ; решта 8000/512KБ як було. security.test асерти оновлено (константа 8000 збережена для коротких).
 - api.ts: friendlyIpcError() — таймаут → людський текст, зріз префікса remote-method; get/post IPC-гілки обгорнуто; юніт-тести в api.test.ts.
 
+## 0.1.70 — Fixed long-route paths (real: /api/history/parquet, /api/history/dataset)
+
+- 0.1.69 список містив `/api/history/parquet-export` і `/api/history/dataset-build`, але api.ts ходить у `/api/history/parquet` і `/api/history/dataset` — ці дві операції лишались на 8 с, діагностика Windows 0.1.69 показала той самий таймаут після повної докачки.
+- LONG_RUNNING_API_ROUTES виправлено на реальні шляхи; security.test.mjs асертить їх точно.
+
 ## Важливі обмеження
 
 - Тільки відкриті Spot REST endpoints; event time для ціни/Bid/Ask не підтверджений.
