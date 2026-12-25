@@ -3,7 +3,7 @@ import { Activity, AlertCircle, BookOpen, Check, CircleHelp, Cpu, ExternalLink, 
 import { MarketChart } from './components/MarketChart';
 import { WalletPanel } from './components/WalletPanel';
 import { TradeHistoryPanel } from './components/TradeHistoryPanel';
-import { api, candleSelectionMatches, fmt, type CandleSnapshot, type HistoryDatasetStatus, type HistoryParquetStatus, type HistoryStatus, type Price, type PredictionJournalStatus, type ProtectiveOrderInfo, type ScannerPeriod, type ScannerReport, type UniverseTicker, type WalletStatus, type SelfCheckItem, type SelfCheckReport, type SystemStatus, type Universe } from './lib/api';
+import { api, candleSelectionMatches, fmt, type CandleSnapshot, type CoinStatistics, type HistoryDatasetStatus, type HistoryParquetStatus, type HistoryStatus, type Price, type PredictionJournalStatus, type ProtectiveOrderInfo, type ScannerPeriod, type ScannerReport, type UniverseTicker, type WalletStatus, type SelfCheckItem, type SelfCheckReport, type SystemStatus, type Universe } from './lib/api';
 import { fmtPrice, formatReceivedTime, freshnessLabel, freshnessTitle, loadWorkspaceSettings, saveWorkspaceSettings, type WorkspaceSettings } from './lib/presentation';
 
 const coins = [
@@ -27,7 +27,7 @@ const menuItems = [
     ['Історія операцій',History,'Кожна віртуальна угода з результатом у USDT і відсотках від ціни входу; фільтр: усі, тільки плюси, тільки мінуси.'],
   ]},
   {label:'ДОСЛІДЖЕННЯ', items:[
-    ['Статистика монет',Activity,'Точність прогнозів і результат по кожній монеті. Поки готується.'],
+    ['Статистика монет',Activity,'Свічки, прогнози та їхня точність по кожній монеті окремо.'],
     ['Навчання ШІ',Sparkles,'Навчання моделей на історії цін. Поки готується — спочатку перевіряємо дані й ручні угоди.'],
   ]},
   {label:'СИСТЕМА', items:[
@@ -101,6 +101,17 @@ export default function App() {
   const [scanError,setScanError]=useState<string|null>(null);
   const [scanDirection,setScanDirection]=useState<'all'|'gainers'|'losers'|'volume'>('all');
   const [scanSearch,setScanSearch]=useState('');
+  const [statsReport,setStatsReport]=useState<CoinStatistics|null>(null);
+  const [statsLoading,setStatsLoading]=useState(false);
+  const [statsError,setStatsError]=useState<string|null>(null);
+  const [statsSearch,setStatsSearch]=useState('');
+  const [statsSort,setStatsSort]=useState<'predictions'|'accuracy'|'candles'>('predictions');
+  const loadStatistics=useCallback(async()=>{
+    setStatsLoading(true);setStatsError(null);
+    try{const report=await api.coinStatistics();if(report)setStatsReport(report);}
+    catch(cause){setStatsError(cause instanceof Error&&cause.message?cause.message:'Не вдалося зібрати статистику монет.');}
+    finally{setStatsLoading(false)}
+  },[]);
   const [tickersFetchedAt,setTickersFetchedAt]=useState<string|null>(null);
   const tableSentinelRef=useRef<HTMLDivElement|null>(null);
   const [walletPositions,setWalletPositions]=useState<WalletStatus['positions']>([]);
@@ -113,6 +124,7 @@ export default function App() {
   const [activePage,setActivePage]=useState(savedSettings?.page ?? 'Панель керування');
   const [sidebarOpen,setSidebarOpen]=useState(savedSettings?.sidebarOpen ?? true);
   useEffect(()=>{saveWorkspaceSettings({symbol:activeSymbol,interval,sidebarOpen,page:activePage})},[activeSymbol,interval,sidebarOpen,activePage]);
+  useEffect(()=>{if(activePage==='Статистика монет')void loadStatistics();},[activePage,loadStatistics]);
   // Клік по назві монети на будь-якій сторінці: обираємо монету всюди (графік,
   // гаманець), переходимо на головну панель і прокручуємо до графіка.
   const openCoin=(symbol:string)=>{
@@ -556,7 +568,7 @@ export default function App() {
   const [logsChecksSnapshot,setLogsChecksSnapshot]=useState<string[]|null>(null);
   const diagnosticsText=[
     'Crypto AI Scalper Pro 2 Z — діагностика для розробника',
-    'Версія: 0.1.92',
+    'Версія: 0.1.93',
     `Час: ${new Date().toLocaleString('uk-UA',{timeZone:'Europe/Kyiv',hour12:false})}`,
     `Підключення Binance: ${statusLabel}`,
     `Процесор: ${system?.cpu_percent??'—'}% · Пам’ять: ${system?.ram_used_gb??'—'} із ${system?.ram_total_gb??'—'} ГБ · Диск вільно (дані${system?.disk_drive?` ${system.disk_drive}`:''}): ${system?.disk_free_gb??'—'} ГБ${system?.program_disk_free_gb!=null?` · Диск програми${system.program_disk_drive?` ${system.program_disk_drive}`:''}: ${system.program_disk_free_gb} ГБ`:''} · GPU: ${system?.gpu||'немає даних'}${system?.vram_total_mb!=null?` · VRAM ${system.vram_used_mb!=null?`${system.vram_used_mb} із `:''}${system.vram_total_mb} МБ`:''}`,
@@ -586,11 +598,26 @@ export default function App() {
   };
   const errorsText=[
     'Помилки та проблеми — Crypto AI Scalper Pro 2 Z (копія для розробника)',
-    'Версія: 0.1.92',
+    'Версія: 0.1.93',
     `Час: ${new Date().toLocaleString('uk-UA',{timeZone:'Europe/Kyiv',hour12:false})}`,
     ...(displayedProblemLines.length?displayedProblemLines.map(line=>`• ${line}`):['Помилок не знайдено: усі перевірки самоперевірки — ок.']),
   ].join('\n');
   const copyErrors=async()=>{try{await navigator.clipboard.writeText(errorsText);setLogsErrorsCopied(true)}catch{setLogsErrorsCopied(false)}};
+  const statsQuery=statsSearch.trim().toUpperCase();
+  const statsRows=(statsReport?.coins??[])
+    .filter(row=>!statsQuery||row.symbol.includes(statsQuery))
+    .slice()
+    .sort((a,b)=>statsSort==='accuracy'?(b.accuracy_pct??-1)-(a.accuracy_pct??-1):statsSort==='candles'?b.candles-a.candles:b.predictions-a.predictions);
+  const statsPanel=(
+    <section className="panel table-panel">
+      <div className="panel-head compact"><div><h2>Статистика монет</h2><p>Скільки свічок зібрано, скільки прогнозів зроблено й наскільки вони виявилися вірними — по кожній монеті окремо. Точність рахується лише за вирішеними прогнозами зі справжнім рухом ціни: FLAT (ціна за горизонт не зрушилася) не є ні влучанням, ні промахом. Brier — середня похибка ймовірності, нижче значення краще.</p></div><input className="coin-search" type="search" value={statsSearch} onChange={event=>setStatsSearch(event.target.value)} placeholder="Пошук монети, напр. PEPE…" aria-label="Пошук монети в статистиці монет"/><button type="button" className="text-button" disabled={statsLoading} title="Перезібрати статистику з усіх сховищ" onClick={()=>void loadStatistics()}>Оновити</button></div>
+      <div className="table-filters" role="group" aria-label="Сортування статистики монет">{([['predictions','За прогнозами'],['accuracy','За точністю'],['candles','За свічками']] as const).map(([value,label])=><button type="button" key={value} className={statsSort===value?'active':''} title={value==='accuracy'?'Монети без вирішених прогнозів — внизу списку':''} onClick={()=>setStatsSort(value)}>{label}</button>)}</div>
+      <p className="table-filter-note">{statsReport?`Монет із даними: ${statsReport.totals.coins_with_data} · свічок у сховищі: ${fmt(statsReport.totals.candles,0)} · прогнозів по свічках: ${fmt(statsReport.totals.predictions,0)} · загальна точність: ${statsReport.totals.accuracy_pct==null?'—':statsReport.totals.accuracy_pct.toFixed(2)+'%'} · очікує результату: ${statsReport.totals.pending} · прогонів оцінки в журналі: ${statsReport.totals.journal_runs}`:'Завантажуємо статистику з усіх сховищ…'}</p>
+      {statsError&&<p className="table-filter-note" role="alert">{statsError}</p>}
+      <div className="table-wrap"><table><thead><tr><th>МОНЕТА</th><th>СВІЧОК</th><th>PARQUET</th><th>ПРОГНОЗІВ</th><th>ВИРІШЕНО</th><th>ТОЧНІСТЬ</th><th>BRIER ↓</th><th>ОЧІКУЄ</th><th>ПРОГОНІВ</th></tr></thead><tbody>{statsRows.map(row=>{const meta=coinMeta(row.symbol);return <tr key={row.symbol} onClick={()=>openCoin(row.symbol)} title="Відкрити графік монети"><td><span className="table-coin" style={{color:meta.color}}>{meta.icon}</span><b>{meta.ticker}</b><small>{meta.name}</small></td><td>{fmt(row.candles,0)}</td><td>{fmt(row.parquet_rows,0)}</td><td>{fmt(row.predictions,0)}</td><td>{fmt(row.resolved,0)}</td><td className={row.accuracy_pct==null?'':changeClass(String(row.accuracy_pct))}>{row.accuracy_pct==null?'—':row.accuracy_pct.toFixed(2)+'%'}</td><td>{row.brier==null?'—':row.brier.toFixed(4)}</td><td>{row.pending}</td><td>{row.journal_runs}</td></tr>})}{statsRows.length===0&&<tr><td colSpan={9}>{statsLoading?'Збираємо статистику…':'Поки немає монет із даними: зберіть історію свічок і запустіть оцінку або live-прогнози — рядки зʼявляться тут автоматично.'}</td></tr>}</tbody></table></div>
+      <div className="table-more-row"><span>Показано {statsRows.length} монет · клік по монеті відкриває графік</span></div>
+    </section>
+  );
   const scannerPeriodButtons=([['24h','24г','Зміна ціни за останні 24 години (ticker Binance)'],['7d','7д','Зміна ціни за 7 закритих денних свічок (сканер, Stage 09)'],['30d','30д','Зміна ціни за 30 закритих денних свічок (сканер, Stage 09)'],['1h','1г','Зміна ціни за останні 60 закритих хвилинних свічок (сканер, Stage 09)']] as const).map(([value,label,title])=><button type="button" key={value} className={scanPeriod===value?'active':''} title={title} disabled={scanLoadingPeriod===value} onClick={()=>selectScanPeriod(value)}>{scanLoadingPeriod===value?'…':label}</button>);
   const scanChangeHeader=scanPeriod==='24h'?'ЗМІНА ЗА ДОБУ':scanPeriod==='1h'?'ЗМІНА ЗА ГОДИНУ':scanPeriod==='7d'?'ЗМІНА ЗА 7 ДНІВ':'ЗМІНА ЗА 30 ДНІВ';
   const scannerRows:{symbol:string;price:string;changePct:number;quoteVolume24h?:string|null}[]=scanPeriod==='24h'
@@ -630,7 +657,7 @@ export default function App() {
       <div className="brand"><div className="brand-mark"><Activity size={19}/></div>{sidebarOpen&&<div className="brand-copy"><b>CRYPTO<span>AI</span></b><small>SCALPER PRO 2 Z</small><span className="brand-clock" title="Поточний час (Київ)"><KyivClock/></span></div>}<button className="sidebar-toggle has-tooltip" data-tooltip={sidebarOpen?'Згорнути меню: лишити тільки значки.':'Розгорнути меню з назвами розділів.'} onClick={()=>setSidebarOpen(!sidebarOpen)} aria-label={sidebarOpen?'Згорнути меню':'Розгорнути меню'}><Menu size={17}/></button></div>
       <div className="demo-indicator"><span className="pulse-dot"/>{sidebarOpen&&<><span>РЕЖИМ СПОСТЕРЕЖЕННЯ</span><CircleHelp size={14} onClick={()=>setHelp(true)}/></>}</div>
       <nav>{menuItems.map(section=><div className="nav-section" key={section.label}>{sidebarOpen&&<div className="nav-label">{section.label}</div>}{section.items.map(([label,Icon,description])=><button key={label} className={`nav-item has-tooltip ${activePage===label?'selected':''}${label==='Стан системи'&&!dataReady?' needs-attention':''}`} data-tooltip={description} onClick={()=>setActivePage(label)}><Icon size={17}/>{sidebarOpen&&<span>{label}</span>}{label==='Стан системи'&&sidebarOpen&&<span className={`nav-status-chip ${dataReady?'ok':'warn'}`} title={dataReady?'Дані готові, зауважень немає':'Дані ще не готові або є зауваження — відкрийте розділ «Стан системи»'}>{dataReady?'ГОТОВО':'НЕ ГОТОВО'}</span>}{activePage===label&&sidebarOpen&&<i/>}</button>)}</div>)}</nav>
-      <div className="sidebar-bottom"><div className="safety-card"><ShieldCheck size={17}/>{sidebarOpen&&<div><b>Віртуальні угоди</b><small>Реальні кошти не використовуються</small></div>}</div><button type="button" className={`nav-item side-action${activePage==='Налаштування'?' selected':''}`} onClick={()=>setActivePage('Налаштування')} title="Налаштування програми"><Settings size={17}/>{sidebarOpen&&<span>Налаштування</span>}</button><button type="button" className="nav-item side-action" onClick={openLogs} title="Діагностика та логи: скопіювати текст і надіслати розробнику"><ScrollText size={17}/>{sidebarOpen&&<span>Логи</span>}{problemLines.length>0&&<span className="side-alert-dot"/>}</button><button className="nav-item help-link has-tooltip" data-tooltip="Проста інструкція: що вміє програма і як нею користуватись." onClick={()=>setHelp(true)}><BookOpen size={17}/>{sidebarOpen&&<span>Проста інструкція</span>}</button><div className="version">{sidebarOpen?'Версія 0.1.92 · ранній доступ':'0.1.92'}</div></div>
+      <div className="sidebar-bottom"><div className="safety-card"><ShieldCheck size={17}/>{sidebarOpen&&<div><b>Віртуальні угоди</b><small>Реальні кошти не використовуються</small></div>}</div><button type="button" className={`nav-item side-action${activePage==='Налаштування'?' selected':''}`} onClick={()=>setActivePage('Налаштування')} title="Налаштування програми"><Settings size={17}/>{sidebarOpen&&<span>Налаштування</span>}</button><button type="button" className="nav-item side-action" onClick={openLogs} title="Діагностика та логи: скопіювати текст і надіслати розробнику"><ScrollText size={17}/>{sidebarOpen&&<span>Логи</span>}{problemLines.length>0&&<span className="side-alert-dot"/>}</button><button className="nav-item help-link has-tooltip" data-tooltip="Проста інструкція: що вміє програма і як нею користуватись." onClick={()=>setHelp(true)}><BookOpen size={17}/>{sidebarOpen&&<span>Проста інструкція</span>}</button><div className="version">{sidebarOpen?'Версія 0.1.93 · ранній доступ':'0.1.93'}</div></div>
     </aside>
 
     <main className="main-area">
@@ -671,7 +698,7 @@ export default function App() {
           ? <WalletPanel symbols={allSymbols} activeSymbol={activeSymbol} onTradeSymbolChange={setActiveSymbol} onOpenCoin={openCoin}/>
           : activePage==='Історія операцій'
             ? <TradeHistoryPanel onOpenCoin={openCoin}/>
-            : activePage==='Стан системи'?systemPanel:activePage==='Налаштування'?settingsPanel:activePage==='Сканер монет'?scannerPanel:activePage!=='Панель керування'&&<div className="coming-notice"><div className="notice-icon"><Sparkles size={18}/></div><div><b>Цей розділ ще готується</b><p>Поки доступні огляд ринку, графік і віртуальний гаманець. Інші інструменти з'являтимуться після перевірки безпеки та точності.</p></div><button onClick={()=>setActivePage('Панель керування')}>Повернутися до огляду</button></div>}
+            : activePage==='Стан системи'?systemPanel:activePage==='Налаштування'?settingsPanel:activePage==='Статистика монет'?statsPanel:activePage==='Сканер монет'?scannerPanel:activePage!=='Панель керування'&&<div className="coming-notice"><div className="notice-icon"><Sparkles size={18}/></div><div><b>Цей розділ ще готується</b><p>Поки доступні огляд ринку, графік і віртуальний гаманець. Інші інструменти з'являтимуться після перевірки безпеки та точності.</p></div><button onClick={()=>setActivePage('Панель керування')}>Повернутися до огляду</button></div>}
 
         {activePage==='Панель керування'&&(<>
         <section className="market-overview"><div className="section-head"><div><h2>Ринок зараз</h2><p>П’ять основних монет · запит приблизно кожні 5 секунд</p></div><div className={`live-label ${connection}`}><span className="pulse-dot"/>{statusSummary}</div></div>

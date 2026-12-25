@@ -1,0 +1,89 @@
+"""Per-coin statistics aggregation (STAT-001, 0.1.93).
+
+One honest table answering, for every coin the app knows anything
+about: how many candles are stored, how many are exported to Parquet,
+how many per-bar predictions were made/resolved/scored and with what
+accuracy and Brier score, and how many evaluation runs the journal
+holds for it. Pure composition of the four stores' own aggregates —
+this module invents no numbers of its own, and coins with no data in
+any source simply do not appear.
+"""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from typing import Any
+
+
+def _positive_int(value: Any) -> int:
+    if isinstance(value, bool):
+        return 0
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        return 0
+    return number if number > 0 else 0
+
+
+def _sum_by_symbol(entries: Any, field: str) -> dict[str, int]:
+    totals: dict[str, int] = {}
+    for entry in entries or []:
+        if not isinstance(entry, dict):
+            continue
+        symbol = entry.get("symbol")
+        count = _positive_int(entry.get(field))
+        if isinstance(symbol, str) and symbol and count > 0:
+            totals[symbol] = totals.get(symbol, 0) + count
+    return totals
+
+
+def build_coin_statistics(*, history_status: dict, parquet_status: dict,
+                          prediction_stats: dict, journal_runs: dict,
+                          invalid_lines: dict | None = None) -> dict:
+    """Compose the per-coin table from store aggregates (see module docstring)."""
+    candles = _sum_by_symbol((history_status or {}).get("entries"), "candles")
+    parquet_rows = _sum_by_symbol((parquet_status or {}).get("entries"), "rows")
+    prediction_stats = prediction_stats or {}
+    journal_runs = journal_runs or {}
+
+    symbols = set(candles) | set(parquet_rows) | set(prediction_stats) | {
+        symbol for symbol, runs in journal_runs.items()
+        if isinstance(symbol, str) and symbol and _positive_int(runs) > 0
+    }
+    coins = []
+    for symbol in symbols:
+        predicted = prediction_stats.get(symbol) or {}
+        coins.append({
+            "symbol": symbol,
+            "candles": candles.get(symbol, 0),
+            "parquet_rows": parquet_rows.get(symbol, 0),
+            "predictions": _positive_int(predicted.get("predictions")),
+            "resolved": _positive_int(predicted.get("resolved")),
+            "scored": _positive_int(predicted.get("scored")),
+            "correct": _positive_int(predicted.get("correct")),
+            "accuracy_pct": predicted.get("accuracy_pct"),
+            "brier": predicted.get("brier"),
+            "pending": _positive_int(predicted.get("pending")),
+            "journal_runs": _positive_int(journal_runs.get(symbol)),
+        })
+    coins.sort(key=lambda coin: (-coin["predictions"], -coin["candles"], coin["symbol"]))
+
+    scored = sum(coin["scored"] for coin in coins)
+    correct = sum(coin["correct"] for coin in coins)
+    totals = {
+        "coins_with_data": len(coins),
+        "candles": sum(coin["candles"] for coin in coins),
+        "parquet_rows": sum(coin["parquet_rows"] for coin in coins),
+        "predictions": sum(coin["predictions"] for coin in coins),
+        "resolved": sum(coin["resolved"] for coin in coins),
+        "scored": scored,
+        "correct": correct,
+        "accuracy_pct": round(100.0 * correct / scored, 2) if scored else None,
+        "pending": sum(coin["pending"] for coin in coins),
+        "journal_runs": sum(coin["journal_runs"] for coin in coins),
+    }
+    return {
+        "coins": coins,
+        "totals": totals,
+        "invalid_lines": invalid_lines or {},
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+    }

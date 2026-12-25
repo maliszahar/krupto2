@@ -13,6 +13,7 @@ vi.mock('./lib/api', async importOriginal => {
       prices: vi.fn(),
       marketUniverseTickers: vi.fn(),
       marketScanner: vi.fn(),
+      coinStatistics: vi.fn(),
       candles: vi.fn(),
       system: vi.fn(),
       historyStatus: vi.fn(),
@@ -844,7 +845,7 @@ describe('0.1.62 topbar cleanup, sidebar settings/logs, auto dataset rebuild', (
     await act(async () => { logsButton.click(); });
     const area = container.querySelector<HTMLTextAreaElement>('.logs-text')!;
     expect(area).toBeTruthy();
-    expect(area.value).toContain('Версія: 0.1.92');
+    expect(area.value).toContain('Версія: 0.1.93');
     expect(area.value).toContain('Самоперевірка:');
     const copyButton = [...container.querySelectorAll<HTMLButtonElement>('button')]
       .find(button => button.textContent?.includes('Копіювати діагностику'))!;
@@ -1651,5 +1652,33 @@ describe('0.1.92 Stage 09 scanner (periods 1h/7d/30d over closed candles)', () =
     expect(container.textContent).toContain('Джерело: закриті свічки Binance (1d)');
     expect(container.textContent).toContain('пар в універсі: 2');
     expect(container.textContent).toContain('12.50');
+  });
+});
+
+
+describe('0.1.93 coin statistics page (STAT-001)', () => {
+  it('renders per-coin accuracy and brier from the statistics endpoint', async () => {
+    localStorage.setItem('crypto-ai-scalper.workspace.v1', JSON.stringify({
+      symbol: 'BTCUSDT', interval: '1m', sidebarOpen: true, page: 'Статистика монет',
+    }));
+    mockedApi.coinStatistics.mockResolvedValue({
+      coins: [{
+        symbol: 'ZILUSDT', candles: 884431, parquet_rows: 883821,
+        predictions: 463, resolved: 458, scored: 458, correct: 243,
+        accuracy_pct: 53.06, brier: 0.2515, pending: 5, journal_runs: 6,
+      }],
+      totals: {
+        coins_with_data: 1, candles: 884431, parquet_rows: 883821,
+        predictions: 463, resolved: 458, scored: 458, correct: 243,
+        accuracy_pct: 53.06, pending: 5, journal_runs: 6,
+      },
+      invalid_lines: { predictions: 0, journal: 0 },
+      generated_at: new Date().toISOString(),
+    } as never);
+    await renderApp();
+    expect(mockedApi.coinStatistics).toHaveBeenCalled();
+    expect(container.textContent).toContain('Монет із даними: 1');
+    expect(container.textContent).toContain('53.06%');
+    expect(container.textContent).toContain('0.2515');
   });
 });

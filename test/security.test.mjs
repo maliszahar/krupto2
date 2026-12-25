@@ -527,4 +527,7 @@ test('market universe-tickers GET route is allowed, POST is not (0.1.47)', () =>
   assert.equal(isAllowedApiRoute('/api/market/scanner?period=3d', 'GET'), false);
   assert.equal(isAllowedApiRoute('/api/market/scanner', 'GET'), false);
   assert.equal(isAllowedApiRoute('/api/market/scanner?period=7d', 'POST'), false);
+  // STAT-001 (0.1.93): статистика монет — лише GET.
+  assert.equal(isAllowedApiRoute('/api/statistics/coins', 'GET'), true);
+  assert.equal(isAllowedApiRoute('/api/statistics/coins', 'POST'), false);
 });

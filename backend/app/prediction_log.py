@@ -279,6 +279,53 @@ class PredictionLogStore:
             seen.add((symbol, interval, horizon if _is_int(horizon) else 5))
         return sorted(seen)
 
+    def per_symbol_stats(self) -> dict[str, dict]:
+        """Per-symbol prediction accounting for the coin statistics page (0.1.93).
+
+        ``resolved`` counts every closed prediction; ``scored`` only those
+        with a real UP/DOWN outcome — a FLAT resolution is closed but is
+        neither a hit nor a miss, so it stays out of accuracy and Brier.
+        Brier is the mean squared error of ``predicted_probability_up``
+        against the realised UP=1/DOWN=0 outcome over scored predictions.
+        """
+        with self._lock:
+            records, _invalid = self._read_records()
+        resolutions: dict[str, dict] = {}
+        for record in records:
+            if record.get("kind") == "resolution":
+                resolutions[record["prediction_record_id"]] = record
+        stats: dict[str, dict] = {}
+        for record in records:
+            if not self._is_prediction(record):
+                continue
+            symbol = record.get("symbol")
+            if not isinstance(symbol, str) or not symbol:
+                continue
+            entry = stats.setdefault(symbol, {
+                "predictions": 0, "resolved": 0, "scored": 0,
+                "correct": 0, "pending": 0, "brier_sum": 0.0,
+            })
+            entry["predictions"] += 1
+            resolution = resolutions.get(record["record_id"])
+            source = resolution if resolution is not None else record
+            actual = source.get("actual_direction")
+            if actual is None:
+                entry["pending"] += 1
+                continue
+            entry["resolved"] += 1
+            if actual not in ("UP", "DOWN"):
+                continue  # FLAT: закрито, але не оцінено
+            entry["scored"] += 1
+            if source.get("correct") is True:
+                entry["correct"] += 1
+            probability = float(record.get("predicted_probability_up") or 0.0)
+            entry["brier_sum"] += (probability - (1.0 if actual == "UP" else 0.0)) ** 2
+        for entry in stats.values():
+            scored = entry["scored"]
+            entry["accuracy_pct"] = round(100.0 * entry["correct"] / scored, 2) if scored else None
+            entry["brier"] = round(entry.pop("brier_sum") / scored, 4) if scored else None
+        return stats
+
     def status(self) -> dict:
         """Honest counts: predictions, still-pending ones, damaged lines."""
         with self._lock:

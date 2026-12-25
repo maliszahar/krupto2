@@ -45,6 +45,29 @@ export type ScannerReport = {
   fetched_at: string;
   cached: boolean;
 };
+export type CoinStatRow = {
+  symbol: string;
+  candles: number;
+  parquet_rows: number;
+  predictions: number;
+  resolved: number;
+  scored: number;
+  correct: number;
+  accuracy_pct: number | null;
+  brier: number | null;
+  pending: number;
+  journal_runs: number;
+};
+export type CoinStatistics = {
+  coins: CoinStatRow[];
+  totals: {
+    coins_with_data: number; candles: number; parquet_rows: number;
+    predictions: number; resolved: number; scored: number; correct: number;
+    accuracy_pct: number | null; pending: number; journal_runs: number;
+  };
+  invalid_lines: { predictions?: number; journal?: number };
+  generated_at: string;
+};
 export type PriceSnapshot = {
   quotes: Price[];
   status: 'CONNECTED' | 'DEGRADED' | 'DISCONNECTED';
@@ -656,6 +679,7 @@ export const api = {
   historyParquetStatus: () => get<HistoryParquetStatus>('/api/history/parquet/status'),
   historyDatasetStatus: () => get<HistoryDatasetStatus>('/api/history/dataset/status'),
   predictionJournalStatus: () => get<PredictionJournalStatus>('/api/predictions/status'),
+  coinStatistics: () => get<CoinStatistics>('/api/statistics/coins'),
   historyDatasetBuild: (symbol:string, interval:string) =>
     post<DatasetReport>('/api/history/dataset', {symbol, interval, as_of: null}),
   historyBaselines: (symbol:string, interval:string, horizon=5, folds=0) =>

@@ -1,0 +1,154 @@
+"""STAT-001 (0.1.93): per-coin statistics aggregation.
+
+The page must never invent numbers: accuracy/Brier come only from
+resolved UP/DOWN predictions (FLAT is closed but unscored), and a coin
+appears only when some store actually holds data for it.
+"""
+import asyncio
+
+import pytest
+from httpx import ASGITransport, AsyncClient
+
+from backend.app.coin_stats import build_coin_statistics
+from backend.app.history import HistoryStore
+from backend.app.main import app
+from backend.app.parquet_store import ParquetStore
+from backend.app.prediction_journal import PredictionJournalStore
+from backend.app.prediction_log import PredictionLogStore
+
+
+def _prediction(**overrides):
+    record = {
+        "prediction_version": "per-bar-predictions-v2",
+        "symbol": "BTCUSDT",
+        "interval": "1m",
+        "horizon_bars": 5,
+        "strategy": "logistic",
+        "model_version": "logistic-stdlib-v1",
+        "bar_index": 10,
+        "bar_open_time_ms": 600_000,
+        "predicted_probability_up": 0.8,
+        "predicted_direction": "UP",
+        "actual_direction": "UP",
+        "correct": True,
+        "app_version": "0.1.93",
+    }
+    record.update(overrides)
+    return record
+
+
+def test_per_symbol_stats_scores_only_real_outcomes(tmp_path):
+    store = PredictionLogStore(tmp_path)
+    store.append_many([
+        _prediction(bar_index=0),  # UP, correct, p=0.8
+        _prediction(bar_index=1, predicted_probability_up=0.6,
+                    actual_direction="DOWN", correct=False),
+        _prediction(bar_index=2, actual_direction=None, correct=None),  # pending
+        _prediction(bar_index=3, actual_direction=None, correct=None),  # -> FLAT
+        _prediction(symbol="ETHUSDT", bar_index=0,
+                    actual_direction=None, correct=None),  # pending forever
+    ])
+    resolved = store.resolve_pending(
+        symbol="BTCUSDT", interval="1m", outcomes={3: "FLAT"})
+    assert resolved == 1
+
+    stats = store.per_symbol_stats()
+    btc = stats["BTCUSDT"]
+    assert btc["predictions"] == 4
+    assert btc["resolved"] == 3  # 2 scored + 1 FLAT
+    assert btc["scored"] == 2
+    assert btc["correct"] == 1
+    assert btc["pending"] == 1
+    assert btc["accuracy_pct"] == 50.0
+    # ((0.8-1)^2 + (0.6-0)^2) / 2 = 0.2
+    assert btc["brier"] == 0.2
+
+    eth = stats["ETHUSDT"]
+    assert eth["predictions"] == 1
+    assert eth["pending"] == 1
+    assert eth["accuracy_pct"] is None
+    assert eth["brier"] is None
+
+
+def test_journal_per_symbol_runs_counts_whole_journal(tmp_path):
+    store = PredictionJournalStore(tmp_path)
+    for _index in range(2):
+        store.append({"kind": "backtest_run", "symbol": "BTCUSDT", "interval": "1m"})
+    store.append({"kind": "baseline_run", "symbol": "ETHUSDT", "interval": "1m"})
+    assert store.per_symbol_runs() == {"BTCUSDT": 2, "ETHUSDT": 1}
+
+
+def test_build_coin_statistics_composes_and_sorts():
+    report = build_coin_statistics(
+        history_status={"entries": [
+            {"symbol": "BTCUSDT", "candles": 100},
+            {"symbol": "ETHUSDT", "candles": 50},
+            {"symbol": "EMPTYUSDT", "candles": 0},  # featured zero-row: excluded
+        ]},
+        parquet_status={"entries": [
+            {"symbol": "BTCUSDT", "rows": 90},
+            {"symbol": "SOLUSDT", "rows": 0},
+        ]},
+        prediction_stats={
+            "BTCUSDT": {"predictions": 10, "resolved": 8, "scored": 7,
+                        "correct": 4, "pending": 2,
+                        "accuracy_pct": 57.14, "brier": 0.24},
+            "DOGEUSDT": {"predictions": 99, "resolved": 99, "scored": 99,
+                         "correct": 99, "pending": 0,
+                         "accuracy_pct": 100.0, "brier": 0.0},
+        },
+        journal_runs={"BTCUSDT": 3, "ETHUSDT": 1},
+        invalid_lines={"predictions": 0, "journal": 0},
+    )
+    symbols = [coin["symbol"] for coin in report["coins"]]
+    # DOGE first (most predictions), then BTC; EMPTY/SOL excluded (no data).
+    assert symbols == ["DOGEUSDT", "BTCUSDT", "ETHUSDT"]
+    btc = report["coins"][1]
+    assert btc["candles"] == 100
+    assert btc["parquet_rows"] == 90
+    assert btc["journal_runs"] == 3
+    assert report["totals"]["coins_with_data"] == 3
+    assert report["totals"]["candles"] == 150
+    assert report["totals"]["predictions"] == 109
+    assert report["totals"]["pending"] == 2
+    # (99 + 4) / (99 + 7) = 97.17%
+    assert report["totals"]["accuracy_pct"] == 97.17
+    assert report["generated_at"]
+
+
+def test_coin_statistics_route_composes_stores(monkeypatch, tmp_path):
+    from backend.app import main as main_module
+
+    monkeypatch.setenv("SESSION_TOKEN", "test-secret")
+    predictions = PredictionLogStore(tmp_path)
+    predictions.append_many([
+        _prediction(bar_index=0),
+        _prediction(bar_index=1, actual_direction=None, correct=None),
+    ])
+    journal = PredictionJournalStore(tmp_path)
+    journal.append({"kind": "backtest_run", "symbol": "BTCUSDT", "interval": "1m"})
+    history = HistoryStore(tmp_path)
+    parquet = ParquetStore(history, tmp_path)
+
+    monkeypatch.setattr(main_module, "_get_history_store", lambda: history)
+    monkeypatch.setattr(main_module, "_get_parquet_store", lambda: parquet)
+    monkeypatch.setattr(main_module, "_get_prediction_log", lambda: predictions)
+    monkeypatch.setattr(main_module, "_get_prediction_journal", lambda: journal)
+
+    async def run():
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            return await client.get(
+                "/api/statistics/coins", headers={"x-session-token": "test-secret"})
+
+    response = asyncio.run(run())
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert [coin["symbol"] for coin in body["coins"]] == ["BTCUSDT"]
+    coin = body["coins"][0]
+    assert coin["predictions"] == 2
+    assert coin["resolved"] == 1
+    assert coin["pending"] == 1
+    assert coin["accuracy_pct"] == 100.0
+    assert coin["journal_runs"] == 1
+    assert body["totals"]["coins_with_data"] == 1
+    assert body["invalid_lines"] == {"predictions": 0, "journal": 0}

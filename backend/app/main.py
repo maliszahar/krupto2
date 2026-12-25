@@ -44,6 +44,7 @@ from .fee_engine import FeePolicy
 from .history import INTERVALS_MS as HISTORY_INTERVALS_MS
 from .history import HistoryError, HistoryStore
 from .backtest import BacktestError, evaluate_parquet_backtest, evaluate_parquet_backtest_model
+from .coin_stats import build_coin_statistics
 from .baselines import (BaselineError, evaluate_parquet, evaluate_parquet_horizons,
                         evaluate_history_live_predictions, evaluate_parquet_live_predictions,
                         evaluate_parquet_per_bar,
@@ -153,7 +154,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         await service.client.close()
 
 
-app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.1.92", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.1.93", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
 logger = logging.getLogger(__name__)
 
@@ -1934,6 +1935,27 @@ async def predictions_status():
     status = await asyncio.to_thread(_get_prediction_journal().status)
     status["prediction_log"] = await asyncio.to_thread(_get_prediction_log().status)
     return status
+
+
+@app.get("/api/statistics/coins")
+async def coin_statistics():
+    """STAT-001 (0.1.93): per-coin candles/parquet/prediction accounting.
+
+    Composed live from the four stores' own aggregates; a coin appears
+    only when some source actually holds data for it.
+    """
+    history_status = await asyncio.to_thread(_get_history_store().status)
+    parquet_status = await asyncio.to_thread(_get_parquet_store().status)
+    prediction_stats = await asyncio.to_thread(_get_prediction_log().per_symbol_stats)
+    journal_runs = await asyncio.to_thread(_get_prediction_journal().per_symbol_runs)
+    invalid_lines = {
+        "predictions": (await asyncio.to_thread(_get_prediction_log().status))["invalid_lines"],
+        "journal": (await asyncio.to_thread(_get_prediction_journal().status))["invalid_lines"],
+    }
+    return build_coin_statistics(
+        history_status=history_status, parquet_status=parquet_status,
+        prediction_stats=prediction_stats, journal_runs=journal_runs,
+        invalid_lines=invalid_lines)
 
 
 async def _backfill_symbol(store: HistoryStore, symbol: str, interval: str) -> dict:

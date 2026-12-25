@@ -291,6 +291,21 @@ class PredictionJournalStore:
                 os.fsync(handle.fileno())
             return stored
 
+    def per_symbol_runs(self) -> dict[str, int]:
+        """Evaluation-run counts per symbol over the WHOLE journal (0.1.93).
+
+        ``status()`` deliberately caps the returned records at the last
+        ``_MAX_STATUS_RECORDS``; statistics need every record counted.
+        """
+        with self._lock:
+            records, _invalid = self._read_records()
+        runs: dict[str, int] = {}
+        for record in records:
+            symbol = record.get("symbol")
+            if isinstance(symbol, str) and symbol:
+                runs[symbol] = runs.get(symbol, 0) + 1
+        return runs
+
     def status(self, limit: int = _MAX_STATUS_RECORDS) -> dict:
         with self._lock:
             records, invalid = self._read_records()

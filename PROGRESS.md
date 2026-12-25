@@ -23,6 +23,10 @@
 - `npm run typecheck`, `npm run build`, syntax checks; живий backend у sandbox: health 200, без токена 401, ціни без доступу до Binance — чесний DISCONNECTED/UNAVAILABLE.
 - Binance live, Electron binary/runtime, Windows GUI та installer не перевірені.
 
+## 0.1.93 — Статистика монет (STAT-001 ядро)
+
+- `/api/statistics/coins` агрегує історію, Parquet, PRED-002 і PRED-001 по монетах; сторінка показує точність/Brier лише за вирішеними UP/DOWN-прогнозами (FLAT окремо).
+
 ## 0.1.92 — Сканер Stage 09 (ядро)
 
 - `/api/market/scanner` (1h/7d/30d) міряє зміну ціни за закритими свічками по всьому універсу Binance; кнопки періодів в огляді монет працюють, сторінка «Сканер монет» показує топ рухів. SCAN-001 → IN_PROGRESS.
