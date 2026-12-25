@@ -655,7 +655,7 @@ describe('App data preparation guide (0.1.54)', () => {
 
     const guide = container.querySelector('.data-guide');
     expect(guide).not.toBeNull();
-    expect(guide?.textContent).toContain('натискайте кнопки кроків по черзі');
+    expect(guide?.textContent).toContain('зробить усе по черзі');
     expect(guide?.textContent).toContain('1,500 свічок для 1m');
 
     mockedApi.historyParquetExport.mockResolvedValue({
@@ -725,7 +725,8 @@ describe('App automatic data pipeline (0.1.56)', () => {
     expect(autoButton.textContent).toContain('Зробити все автоматично (1m)');
     await act(async () => { autoButton.click(); });
 
-    expect(mockedApi.historyBackfill).toHaveBeenCalledTimes(5);
+    expect(mockedApi.historyBackfill).toHaveBeenCalledTimes(6);
+    expect(mockedApi.historyBackfill).toHaveBeenCalledWith('ALL', '1m');
     expect(mockedApi.historyParquetExport).toHaveBeenCalledWith('ALL', '1m');
     expect(mockedApi.historyDatasetBuild).toHaveBeenCalledWith('ALL', '1m');
     expect(mockedApi.historyBaselines).toHaveBeenCalledWith('BTCUSDT', '1m', 5);
@@ -817,7 +818,7 @@ describe('0.1.62 topbar cleanup, sidebar settings/logs, auto dataset rebuild', (
     await act(async () => { logsButton.click(); });
     const area = container.querySelector<HTMLTextAreaElement>('.logs-text')!;
     expect(area).toBeTruthy();
-    expect(area.value).toContain('Версія: 0.1.63');
+    expect(area.value).toContain('Версія: 0.1.64');
     expect(area.value).toContain('Самоперевірка:');
     const copyButton = [...container.querySelectorAll<HTMLButtonElement>('button')]
       .find(button => button.textContent?.includes('Копіювати діагностику'))!;
@@ -865,7 +866,7 @@ describe('0.1.62 topbar cleanup, sidebar settings/logs, auto dataset rebuild', (
     const autoButton = container.querySelector<HTMLButtonElement>('.data-guide-auto')!;
     await act(async () => { autoButton.click(); });
 
-    expect(mockedApi.historyBackfill).not.toHaveBeenCalled();
+    expect(mockedApi.historyBackfill).toHaveBeenCalledWith('ALL', '1m');
     expect(mockedApi.historyParquetExport).toHaveBeenCalledWith('ALL', '1m');
     expect(mockedApi.historyDatasetBuild).toHaveBeenCalledWith('ALL', '1m');
     expect(container.textContent).toContain('Автоматика завершила всі кроки');
@@ -904,5 +905,22 @@ describe('0.1.63 refresh circle, heading removed, menu status word', () => {
     } as never);
     await renderApp();
     expect(container.querySelector('.nav-status-chip.ok')?.textContent).toBe('ГОТОВО');
+  });
+});
+
+describe('0.1.64 topbar corner circle + attention pulses', () => {
+  it('refresh circle lives in the topbar, page-tools row is gone', async () => {
+    await renderApp();
+    expect(container.querySelector('.page-tools')).toBeNull();
+    expect(container.querySelector('.topbar .refresh-circle')).toBeTruthy();
+  });
+
+  it('auto button and system nav item pulse while the dataset is not ready', async () => {
+    localStorage.setItem('crypto-ai-scalper.workspace.v1', JSON.stringify({
+      symbol: 'BTCUSDT', interval: '1m', sidebarOpen: true, page: 'Стан системи',
+    }));
+    await renderApp();
+    expect(container.querySelector('.data-guide-auto')?.className).toContain('pulse-attention');
+    expect(container.querySelector('.nav-item.needs-attention')).toBeTruthy();
   });
 });

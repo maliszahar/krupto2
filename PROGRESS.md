@@ -108,6 +108,12 @@
 - .page-heading видалено; .page-tools>.refresh-circle (loadPrices, той самий tooltip/disabled/spin) + .refresh-alert «!» при connection!=='connected'||priceError||universe.error.
 - Пилка: .topbar-safety-text ховається ≤1100px (було ≤760) → щит лишається у першому ряду.
 
+## 0.1.64 — Topbar corner circle; auto downloads universe history; attention pulses
+
+- Скріншот Windows 0.1.63: автоматика завершилась, але датасет INCOMPLETE (522 ERROR) — історія є для 7 Parquet-файлів, датасет ALL чекає 529 серій (відсутній файл = ERROR серії).
+- runAutoPipeline: якщо !guideDatasetReady → await collectHistory('ALL') (бекенд /history/backfill ALL, перший-виграє дедуп у сторі) + universeCollected форсить re-export перед rebuild. Подальші прогони: датасет готовий → усі кроки пропускаються.
+- refresh-circle перенесено з .page-tools у .top-right шапки; .needs-attention на nav-item «Стан системи» при !dataReady; .pulse-attention (attentionPulse) на data-guide-auto/data-guide-now при !guideDatasetReady; keyframes navAttentionPulse.
+
 ## Важливі обмеження
 
 - Тільки відкриті Spot REST endpoints; event time для ціни/Bid/Ask не підтверджений.
