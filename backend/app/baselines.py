@@ -107,11 +107,12 @@ def _metrics(pairs: list[tuple[int, int]]) -> dict:
     }
 
 
-def _fold_pairs(train: list, test: list, majority: int) -> tuple[dict[str, list], list[float]]:
-    """Score every strategy on one held-out block + logistic Brier terms."""
+def _fold_pairs(train: list, test: list, majority: int):
+    """Score every strategy on one held-out block + logistic probability terms."""
     pairs: dict[str, list] = {name: [] for name in STRATEGIES}
     model = train_logistic([(feats, actual) for _i, feats, actual in train])
     brier_terms: list[float] = []
+    prob_pairs: list[tuple[float, int]] = []
     for _i, feats, actual in test:
         for name in STRATEGIES:
             if name == "logistic":
@@ -123,14 +124,55 @@ def _fold_pairs(train: list, test: list, majority: int) -> tuple[dict[str, list]
         prob = _logreg_proba(model, feats)
         if prob is not None:
             brier_terms.append((prob - (1.0 if actual == 1 else 0.0)) ** 2)
-    return pairs, brier_terms
+            prob_pairs.append((prob, actual))
+    return pairs, brier_terms, prob_pairs
 
 
-def _with_brier(metrics: dict, brier_terms: list[float]) -> dict:
+def _calibration(prob_pairs: list, bins: int = 10) -> dict | None:
+    """Reliability table for logistic probabilities (Stage 08, ML-001).
+
+    Ten equal-width probability bins over out-of-sample predictions:
+    per bin the count, mean predicted probability and empirical UP
+    rate, plus the expected calibration error (ECE) — the count-weighted
+    mean gap between the two. ECE near 0 means "when the model says
+    70%, it really happens ~70% of the time"; it says nothing about
+    accuracy itself, which is why both are always reported together.
+    """
+    if not prob_pairs:
+        return None
+    buckets: list[list] = [[] for _ in range(bins)]
+    for prob, actual in prob_pairs:
+        index = min(bins - 1, max(0, int(prob * bins)))
+        buckets[index].append((prob, actual))
+    rows: list[dict] = []
+    ece = 0.0
+    total = len(prob_pairs)
+    for index, bucket in enumerate(buckets):
+        if not bucket:
+            continue
+        mean_prob = sum(prob for prob, _a in bucket) / len(bucket)
+        rate = sum(actual for _p, actual in bucket) / len(bucket)
+        ece += (len(bucket) / total) * abs(mean_prob - rate)
+        rows.append({
+            "bin_low": round(index / bins, 2),
+            "bin_high": round((index + 1) / bins, 2),
+            "count": len(bucket),
+            "mean_prob": round(mean_prob, 4),
+            "empirical_rate": round(rate, 4),
+        })
+    return {
+        "bins_count": len(rows),
+        "expected_calibration_error": round(ece, 4),
+        "bins": rows,
+    }
+
+
+def _with_probability_metrics(metrics: dict, brier_terms: list[float], prob_pairs: list) -> dict:
     metrics = dict(metrics)
     metrics["brier_score"] = (
         round(sum(brier_terms) / len(brier_terms), 4) if brier_terms else None
     )
+    metrics["calibration"] = _calibration(prob_pairs)
     return metrics
 
 
@@ -199,11 +241,14 @@ def evaluate_columns(columns: dict, *, horizon: int = 5, test_fraction: float = 
         if not train or not test:
             raise BaselineError("Не вдалося сформувати навчальну/тестову частини без перетину в часі.")
         majority = _majority(train)
-        pairs, brier_terms = _fold_pairs(train, test, majority)
+        pairs, brier_terms, prob_pairs = _fold_pairs(train, test, majority)
         strategies = {}
         for name in STRATEGIES:
             metrics = _metrics(pairs[name])
-            strategies[name] = _with_brier(metrics, brier_terms) if name == "logistic" else metrics
+            strategies[name] = (
+                _with_probability_metrics(metrics, brier_terms, prob_pairs)
+                if name == "logistic" else metrics
+            )
         test_up = sum(1 for _i, _f, a in test if a == 1)
         return {
             "mode": "split",
@@ -238,6 +283,7 @@ def evaluate_columns(columns: dict, *, horizon: int = 5, test_fraction: float = 
 
     pooled: dict[str, list] = {name: [] for name in STRATEGIES}
     pooled_brier: list[float] = []
+    pooled_prob_pairs: list = []
     fold_reports: list[dict] = []
     cursor = initial
     pooled_test_up = 0
@@ -247,19 +293,24 @@ def evaluate_columns(columns: dict, *, horizon: int = 5, test_fraction: float = 
         test = labeled[cursor:cursor + size]
         train = labeled[:cursor - horizon]
         majority = _majority(train)
-        pairs, brier_terms = _fold_pairs(train, test, majority)
+        pairs, brier_terms, prob_pairs = _fold_pairs(train, test, majority)
         for name in STRATEGIES:
             pooled[name].extend(pairs[name])
         pooled_brier.extend(brier_terms)
+        pooled_prob_pairs.extend(prob_pairs)
         fold_strategies = {}
         for name in STRATEGIES:
             metrics = _metrics(pairs[name])
             if name == "logistic":
-                metrics = _with_brier(metrics, brier_terms)
+                metrics = _with_probability_metrics(metrics, brier_terms, prob_pairs)
             fold_strategies[name] = {
                 "accuracy_pct": metrics["accuracy_pct"],
                 "balanced_accuracy_pct": metrics["balanced_accuracy_pct"],
                 "scored": metrics["scored"],
+                **({"expected_calibration_error":
+                    metrics["calibration"]["expected_calibration_error"]
+                    if metrics.get("calibration") else None}
+                   if name == "logistic" else {}),
             }
         test_up = sum(1 for _i, _f, a in test if a == 1)
         pooled_test_up += test_up
@@ -279,7 +330,10 @@ def evaluate_columns(columns: dict, *, horizon: int = 5, test_fraction: float = 
     strategies = {}
     for name in STRATEGIES:
         metrics = _metrics(pooled[name])
-        strategies[name] = _with_brier(metrics, pooled_brier) if name == "logistic" else metrics
+        strategies[name] = (
+            _with_probability_metrics(metrics, pooled_brier, pooled_prob_pairs)
+            if name == "logistic" else metrics
+        )
     pooled_test_rows = remaining
     return {
         "mode": "walk_forward",

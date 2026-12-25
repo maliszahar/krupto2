@@ -68,6 +68,11 @@
 - runAutoPipeline у App.tsx: кроки за поодинокими snapshot-станами підказки (guideCandles/guideParquetEntries/guideDatasetReady), ноти прогресу в historyNote «крок N/4»; помилка кроку → «Автоматика зупинилася: …» із ручною підказкою. Кнопка .data-guide-auto, disabled при busy.
 - Vitest: повний ланцюжок замокан (backfill×5 → export → build → baselines×2, фінальна нота з momentum/logistic); фейл кроку 1 → зупинка без експорту.
 
+## 0.1.57 — Calibration for ML-001 logistic
+
+- _calibration(prob_pairs, 10 bins): count/mean_prob/empirical_rate + ECE; _fold_pairs повертає prob_pairs; _with_probability_metrics (split + pooled WF) і пофолдний ECE. Нота walk-forward: «Brier …, ECE …».
+- Тести: ідеальне/найгірше калібрування, split+WF інтеграція (сума counts == scored, ECE у [0,1]).
+
 ## Важливі обмеження
 
 - Тільки відкриті Spot REST endpoints; event time для ціни/Bid/Ask не підтверджений.

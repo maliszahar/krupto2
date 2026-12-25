@@ -115,3 +115,31 @@ def test_evaluate_parquet_missing_column_is_honest_baseline_error():
 
     with pytest.raises(BaselineError, match="схеми колонок"):
         evaluate_parquet(_FakeStore(), "BTCUSDT", "1m")
+
+
+def test_calibration_perfect_and_worst_cases():
+    from backend.app.baselines import _calibration
+
+    perfect = [(0.05, 0)] * 19 + [(0.05, 1)] + [(0.95, 1)] * 19 + [(0.95, 0)]
+    cal = _calibration(perfect)
+    assert cal["expected_calibration_error"] == 0.0
+    assert cal["bins_count"] == 2
+    worst = _calibration([(0.9, 0)] * 10)
+    assert worst["expected_calibration_error"] == 0.9
+    assert _calibration([]) is None
+
+
+def test_logistic_report_includes_calibration_split_and_walk_forward():
+    closes = [100.0 + (i % 9) for i in range(400)]
+    report = evaluate_columns(_columns(closes), horizon=5, step_ms=STEP)
+    cal = report["strategies"]["logistic"]["calibration"]
+    assert cal is not None and 0 <= cal["expected_calibration_error"] <= 1
+    assert sum(b["count"] for b in cal["bins"]) == report["strategies"]["logistic"]["scored"]
+
+    closes = [100.0 + (i % 9) for i in range(600)]
+    report = evaluate_columns(_columns(closes), horizon=5, step_ms=STEP, folds=5)
+    cal = report["strategies"]["logistic"]["calibration"]
+    assert cal is not None
+    assert sum(b["count"] for b in cal["bins"]) == report["strategies"]["logistic"]["scored"]
+    assert all(0 <= f["strategies"]["logistic"]["expected_calibration_error"] <= 1
+               for f in report["folds"])

@@ -307,6 +307,11 @@ export type BaselineStrategyResult = {
   balanced_accuracy_pct: number | null;
   confusion: { tp: number; tn: number; fp: number; fn: number };
   brier_score?: number | null;
+  calibration?: {
+    bins_count: number;
+    expected_calibration_error: number;
+    bins: {bin_low: number; bin_high: number; count: number; mean_prob: number; empirical_rate: number}[];
+  } | null;
 };
 export type BaselineFold = {
   fold: number;

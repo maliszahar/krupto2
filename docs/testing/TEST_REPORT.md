@@ -295,3 +295,8 @@ Stage 03 має **TESTED isolated ledger core**, але не інтегрова�
 ## Прогін 2026-12-24 (версія 0.1.56 — автоматичний ланцюжок підготовки даних, Linux sandbox сесії розробки)
 
 За проханням користувача («натискати 1m чи 5m, а решта сама; при помилці писати, що натиснути»): кнопка .data-guide-auto запускає runAutoPipeline — історія (skip якщо є) → Parquet (skip якщо свіжий) → датасет (skip якщо готовий) → бейзлайн+walk-forward; ноти прогресу кроків у historyNote; помилка → «Автоматика зупинилася: …» із ручною підказкою. Vitest: повний прогін замоканого ланцюжка і зупинка на фейлі кроку 1 без експорту. Повний Python 323, Vitest 58, Node 35, build OK.
+
+
+## Прогін 2026-12-24 (версія 0.1.57 — калібрування logistic, Linux sandbox сесії розробки)
+
+Stage 08 ML-001 продовження: _calibration() будує reliability-таблицю (10 бінів: count, mean_prob, empirical_rate) та ECE на out-of-sample ймовірностях; _with_probability_metrics додає calibration у split- і pooled walk-forward звіти logistic, пофолдно — ECE. Нота walk-forward UI показує ECE поруч із Brier. Тести: ідеальне калібрування ECE=0, найгірше 0.9, порожньо→None; split/WF інтеграція (counts==scored). Повний Python 325, Vitest 58, Node 35, build OK.
