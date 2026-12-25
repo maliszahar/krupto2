@@ -820,7 +820,7 @@ describe('0.1.62 topbar cleanup, sidebar settings/logs, auto dataset rebuild', (
     await act(async () => { logsButton.click(); });
     const area = container.querySelector<HTMLTextAreaElement>('.logs-text')!;
     expect(area).toBeTruthy();
-    expect(area.value).toContain('Версія: 0.1.75');
+    expect(area.value).toContain('Версія: 0.1.76');
     expect(area.value).toContain('Самоперевірка:');
     const copyButton = [...container.querySelectorAll<HTMLButtonElement>('button')]
       .find(button => button.textContent?.includes('Копіювати діагностику'))!;
@@ -1230,5 +1230,40 @@ describe('0.1.75 red Logs dot in collapsed sidebar', () => {
     }));
     await renderApp();
     expect(container.querySelector('.sidebar.collapsed .side-alert-dot')).toBeTruthy();
+  });
+});
+
+describe('0.1.76 selfcheck countdown and live guide numbers', () => {
+  it('counts down 30→0, refreshes guide numbers on repeat, shows decimal CPU/RAM', async () => {
+    localStorage.setItem('crypto-ai-scalper.workspace.v1', JSON.stringify({
+      symbol: 'BTCUSDT', interval: '1m', sidebarOpen: true, page: 'Стан системи',
+    }));
+    mockedApi.system.mockResolvedValue({
+      cpu_percent: 4.26, ram_used_gb: 13.37, ram_total_gb: 31.8, disk_free_gb: 94.44, disk_total_gb: 125,
+      gpu: 'NVIDIA RTX', gpu_percent: 42, vram_percent: 58,
+      poll_interval_seconds: 5, stale_after_seconds: 30,
+    });
+    mockedApi.systemSelfcheck.mockResolvedValue({
+      status: 'warn', checked_at: '2026-12-21T10:17:00Z',
+      checks: [{ id: 'dataset', title: 'Датасет даних (DATA-003)', status: 'warn', detail: 'Датасет із прогалинами.', advice: 'Докачайте історію.' }],
+    } as never);
+    await renderApp();
+    expect(container.textContent).toContain('Процесор 4.3%');
+    expect(container.textContent).toContain('13.4 із 32 ГБ');
+    expect(container.querySelector('.selfcheck-auto-note')?.textContent).toContain('через 30 с');
+    mockedApi.historyStatus.mockClear();
+    mockedApi.historyParquetStatus.mockClear();
+    mockedApi.historyDatasetStatus.mockClear();
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(10000); });
+    expect(container.querySelector('.selfcheck-auto-note')?.textContent).toContain('через 20 с');
+    expect(mockedApi.systemSelfcheck).toHaveBeenCalledTimes(1);
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(20000); });
+    expect(mockedApi.systemSelfcheck).toHaveBeenCalledTimes(2);
+    expect(mockedApi.historyStatus).toHaveBeenCalled();
+    expect(mockedApi.historyParquetStatus).toHaveBeenCalled();
+    expect(mockedApi.historyDatasetStatus).toHaveBeenCalled();
+    expect(container.querySelector('.selfcheck-auto-note')?.textContent).toContain('через 30 с');
   });
 });
