@@ -295,6 +295,7 @@ export type DatasetStatusEntry = {
   total_rows: number;
   total_missing_steps: number;
   total_feature_rows: number | null;
+  first_errors?: {symbol: string; issue: string}[];
 };
 export type HistoryDatasetStatus = {
   datasets: DatasetStatusEntry[];

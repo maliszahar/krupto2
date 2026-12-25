@@ -818,7 +818,7 @@ describe('0.1.62 topbar cleanup, sidebar settings/logs, auto dataset rebuild', (
     await act(async () => { logsButton.click(); });
     const area = container.querySelector<HTMLTextAreaElement>('.logs-text')!;
     expect(area).toBeTruthy();
-    expect(area.value).toContain('Версія: 0.1.64');
+    expect(area.value).toContain('Версія: 0.1.65');
     expect(area.value).toContain('Самоперевірка:');
     const copyButton = [...container.querySelectorAll<HTMLButtonElement>('button')]
       .find(button => button.textContent?.includes('Копіювати діагностику'))!;
@@ -922,5 +922,29 @@ describe('0.1.64 topbar corner circle + attention pulses', () => {
     await renderApp();
     expect(container.querySelector('.data-guide-auto')?.className).toContain('pulse-attention');
     expect(container.querySelector('.nav-item.needs-attention')).toBeTruthy();
+  });
+});
+
+describe('0.1.65 failed pairs preserved in logs diagnostics', () => {
+  it('lists pairs Binance rejected during universe collection', async () => {
+    localStorage.setItem('crypto-ai-scalper.workspace.v1', JSON.stringify({
+      symbol: 'BTCUSDT', interval: '1m', sidebarOpen: true, page: 'Стан системи',
+    }));
+    mockedApi.historyBackfill.mockResolvedValue({
+      interval: '1m', results: [], failed: [
+        {symbol: 'XYZUSDT', detail: '429'}, {symbol: 'ABCUSDT', detail: '429'},
+      ], source: 'test',
+    } as never);
+    await renderApp();
+    const allButton = [...container.querySelectorAll<HTMLButtonElement>('button')]
+      .find(button => button.textContent?.includes('Історія всього універсу'))!;
+    expect(allButton).toBeTruthy();
+    await act(async () => { allButton.click(); });
+    const logsButton = [...container.querySelectorAll<HTMLButtonElement>('button')]
+      .find(button => button.textContent?.includes('Логи'))!;
+    await act(async () => { logsButton.click(); });
+    const area = container.querySelector<HTMLTextAreaElement>('.logs-text')!;
+    expect(area.value).toContain('XYZUSDT');
+    expect(area.value).toContain('ABCUSDT');
   });
 });

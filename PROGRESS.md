@@ -114,6 +114,14 @@
 - runAutoPipeline: якщо !guideDatasetReady → await collectHistory('ALL') (бекенд /history/backfill ALL, перший-виграє дедуп у сторі) + universeCollected форсить re-export перед rebuild. Подальші прогони: датасет готовий → усі кроки пропускаються.
 - refresh-circle перенесено з .page-tools у .top-right шапки; .needs-attention на nav-item «Стан системи» при !dataReady; .pulse-attention (attentionPulse) на data-guide-auto/data-guide-now при !guideDatasetReady; keyframes navAttentionPulse.
 
+## 0.1.65 — One-row topbar; paced ALL backfill (no 429 cliff); failures preserved in diagnostics
+
+- Windows 0.1.64: докачка дала лише 50/529 файлів — main.py ALL-цикл без пейсингу, Binance 429 → усі наступні пари failed (note затиралась фінальним auto-текстом).
+- Backend: asyncio.sleep(0.3) між парами в ALL (першу пару без паузи); семантика continues-past-429 збережена (тест незмінний, +1.2с на 5 символах).
+- dataset.status() віддає first_errors з маніфесту; api.ts тип доповнено.
+- Frontend: collectHistory повертає {added,failed} і пише historyFailed; auto фінальна нота попереджає про failedCount; diagnosticsText додає список failed + first_errors датасету.
+- CSS: ≤1500px tracks 44 + pill-text none + padding 20; ≤1100 tracks none + crumb prefix none; .system-widget flex-wrap.
+
 ## Важливі обмеження
 
 - Тільки відкриті Spot REST endpoints; event time для ціни/Bid/Ask не підтверджений.

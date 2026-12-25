@@ -121,7 +121,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         await service.client.close()
 
 
-app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.1.64", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.1.65", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
 logger = logging.getLogger(__name__)
 
@@ -1700,7 +1700,12 @@ async def history_backfill(payload: HistoryBackfillRequest):
         targets = [symbol]
     results: list[dict] = []
     failed: list[dict] = []
-    for target in targets:
+    for index, target in enumerate(targets):
+        if symbol == "ALL" and index:
+            # Пауза між парами (0.1.65): без неї сотні пар миттєво б'ють
+            # у вагу запитів Binance — після ~50 пар приходить 429 і всі
+            # наступні пари падають у failed (Windows 0.1.64: 50/529).
+            await asyncio.sleep(0.3)
         try:
             results.append(await _backfill_symbol(store, target, interval))
         except BinanceRateLimitError as exc:

@@ -281,6 +281,9 @@ def test_build_isolates_series_whose_feature_step_fails(tmp_path, monkeypatch):
     assert "отруєна серія" in by_symbol["ETHUSDT"]["issues"][0]
     assert report["first_errors"][0]["symbol"] == "ETHUSDT"
     assert "отруєна серія" in report["first_errors"][0]["issue"]
+    status_entry = datasets.status()["datasets"][0]
+    assert status_entry["first_errors"][0]["symbol"] == "ETHUSDT"
+    assert "отруєна серія" in status_entry["first_errors"][0]["issue"]
 
     with pytest.raises(DatasetError, match="отруєна серія"):
         datasets.build(["ETHUSDT"], "1m", single=True)

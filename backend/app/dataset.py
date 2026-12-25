@@ -429,6 +429,7 @@ class DatasetStore:
                     "total_rows": raw.get("total_rows"),
                     "total_missing_steps": raw.get("total_missing_steps"),
                     "total_feature_rows": raw.get("total_feature_rows"),
+                    "first_errors": raw.get("first_errors", []),
                 })
         datasets.sort(key=lambda d: str(d.get("built_at") or ""), reverse=True)
         return {"datasets": datasets[:50], "count": len(datasets)}
