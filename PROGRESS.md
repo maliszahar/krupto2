@@ -96,6 +96,12 @@
 - CSS append: .topbar/.top-left/.top-right flex-wrap + height auto/min-height; .sys-track 44px ≤1250, 30px ≤1100, display:none ≤980 (підписи+цифри лишаються), .sys-label повернуто ≤760, префікс крихти ховається ≤680.
 - .system-panel .data-guide/.history-details/.history-block>small — flex-basis 100%.
 
+## 0.1.62 — Auto-rebuild INCOMPLETE dataset; Settings/Logs sidebar-bottom; topbar cleanup
+
+- guideDatasetEntry + guideDatasetReady=(OK|DEGRADED)&&error_count===0; крок 3 показує статус/помилки (!); guideNextAction для датасету → runAutoPipeline («Зробити все автоматично»); runAutoPipeline без змін скіп-логіки, але тепер INCOMPLETE тригерить re-export(stale)+rebuild.
+- sidebar-bottom: Settings→сторінка Налаштування (keep-awake перенесено з systemPanel), ScrollText «Логи» (side-alert-dot при systemAttention) → модалка logs з diagnosticsText (state) + clipboard copy + loadSelfcheck при відкритті.
+- topbar: прибрано icon-btn Допомога та .avatar; pill текст у .topbar-safety-text, ≤760px ховається (лишається ShieldCheck).
+
 ## Важливі обмеження
 
 - Тільки відкриті Spot REST endpoints; event time для ціни/Bid/Ask не підтверджений.

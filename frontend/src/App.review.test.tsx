@@ -356,6 +356,9 @@ describe('history block on dashboard (Stage 07 step 1)', () => {
 
   it('keep-awake toggle persists the preference (0.1.30)', async () => {
     await renderApp();
+    const settingsButton = [...container.querySelectorAll<HTMLButtonElement>('button')]
+      .find(button => button.textContent?.trim() === 'Налаштування')!;
+    await act(async () => { settingsButton.click(); });
     const checkbox = container.querySelector<HTMLInputElement>('.keep-awake-row input[type="checkbox"]');
     expect(checkbox).toBeTruthy();
     expect(container.textContent).toContain('Не давати ПК засинати');
@@ -685,7 +688,7 @@ describe('App data preparation guide stale parquet (0.1.55)', () => {
 
     const guide = container.querySelector('.data-guide')!;
     expect(guide.textContent).toContain('є застарілі');
-    expect(guide.querySelector('.data-guide-now')?.textContent).toBe('Зібрати датасет (1m)');
+    expect(guide.querySelector('.data-guide-now')?.textContent).toBe('Зробити все автоматично');
     const baselineBtn = [...guide.querySelectorAll<HTMLButtonElement>('button')]
       .find(button => button.textContent?.includes('Бейзлайн'))!;
     expect(baselineBtn.disabled).toBe(true);
@@ -798,5 +801,73 @@ describe('App system section navigation + alert badge (0.1.60)', () => {
     expect(container.querySelector('.system-panel')).not.toBeNull();
     expect(container.textContent).toContain('Самоперевірка:');
     expect(container.querySelector('.data-guide')).not.toBeNull();
+  });
+});
+
+describe('0.1.62 topbar cleanup, sidebar settings/logs, auto dataset rebuild', () => {
+  it('drops help button and avatar, wraps pill text, opens logs diagnostics and copies', async () => {
+    await renderApp();
+    expect(container.querySelector('.topbar-safety-text')?.textContent).toContain('БЕЗПЕЧНИЙ РЕЖИМ');
+    expect(container.querySelector('.topbar .avatar')).toBeNull();
+    expect([...container.querySelectorAll('button')].some(button => button.getAttribute('aria-label') === 'Допомога')).toBe(false);
+    Object.defineProperty(navigator, 'clipboard', {value: {writeText: vi.fn(async () => undefined)}, configurable: true});
+    const logsButton = [...container.querySelectorAll<HTMLButtonElement>('button')]
+      .find(button => button.textContent?.includes('Логи'))!;
+    expect(logsButton).toBeTruthy();
+    await act(async () => { logsButton.click(); });
+    const area = container.querySelector<HTMLTextAreaElement>('.logs-text')!;
+    expect(area).toBeTruthy();
+    expect(area.value).toContain('Версія: 0.1.62');
+    expect(area.value).toContain('Самоперевірка:');
+    const copyButton = [...container.querySelectorAll<HTMLButtonElement>('button')]
+      .find(button => button.textContent?.includes('Копіювати діагностику'))!;
+    await act(async () => { copyButton.click(); });
+    expect(container.textContent).toContain('Скопійовано');
+  });
+
+  it('settings button opens the settings page with the keep-awake toggle', async () => {
+    await renderApp();
+    const settingsButton = [...container.querySelectorAll<HTMLButtonElement>('button')]
+      .find(button => button.textContent?.trim() === 'Налаштування')!;
+    expect(settingsButton).toBeTruthy();
+    await act(async () => { settingsButton.click(); });
+    expect(container.querySelector('.settings-panel')).toBeTruthy();
+    expect(container.textContent).toContain('Не давати ПК засинати');
+  });
+
+  it('auto pipeline re-exports stale parquet and rebuilds an INCOMPLETE dataset', async () => {
+    localStorage.setItem('crypto-ai-scalper.workspace.v1', JSON.stringify({
+      symbol: 'BTCUSDT', interval: '1m', sidebarOpen: true, page: 'Стан системи',
+    }));
+    mockedApi.historyStatus.mockResolvedValue({
+      entries: [{symbol: 'BTCUSDT', interval: '1m', candles: 1500, last_open_time_ms: 3, size_bytes: 100, gaps_total: 0, checksum_ok: true, received_count: 1500, expected_count: 1500}],
+      total_candles: 1500, total_bytes: 100, disk_limit_bytes: 536870912,
+      all_checksums_ok: true, supported_intervals: ['1m'], last_error: null,
+    } as never);
+    mockedApi.historyParquetStatus.mockResolvedValue({
+      entries: [{symbol: 'BTCUSDT', interval: '1m', rows: 1500, bytes: 100, sha256: 'x', source_sha256: 'y', exported_at: null, checksum_ok: true, stale: true}],
+      total_rows: 1500, total_bytes: 100, files: 1, stale_files: 1,
+      all_checksums_ok: true, last_error: null,
+    } as never);
+    mockedApi.historyDatasetStatus.mockResolvedValue({
+      datasets: [{dataset_id: 'abc', interval: '1m', as_of_ms: null, built_at: '2026-12-21T10:00:00Z', status: 'INCOMPLETE', series_count: 5, ok_count: 4, degraded_count: 0, invalid_count: 0, error_count: 522, total_rows: 10051, total_missing_steps: 0, total_feature_rows: 9801}],
+      count: 1,
+    } as never);
+    mockedApi.historyParquetExport.mockResolvedValue({
+      interval: '1m', results: [{rows: 1500}], failed: [], skipped: [], source: 'test',
+    } as never);
+    mockedApi.historyDatasetBuild.mockResolvedValue({dataset_id: 'def456', status: 'OK'} as never);
+    await renderApp();
+
+    const guide = container.querySelector('.data-guide')!;
+    expect(guide.textContent).toContain('INCOMPLETE');
+    expect(guide.querySelector('.data-guide-now')?.textContent).toBe('Зробити все автоматично');
+    const autoButton = container.querySelector<HTMLButtonElement>('.data-guide-auto')!;
+    await act(async () => { autoButton.click(); });
+
+    expect(mockedApi.historyBackfill).not.toHaveBeenCalled();
+    expect(mockedApi.historyParquetExport).toHaveBeenCalledWith('ALL', '1m');
+    expect(mockedApi.historyDatasetBuild).toHaveBeenCalledWith('ALL', '1m');
+    expect(container.textContent).toContain('Автоматика завершила всі кроки');
   });
 });

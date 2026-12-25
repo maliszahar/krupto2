@@ -89,3 +89,12 @@
 @media(max-width:980px){.sys-track{display:none}.system-widget{gap:11px}.sys-item{gap:5px}}
 @media(max-width:760px){.sys-label{display:inline}.sys-track{display:none}}
 @media(max-width:680px){.crumb span,.crumb b{display:none}.topbar{padding-left:14px;padding-right:14px;min-height:54px}}
+
+/* 0.1.62: safety pill icon-only when narrow; sidebar settings/logs buttons; logs modal */
+@media(max-width:760px){.topbar-safety-text{display:none}.topbar-safety{padding:5px 8px}}
+.side-alert-dot{margin-left:auto;width:8px;height:8px;border-radius:50%;background:#f5a623;flex:0 0 auto;animation:navAlertPulse 1.6s ease-in-out infinite}
+.settings-panel{padding:15px}
+.settings-note{color:#7e8ba0;font-size:10px;line-height:1.65;margin:12px 0 2px;max-width:600px}
+.logs-modal{width:min(640px,100%)}
+.logs-text{width:100%;height:280px;resize:vertical;background:#0b1018;border:1px solid #2c3b51;border-radius:9px;color:#c9d6ea;font:11px/1.55 'Cascadia Code',Consolas,monospace;padding:11px;margin:14px 0}
+.logs-modal .modal-done{margin-top:0}

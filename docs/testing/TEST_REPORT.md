@@ -320,3 +320,8 @@ Stage 08 ML-001 друга родина: backend/app/forest.py (детермін
 ## Прогін 2026-12-25 (версія 0.1.61 — топбар без накладань, сторінка системи на всю ширину, Linux sandbox сесії розробки)
 
 За скріншотами користувача (0.1.60, вікно на пів екрана): плашка .topbar-safety перекривала HDD-відсоток і підпис BINANCE API; на сторінці системи .data-guide стискалася ліворуч, кнопки історії плавали праворуч. CSS-only фікс: .topbar/.top-left/.top-right отримали flex-wrap (перенос у другий ряд замість накладання), .sys-track 44px (≤1250) → 30px (≤1100) → display:none (≤980; підписи й цифри зберігаються, .sys-label повернуто на ≤760), префікс крихти ховається ≤680px; .system-panel .data-guide/.history-details/.history-block>small — flex-basis:100%. Тести без змін логіки: Python 330, Vitest 60, Node 35, build OK.
+
+
+## Прогін 2026-12-25 (версія 0.1.62 — автоперезбірка датасету, налаштування/логи, чиста шапка, Linux sandbox сесії розробки)
+
+За запитами користувача: (1) guideDatasetReady вимагає статус OK/DEGRADED і error_count=0 (INCOMPLETE з 522 помилковими серіями більше не «готовий»); крок 3 показує статус, «Зараз головне» → runAutoPipeline; тест: stale Parquet + INCOMPLETE → автоматика переекспортовує і перезбирає без backfill (історія є). (2) sidebar-bottom: «Налаштування» (settingsPanel, keep-awake перенесено з панелі системи) і «Логи» (ScrollText + side-alert-dot при systemAttention) → модалка з diagnosticsText (версія 0.1.62, connection, метрики, універс, історія, Parquet, датасет, самоперевірка) і копіюванням у буфер. (3) topbar: видалено кнопку «Допомога» (HelpCircle) і .avatar; текст плашки в .topbar-safety-text, ≤760px — лише іконка щита. Тести: Python 330, Vitest 63, Node 35, build OK.
