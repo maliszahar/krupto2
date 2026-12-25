@@ -259,6 +259,26 @@ class PredictionLogStore:
                 return 0
             return self._append_bodies(bodies)
 
+    def watched_series(self) -> list[tuple[str, str, int]]:
+        """Distinct (symbol, interval, horizon) series ever predicted on.
+
+        The background live loop (0.1.88) watches exactly these series —
+        the user opts a series in by running a live prediction for it
+        once; nothing is watched for a fresh install.
+        """
+        with self._lock:
+            records, _invalid = self._read_records()
+        seen: set[tuple[str, str, int]] = set()
+        for record in records:
+            if not self._is_prediction(record):
+                continue
+            symbol, interval = record.get("symbol"), record.get("interval")
+            if not isinstance(symbol, str) or not isinstance(interval, str):
+                continue
+            horizon = record.get("horizon_bars")
+            seen.add((symbol, interval, horizon if _is_int(horizon) else 5))
+        return sorted(seen)
+
     def status(self) -> dict:
         """Honest counts: predictions, still-pending ones, damaged lines."""
         with self._lock:

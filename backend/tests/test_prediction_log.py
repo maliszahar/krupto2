@@ -141,3 +141,14 @@ def test_prediction_keys_dedup_source(tmp_path):
     keys = store.prediction_keys("BTCUSDT", "1m")
     assert (10, 5, "logistic") in keys
     assert store.prediction_keys("ETHUSDT", "1m") == set()
+
+
+def test_watched_series_are_distinct_series_from_predictions(tmp_path):
+    store = PredictionLogStore(tmp_path)
+    assert store.watched_series() == []
+    store.append_many([_record(bar_index=1), _record(bar_index=2)])
+    store.append_many([_record(bar_index=3, interval="5m", horizon_bars=15)])
+    store.append_many([_pending_record(symbol="ETHUSDT", bar_index=1)])
+    store.resolve_pending(symbol="ETHUSDT", interval="1m", outcomes={1: "UP"})
+    watched = store.watched_series()
+    assert watched == [("BTCUSDT", "1m", 5), ("BTCUSDT", "5m", 15), ("ETHUSDT", "1m", 5)]

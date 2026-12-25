@@ -417,6 +417,7 @@ Windows 0.1.70: нота «read ECONNRESET» + selfcheck [error] checksum mismat
 За трьома зауваженнями користувача: версійний ZIP публікується asset-ом GitHub Release (ім’я GitHub Code→Download ZIP незмінюване — пояснено в README_UA); модалка логів показує знімок проблем і перевірок на момент відкриття (тест: refresh у «ok» після відкриття не стирає warn у модалці та діагностиці); на старті автоповтор самоперевірки через 3 с при відсутньому/не-ok першому звіті з перезапуском відліку (тести: не раніше 3 с, при ok зайвого виклику немає). Python 349, Vitest 89, Node 35, build OK.
 
 
+- 0.1.88: PRED-002 background live loop (per-minute resolve+predict for user-watched series) — Python 385, Vitest 95, Node 35, build OK (sandbox).
 - 0.1.87: stale-Parquet warn threshold by rows behind (≥1000) in selfcheck/guide/panel — Python 382, Vitest 95, Node 35, build OK (sandbox).
 - 0.1.86: live predictions from JSONL history (no Parquet export) — Python 382, Vitest 95, Node 35, build OK (sandbox).
 - 0.1.85: triple-barrier label model (LABEL-001 integration) + step-4 plain-language hints — Python 380, Vitest 94, Node 35, build OK (sandbox).

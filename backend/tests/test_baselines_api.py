@@ -404,3 +404,28 @@ def test_live_history_must_be_bool(baselines_client):
     (report,) = baselines_client([
         _post({"symbol": "BTCUSDT", "interval": "1m", "horizon": 5, "live_history": "yes"})])
     assert report.status_code == 422
+
+
+def test_background_live_cycle_resolves_and_predicts(baselines_client):
+    _seed_history_only(n=300)
+    (report,) = baselines_client([
+        _post({"symbol": "BTCUSDT", "interval": "1m", "horizon": 5, "live_history": True})])
+    assert report.json()["pending_total"] == 5
+
+    _extend_history_only()  # нові свічки лише в історії
+    summary = asyncio.run(main_module._live_cycle_once())
+    assert summary["series"] == 1
+    assert summary["resolved"] == 5
+    assert summary["predicted_new"] == 5
+    status = main_module._get_prediction_log().status()
+    assert status == {"count": 10, "pending": 5, "invalid_lines": 0}
+
+    summary2 = asyncio.run(main_module._live_cycle_once())
+    assert summary2["resolved"] == 0
+    assert summary2["predicted_new"] == 0
+
+
+def test_background_live_cycle_without_series_is_noop(baselines_client):
+    _seed_history_only(n=300)
+    summary = asyncio.run(main_module._live_cycle_once())
+    assert summary == {"series": 0, "resolved": 0, "predicted_new": 0}

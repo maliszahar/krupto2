@@ -112,6 +112,9 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     # AUD-01: SL/TP оцінюються backend-циклом незалежно від відкритої
     # сторінки інтерфейсу (раніше — лише на сторінці гаманця).
     protective_task = asyncio.create_task(_protective_background_loop())
+    # PRED-002 (0.1.88): фоновий live-цикл для серій, де користувач уже
+    # запускав live-прогнози (nested: один прохід на хвилину, без спаму журналу).
+    live_task = asyncio.create_task(_live_prediction_loop())
     raw_main_pid = os.getenv("ELECTRON_MAIN_PID")
     if raw_main_pid is not None:
         try:
@@ -127,6 +130,11 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     try:
         yield
     finally:
+        live_task.cancel()
+        try:
+            await live_task
+        except asyncio.CancelledError:
+            pass
         protective_task.cancel()
         try:
             await protective_task
@@ -141,7 +149,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         await service.client.close()
 
 
-app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.1.87", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.1.88", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
 logger = logging.getLogger(__name__)
 
@@ -1707,6 +1715,57 @@ async def _apply_live_predictions(report: dict, symbol: str, interval: str) -> N
             await asyncio.to_thread(log.status))["pending"]
     except Exception:
         report["pending_total"] = None
+
+
+_LIVE_LOOP_INTERVAL_SECONDS = 60
+_LIVE_HISTORY_MAX_BARS = 50_000
+
+
+async def _live_cycle_once() -> dict:
+    """One background PRED-002 live pass over user-watched series.
+
+    For every (symbol, interval, horizon) ever predicted on, resolve
+    pending predictions whose outcome is now in JSONL history and
+    predict the newest bars — exactly the manual "Live з історії"
+    flow, without the button. Prediction/resolution records are
+    appended; the run journal (PRED-001) is NOT spammed per minute —
+    it continues to record manual evaluation runs only. A failing
+    series never breaks the cycle or the app.
+    """
+    summary = {"series": 0, "resolved": 0, "predicted_new": 0}
+    log = _get_prediction_log()
+    try:
+        series_list = await asyncio.to_thread(log.watched_series)
+    except Exception:
+        return summary
+    store = _get_history_store()
+    for symbol, interval, horizon in series_list:
+        if interval not in HISTORY_INTERVALS_MS:
+            continue
+        try:
+            count = await asyncio.to_thread(store.candle_count, symbol, interval)
+            if not count or count > _LIVE_HISTORY_MAX_BARS:
+                continue
+            report = await asyncio.to_thread(
+                evaluate_history_live_predictions, store, symbol, interval,
+                horizon=horizon)
+            await _apply_live_predictions(report, symbol, interval)
+            summary["series"] += 1
+            summary["resolved"] += int(report.get("resolved") or 0)
+            summary["predicted_new"] += int(report.get("predicted_new") or 0)
+        except Exception:
+            continue
+    return summary
+
+
+async def _live_prediction_loop() -> None:
+    """PRED-002 background loop: one live pass per minute, forever quiet."""
+    while True:
+        try:
+            await _live_cycle_once()
+        except Exception:
+            pass  # наступний цикл повторить; цикл не має права вбити застосунок
+        await asyncio.sleep(_LIVE_LOOP_INTERVAL_SECONDS)
 
 
 @app.post("/api/history/baselines")
