@@ -1,0 +1,30 @@
+name: Publish versioned ZIP
+
+# Версійний ZIP із назвою програми викладається вкладенням релізу GitHub.
+# Спрацьовує від пушу тега v* (напр. v0.1.80): збирає той самий
+# scripts/package_zip.py, що й локальний PACKAGE.bat.
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  publish-zip:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Build versioned ZIP
+        run: python scripts/package_zip.py
+      - name: Attach ZIP to the GitHub release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: Crypto AI Scalper Pro 2 Z ${{ github.ref_name }}
+          files: release/*.zip
+          fail_on_error: true

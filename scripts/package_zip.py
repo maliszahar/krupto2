@@ -8,7 +8,7 @@ import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-APP_NAME = "Crypto AI Scalper Pro  2 Z"
+APP_NAME = "Crypto AI Scalper Pro 2 Z"
 EXCLUDED_DIRS = {
     ".arena", ".git", ".local", ".mypy_cache", ".next", ".pytest_cache",
     ".ruff_cache", ".venv", ".vite", "__pycache__", "coverage", "dist",

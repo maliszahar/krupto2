@@ -206,7 +206,7 @@
 
 ## 0.1.80 — Іменований ZIP-реліз; знімок проблем у логах; стартова перевірка на +3 с
 
-- ZIP: GitHub-архів гілки називає сам (repo+ref), тож версійний файл публікується як asset релізу `v0.1.80`, зібраний `scripts/package_zip.py` (ім’я з `package.json`, корінь усередині — назва програми, без `.venv`/`node_modules`/`dist`/даних користувача). У `README_UA.md` розділ ZIP переписано: Releases або `PACKAGE.bat`, а не Code → Download ZIP.
+- ZIP: GitHub-архів гілки називає сам (repo+ref), тож версійний файл публікується як asset релізу `v0.1.80`, зібраний `scripts/package_zip.py` (ім’я з `package.json`, корінь усередині — назва програми, без `.venv`/`node_modules`/`dist`/даних користувача). Пряме завантаження asset із sandbox недоступне (uploads.github.com), тому asset викладає воркфлоу `.github/workflows/release-zip.yml` при пуші тега `v*`. У `README_UA.md` розділ ZIP переписано: Releases або `PACKAGE.bat`, а не Code → Download ZIP.
 - Логи: `openLogs` знімає `logsProblemSnapshot`/`logsChecksSnapshot` до свіжого selfcheck; модалка, діагностика й «Копіювати тільки помилки» показують знімок із підписом «стан на момент відкриття»; червона крапка лишається живою.
 - Старт: mount-ефект після першого `loadSelfcheck` ставить таймер 3 с; якщо звіт відсутній/не ok (ref останнього звіту), програма сама повторює перевірку й перезапускає 30-с відлік. При «ок» зайвого виклику немає.
 - Тести: Python 349, Vitest 89, Node 35, build OK.
