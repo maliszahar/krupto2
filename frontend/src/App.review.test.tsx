@@ -131,7 +131,7 @@ beforeEach(() => {
     strategies: {
       always_up: { scored: 438, correct: 220, accuracy_pct: 50.23, balanced_accuracy_pct: 50, confusion: { tp: 220, tn: 0, fp: 218, fn: 0 } },
       momentum: { scored: 438, correct: 263, accuracy_pct: 60.05, balanced_accuracy_pct: 60.1, confusion: { tp: 150, tn: 113, fp: 105, fn: 70 } },
-      logistic: { scored: 438, correct: 270, accuracy_pct: 61.64, balanced_accuracy_pct: 61.2, brier_score: 0.238, confusion: { tp: 155, tn: 115, fp: 103, fn: 65 } },
+      logistic: { scored: 438, correct: 270, accuracy_pct: 61.64, balanced_accuracy_pct: 61.2, brier_score: 0.238, advantage_verdict: 'ADVANTAGE_NOT_CONFIRMED', advantage_margin_pct: 3.4, confusion: { tp: 155, tn: 115, fp: 103, fn: 65 } },
     },
   } as never);
   mockedApi.historyDatasetBuild.mockResolvedValue({
@@ -487,6 +487,7 @@ describe('walk-forward button (0.1.42, ML-002)', () => {
     expect(container.textContent).toContain('Walk-forward BTCUSDT (1m, горизонт 5 барів, фолдів 5)');
     expect(container.textContent).toContain('logistic 61.64%');
     expect(container.textContent).toContain('Brier 0.238');
+    expect(container.textContent).toContain('перевагу НЕ підтверджено');
   });
 });
 
@@ -848,7 +849,7 @@ describe('0.1.62 topbar cleanup, sidebar settings/logs, auto dataset rebuild', (
     await act(async () => { logsButton.click(); });
     const area = container.querySelector<HTMLTextAreaElement>('.logs-text')!;
     expect(area).toBeTruthy();
-    expect(area.value).toContain('Версія: 0.1.95');
+    expect(area.value).toContain('Версія: 0.1.96');
     expect(area.value).toContain('Самоперевірка:');
     const copyButton = [...container.querySelectorAll<HTMLButtonElement>('button')]
       .find(button => button.textContent?.includes('Копіювати діагностику'))!;
@@ -1477,6 +1478,13 @@ describe('0.1.84 live predictions (PRED-002 live layer)', () => {
       prediction_log: {count: 468, pending: 5, invalid_lines: 0},
     } as never);
     mockedApi.historyLivePredictions.mockResolvedValue({
+      latest_explanation: {
+        bar_index: 99, probability_up: 0.73, direction: 'UP', bias: 0.11,
+        top: [
+          { feature: 'ret_5', value: 0.012, standardized: 1.2, contribution: 0.42 },
+          { feature: 'vol_z_20', value: -0.8, standardized: -0.9, contribution: -0.18 },
+        ],
+      },
       symbol: 'BTCUSDT', interval: '1m', mode: 'live_predictions', strategy: 'logistic',
       horizon_bars: 5, predicted_new: 5, resolved: 5, pending_total: 5,
       predictions_recorded: 5, journal: {seq: 4, record_id: 'y'},
@@ -1490,6 +1498,8 @@ describe('0.1.84 live predictions (PRED-002 live layer)', () => {
     expect(mockedApi.historyLivePredictions).toHaveBeenCalledWith('BTCUSDT', '1m', 5);
     expect(container.textContent).toContain('нових прогнозів 5 (результат ще не настав)');
     expect(container.textContent).toContain('закрито старих 5');
+    expect(container.textContent).toContain('Найновіший сигнал UP (p↑=0.73)');
+    expect(container.textContent).toContain('ret_5 (+0.42)');
     expect(container.textContent).toContain('Запис у журнал прогнозів: №4');
   });
 });

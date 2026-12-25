@@ -23,6 +23,10 @@
 - `npm run typecheck`, `npm run build`, syntax checks; живий backend у sandbox: health 200, без токена 401, ціни без доступу до Binance — чесний DISCONNECTED/UNAVAILABLE.
 - Binance live, Electron binary/runtime, Windows GUI та installer не перевірені.
 
+## 0.1.96 — ML-004 вердикт + AI-001 пояснення
+
+- Logistic/forest отримують advantage_verdict (accuracy > majority І Brier < 0.25) у split/WF-звітах, журналі та нотах; live-звіт пояснює найновіший сигнал топ-3 внесками ознак у logit.
+
 ## 0.1.95 — LABEL-001: forest-порівняння + свіжість сигналу циклу
 
 - Модель міток рахує forest на тих самих рядках (accuracy/Brier у звіті, журналі та ноті). Paper-цикл відхиляє застарілі прогнози за біржовим часом (`skipped_stale`).

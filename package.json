@@ -1,6 +1,6 @@
 {
   "name": "crypto-ai-scalper-pro-2-z",
-  "version": "0.1.95",
+  "version": "0.1.96",
   "private": true,
   "description": "Українська платформа дослідження крипторинку — лише віртуальна торгівля",
   "main": "desktop/main.cjs",

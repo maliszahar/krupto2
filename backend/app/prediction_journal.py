@@ -49,6 +49,9 @@ def _strategy_summary(metrics: dict) -> dict:
     }
     if metrics.get("brier_score") is not None:
         summary["brier_score"] = metrics["brier_score"]
+    if metrics.get("advantage_verdict") is not None:  # ML-004 (0.1.96)
+        summary["advantage_verdict"] = metrics["advantage_verdict"]
+        summary["advantage_margin_pct"] = metrics.get("advantage_margin_pct")
     calibration = metrics.get("calibration")
     if calibration and calibration.get("expected_calibration_error") is not None:
         summary["expected_calibration_error"] = calibration["expected_calibration_error"]

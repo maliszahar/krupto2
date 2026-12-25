@@ -417,6 +417,7 @@ Windows 0.1.70: нота «read ECONNRESET» + selfcheck [error] checksum mismat
 За трьома зауваженнями користувача: версійний ZIP публікується asset-ом GitHub Release (ім’я GitHub Code→Download ZIP незмінюване — пояснено в README_UA); модалка логів показує знімок проблем і перевірок на момент відкриття (тест: refresh у «ok» після відкриття не стирає warn у модалці та діагностиці); на старті автоповтор самоперевірки через 3 с при відсутньому/не-ok першому звіті з перезапуском відліку (тести: не раніше 3 с, при ok зайвого виклику немає). Python 349, Vitest 89, Node 35, build OK.
 
 
+- 0.1.96: ML-004 advantage verdict (accuracy>majority AND Brier<0.25) in split/WF/journal/notes + AI-001 latest-signal explanation (top-3 logit contributions) — Python 417, Vitest 102, Node 35, build OK (sandbox).
 - 0.1.95: LABEL-001 forest comparison on same rows + paper-cycle stale-signal guard (exchange time) — Python 413, Vitest 102, Node 35, build OK (sandbox).
 - 0.1.94: autonomous paper cycle core (opt-in, watched series → shared buy/sell path, BLOCKED dedupe by bar) — Python 412, Vitest 102, Node 35, build OK (sandbox).
 - 0.1.93: coin statistics page (STAT-001 core: history/parquet/PRED-002/PRED-001 per-coin aggregates, FLAT unscored) — Python 404, Vitest 101, Node 35, build OK (sandbox).

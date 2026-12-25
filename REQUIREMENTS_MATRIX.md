@@ -67,13 +67,13 @@
 | PRED-002 | P0 / 10 | Append-only прогнози з версіями даних/моделі та результатом | IN_PROGRESS | `backend/app/prediction_log.py` (0.1.83): append-only журнал по свічках — модель/версія, імовірність, напрям прогнозу й фактичний результат на горизонті, відбитки даних, SHA-256 цілісність; оцінювач `evaluate_columns_per_bar` (той самий спліт з ембарго), API прапорцем `per_bar_predictions`, підсумок прогону — записом у журналі PRED-001; кнопки/ноти/панель у UI; live-шар (0.1.84): прогнози для останніх свічок із pending-статусом, закриття resolution-записами (UP/DOWN/FLAT), схема v2 зі зворотною сумісністю, дедуплікація, pending у статусі/панелі. live з JSONL-історії без Parquet (0.1.86, прапорець `live_history`, source у журналі); фоновий цикл (0.1.88): раз на хвилину backend сам закриває pending і пише прогнози для серій, увімкнених ручним Live (журнал прогонів — лише ручні запуски, ліміт 50k свічок/серію) |
 | ML-002 | P0 / 11–12 | Chronological Walk-Forward, purging/embargo, no leakage | TESTED | `backend/app/baselines.py::evaluate_columns(folds>=1)` (0.1.42): expanding window, ембарго=horizon перед кожним фолдом, пул і пофолдні метрики, більшість/модель перераховуються без тестових даних. Triple-barrier мітки як розмітка — LABEL-001 (0.1.77 core, 0.1.78 у маніфесті датасету, 0.1.81 журнал прогонів PRED-001 core, IN_PROGRESS) |
 | ML-003 | P0 / 11–12 | Baseline і прості моделі виміряні до складних ML | TESTED | `backend/app/baselines.py` (0.1.41): always_up/majority/momentum/mean_reversion/rsi_rule на причинних ознаках DATA-005, хронологічний спліт+ембарго, accuracy/balanced/confusion; API + кнопка «Бейзлайн». Event-backtester (BACKTEST-001) і walk-forward (ML-002) окремо попереду |
-| ML-004 | P0 / 11–12 | Модель навчена і статус «перевагу не підтверджено» можливий | NOT_STARTED | — |
+| ML-004 | P0 / 11–12 | Модель навчена і статус «перевагу не підтверджено» можливий | IN_PROGRESS | | 0.1.96: advantage_verdict у logistic/forest (split+walk-forward): CONFIRMED лише при accuracy строго > majority І Brier < 0.25; margin у п.п.; поля в журналі PRED-001 та нотах UI |
 | CAL-001 | P0 / 12 | Brier/log-loss/reliability та калібрування тільки поза train | NOT_STARTED | — |
 | STAT-002 | P0 / 12 | Експериментальний реєстр з негативними результатами | NOT_STARTED | — |
 | STAT-003 | P0 / 12 | Вибірковість/multiple testing/CI/незалежний тест враховані | NOT_STARTED | — |
 | SCAN-001 | P0 / 14–15 | Scanner не створює сигналів із випадкових/макетних цін | IN_PROGRESS | 0.1.92: ядро сканера — зміна ціни за ЗАКРИТИМИ свічками (1h/7d/30d) по всьому універсу Binance (`/api/market/scanner`), кнопки періодів в огляді та сторінка «Сканер монет»; сигналу сканер не створює |
 | SCAN-002 | P1 / 15 | Opportunity Score окремий від ймовірності та hard gates | DEFERRED | — |
-| AI-001 | P0 / 14 | Пояснення сигналу лише з реальних ознак/правил | NOT_STARTED | — |
+| AI-001 | P0 / 14 | Пояснення сигналу лише з реальних ознак/правил | IN_PROGRESS | | 0.1.96: latest_explanation у live-звітах — top-3 внески ознак у logit навченої logistic-моделі (weight×standardized); константна модель → null; сегмент у live-нотах UI |
 | FUNNEL-001 | P1 / 15 | «Чому не торгує» має фактичні коди причин | DEFERRED | — |
 | COINSTATS-001 | P0 / 13 | Метрики монет формульні, знаменники/невідоме позначені | NOT_STARTED | — |
 | COINDNA-001 | P1 / 18 | Профіль поведінки із періодом та розміром вибірки | DEFERRED | — |
@@ -118,5 +118,5 @@
 Підсумок нижче генерується та перевіряється `scripts/check_requirements.py`; не редагуйте його вручну.
 
 <!-- generated-requirements-summary:start -->
-**Згенеровано перевіркою:** 101 унікальних ID. IMPLEMENTED 16; TESTED 29; IN_PROGRESS 16; NOT_STARTED 16; DEFERRED 20; BLOCKED 2; VERIFIED 2.
+**Згенеровано перевіркою:** 101 унікальних ID. IMPLEMENTED 16; TESTED 29; IN_PROGRESS 18; NOT_STARTED 14; DEFERRED 20; BLOCKED 2; VERIFIED 2.
 <!-- generated-requirements-summary:end -->

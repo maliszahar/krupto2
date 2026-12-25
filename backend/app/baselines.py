@@ -52,7 +52,7 @@ import math
 from datetime import datetime
 
 from .dataset import EXPECTED_COLUMNS
-from .features import FeatureError, compute_features
+from .features import FEATURE_NAMES, FeatureError, compute_features
 from .history import INTERVALS_MS
 from .logreg import predict as _logreg_predict
 from .logreg import predict_proba as _logreg_proba
@@ -376,7 +376,7 @@ def evaluate_columns(columns: dict, *, horizon: int = 5, test_fraction: float = 
             "test_up_rows": test_up,
             "test_down_rows": len(test) - test_up,
             "train_majority": "UP" if majority == 1 else "DOWN",
-            "strategies": strategies,
+            "strategies": _add_advantage_verdicts(strategies),
             "regime_breakdown": _regime_report(regime_pairs, missing_regimes),
         }
 
@@ -473,10 +473,38 @@ def evaluate_columns(columns: dict, *, horizon: int = 5, test_fraction: float = 
         "test_up_rows": pooled_test_up,
         "test_down_rows": pooled_test_rows - pooled_test_up,
         "train_majority": fold_reports[-1]["train_majority"] if fold_reports else "UP",
-        "strategies": strategies,
+        "strategies": _add_advantage_verdicts(strategies),
         "regime_breakdown": _regime_report(pooled_regime_pairs, pooled_missing_regimes),
         "folds": fold_reports,
     }
+
+
+def _add_advantage_verdicts(strategies: dict) -> dict:
+    """ML-004 (0.1.96): чи бʼє кожна ймовірнісна модель наївні правила?
+
+    ``ADVANTAGE_CONFIRMED`` лише коли accuracy моделі СТРОГО вища за
+    accuracy «завжди більшість класу» на тих самих held-out рядках І
+    Brier < 0.25 (кращі ймовірності, ніж сліпа монета 0.5). Інакше —
+    чесне ``ADVANTAGE_NOT_CONFIRMED``: цифри можуть бути непогані, але
+    перевагу на цих даних не доведено. Без підглядання: majority тут —
+    train-більшість, порахована на тестових рядках як бейзлайн.
+    """
+    majority = strategies.get("majority") or {}
+    majority_accuracy = majority.get("accuracy_pct")
+    for name in ("logistic", "forest"):
+        metrics = strategies.get(name)
+        if not isinstance(metrics, dict):
+            continue
+        accuracy = metrics.get("accuracy_pct")
+        brier = metrics.get("brier_score")
+        margin = (round(accuracy - majority_accuracy, 2)
+                  if accuracy is not None and majority_accuracy is not None else None)
+        confirmed = bool(margin is not None and margin > 0
+                         and brier is not None and brier < 0.25)
+        metrics["advantage_verdict"] = (
+            "ADVANTAGE_CONFIRMED" if confirmed else "ADVANTAGE_NOT_CONFIRMED")
+        metrics["advantage_margin_pct"] = margin
+    return strategies
 
 
 def _strategy_summary(metrics: dict) -> dict:
@@ -488,6 +516,9 @@ def _strategy_summary(metrics: dict) -> dict:
     }
     if "brier_score" in metrics:
         summary["brier_score"] = metrics["brier_score"]
+    if "advantage_verdict" in metrics:  # ML-004 (0.1.96)
+        summary["advantage_verdict"] = metrics["advantage_verdict"]
+        summary["advantage_margin_pct"] = metrics.get("advantage_margin_pct")
     calibration = metrics.get("calibration")
     if calibration:
         summary["expected_calibration_error"] = calibration["expected_calibration_error"]
@@ -704,6 +735,40 @@ def _build_rows(columns: dict, horizon: int, step_ms: int | None) -> dict:
     }
 
 
+def _logistic_explanation(model, feats) -> dict | None:
+    """AI-001 (0.1.96): чому logistic сказав UP/DOWN саме на цій свічці.
+
+    Внески ознак у logit: ``weight_i * standardized_i`` за навченою
+    моделлю (тренувальна статистика). Лише реальні ознаки й реальні
+    ваги — жодних вигаданих «причин». Константна модель (один клас у
+    train) внесків не має → ``None`` чесно.
+    """
+    if feats is None or getattr(model, "constant", None) is not None \
+            or getattr(model, "weights", None) is None:
+        return None
+    contributions = []
+    for name, mean, std, weight in zip(
+            FEATURE_NAMES, model.means, model.stds, model.weights):
+        value = feats.get(name)
+        if value is None:
+            return None
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            return None
+        if not math.isfinite(number):
+            return None
+        standardized = (number - mean) / std if std > 0 else 0.0
+        contributions.append({
+            "feature": name,
+            "value": round(number, 6),
+            "standardized": round(standardized, 4),
+            "contribution": round(weight * standardized, 4),
+        })
+    contributions.sort(key=lambda item: abs(item["contribution"]), reverse=True)
+    return {"bias": round(model.bias, 4), "top": contributions[:3]}
+
+
 def evaluate_columns_live_predictions(columns: dict, *, horizon: int = 5,
                                       test_fraction: float = 0.3,
                                       step_ms: int | None = None) -> dict:
@@ -760,9 +825,21 @@ def evaluate_columns_live_predictions(columns: dict, *, horizon: int = 5,
             "correct": None,
             "resolved": False,
         })
+    explanation = None
+    if predictions:
+        last = predictions[-1]
+        detail = _logistic_explanation(model, features_by_index.get(last["bar_index"]))
+        if detail is not None:
+            explanation = {
+                "bar_index": last["bar_index"],
+                "probability_up": last["predicted_probability_up"],
+                "direction": last["predicted_direction"],
+                **detail,
+            }
     return {
         "mode": "live_predictions",
         "strategy": "logistic",
+        "latest_explanation": explanation,
         "horizon_bars": horizon,
         "rows_total": n,
         "labeled_rows": len(labeled),

@@ -394,6 +394,8 @@ export type BaselineStrategyResult = {
   balanced_accuracy_pct: number | null;
   confusion: { tp: number; tn: number; fp: number; fn: number };
   brier_score?: number | null;
+  advantage_verdict?: string;
+  advantage_margin_pct?: number | null;
   calibration?: {
     bins_count: number;
     expected_calibration_error: number;
@@ -514,6 +516,13 @@ export type LivePredictionsReport = {
   pending_total?: number | null;
   prediction_log_error?: string;
   resolution_error?: string;
+  latest_explanation?: {
+    bar_index: number;
+    probability_up: number;
+    direction: string;
+    bias: number;
+    top: { feature: string; value: number; standardized: number; contribution: number }[];
+  } | null;
   source?: string;
   journal?: {seq: number; record_id: string};
   journal_error?: string;

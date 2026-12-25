@@ -242,3 +242,80 @@ def test_horizon_comparison_reports_per_horizon_errors_and_validates_input():
         evaluate_columns_horizons(_columns(closes), horizons=(0,), folds=3)
     with pytest.raises(BaselineError, match="фолдів"):
         evaluate_columns_horizons(_columns(closes), horizons=(5,), folds=13)
+
+
+def _trend_closes(segments=5, per_segment=60):
+    closes = []
+    price = 1000.0
+    for segment in range(segments):
+        step = 1.0 if segment % 2 == 0 else -1.0
+        for _ in range(per_segment):
+            price += step
+            closes.append(price)
+    return closes
+
+
+def test_advantage_verdict_not_confirmed_when_majority_ties():
+    # Монотонний ряд: majority = 100%, моделі ніде взяти перевагу —
+    # чесний вердикт "не підтверджено", навіть за accuracy 100%.
+    from backend.app.baselines import evaluate_columns as _evaluate
+
+    report = _evaluate(_columns([100.0 + i for i in range(300)]), horizon=5, step_ms=STEP)
+    logistic = report["strategies"]["logistic"]
+    assert logistic["advantage_verdict"] == "ADVANTAGE_NOT_CONFIRMED"
+    assert logistic["advantage_margin_pct"] == 0.0
+
+
+def test_advantage_verdict_confirmed_on_learnable_trend():
+    from backend.app.baselines import evaluate_columns as _evaluate
+
+    report = _evaluate(_columns(_trend_closes()), horizon=5, step_ms=STEP)
+    logistic = report["strategies"]["logistic"]
+    assert logistic["advantage_verdict"] == "ADVANTAGE_CONFIRMED"
+    assert logistic["advantage_margin_pct"] > 0
+    assert logistic["brier_score"] < 0.25
+    # walk-forward шлях теж несе вердикт (пул по фолдах)
+    wf = _evaluate(_columns(_trend_closes()), horizon=5, step_ms=STEP, folds=3)
+    assert wf["strategies"]["logistic"]["advantage_verdict"] in (
+        "ADVANTAGE_CONFIRMED", "ADVANTAGE_NOT_CONFIRMED")
+    assert wf["strategies"]["forest"]["advantage_verdict"] in (
+        "ADVANTAGE_CONFIRMED", "ADVANTAGE_NOT_CONFIRMED")
+
+
+def test_live_explanation_uses_real_contributions():
+    from backend.app.baselines import evaluate_columns_live_predictions
+    from backend.app.features import FEATURE_NAMES
+
+    report = evaluate_columns_live_predictions(
+        _columns(_trend_closes()), horizon=5, step_ms=STEP)
+    explanation = report["latest_explanation"]
+    assert explanation is not None
+    assert explanation["direction"] in ("UP", "DOWN")
+    assert explanation["probability_up"] == report["predictions"][-1]["predicted_probability_up"]
+    top = explanation["top"]
+    assert 1 <= len(top) <= 3
+    magnitudes = [abs(item["contribution"]) for item in top]
+    assert magnitudes == sorted(magnitudes, reverse=True)
+    assert all(item["feature"] in FEATURE_NAMES for item in top)
+
+    # Константна модель (один клас у train) пояснення не має — чесно None.
+    constant = evaluate_columns_live_predictions(
+        _columns([100.0 + i for i in range(300)]), horizon=5, step_ms=STEP)
+    assert constant["latest_explanation"] is None
+
+
+def test_journal_baseline_record_carries_verdict():
+    from backend.app.prediction_journal import build_baseline_record
+
+    metrics = {
+        "scored": 10, "correct": 8, "accuracy_pct": 80.0,
+        "balanced_accuracy_pct": 79.0, "brier_score": 0.16,
+        "advantage_verdict": "ADVANTAGE_CONFIRMED", "advantage_margin_pct": 20.0,
+    }
+    report = {
+        "symbol": "BTCUSDT", "interval": "1m", "mode": "split", "horizon_bars": 5,
+        "strategies": {"logistic": dict(metrics), "majority": dict(metrics)},
+    }
+    record = build_baseline_record(report, app_version="0.1.96")
+    assert record["strategies"]["logistic"]["advantage_verdict"] == "ADVANTAGE_CONFIRMED"
+    assert record["strategies"]["logistic"]["advantage_margin_pct"] == 20.0
