@@ -23,6 +23,10 @@
 - `npm run typecheck`, `npm run build`, syntax checks; живий backend у sandbox: health 200, без токена 401, ціни без доступу до Binance — чесний DISCONNECTED/UNAVAILABLE.
 - Binance live, Electron binary/runtime, Windows GUI та installer не перевірені.
 
+## 0.1.86 — Live-прогнози з історії без Parquet
+
+- Live бере колонки напряму з JSONL-історії (графік дописує постійно): нові прогнози й закриття pending без ручного експорту; відбиток — SHA-256 файлу історії, поле source у журналі прогонів.
+
 ## 0.1.85 — Модель міток: logistic передбачає TP-first проти SL-first
 
 - Оцінювач на причинних ознаках, спліт з ембарго-вертикаллю (30), TIMEOUT/AMBIGUOUS поза навчанням; кнопка «Модель»/«Модель міток» + запис у журнал прогонів. У підказці кроку 4 — пояснення кожної кнопки простими словами.

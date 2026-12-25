@@ -49,6 +49,7 @@ forecast distances instead of at one arbitrary horizon.
 from __future__ import annotations
 
 import math
+from datetime import datetime
 
 from .dataset import EXPECTED_COLUMNS
 from .features import FeatureError, compute_features
@@ -975,6 +976,7 @@ def evaluate_parquet_live_predictions(parquet_store: ParquetStore, symbol: str, 
     return {
         "symbol": symbol,
         "interval": interval,
+        "source": "parquet",
         **_parquet_fingerprints(parquet_store, symbol, interval),
         **report,
     }
@@ -992,5 +994,89 @@ def evaluate_parquet_triple_barrier_model(parquet_store: ParquetStore, symbol: s
         "symbol": symbol,
         "interval": interval,
         **_parquet_fingerprints(parquet_store, symbol, interval),
+        **report,
+    }
+
+
+def _history_received_at(value):
+    """ISO-рядок із JSONL-історії → datetime (як у Parquet-експорті); інше — як є."""
+    if isinstance(value, str):
+        try:
+            return datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError:
+            return value
+    return value
+
+
+def _load_history_columns(history_store, symbol: str, interval: str) -> dict:
+    """Columns straight from the JSONL history (chart keeps appending there).
+
+    Mirrors the Parquet exporter conversions; rows are sorted by open
+    time with first-wins de-duplication, like the store itself.
+    """
+    if interval not in INTERVALS_MS:
+        raise BaselineError(f"Непідтримуваний інтервал: {interval!r}.")
+    records = history_store.read_records(symbol, interval)
+    if not records:
+        raise BaselineError(
+            f"Немає збережених свічок {symbol} {interval} в історії (JSONL). "
+            "Спершу натисніть «Історія основних 5 монет» або «Оновити історію».")
+    by_open: dict[int, dict] = {}
+    for record in records:
+        try:
+            open_time = int(record["open_time_ms"])
+        except (KeyError, TypeError, ValueError) as exc:
+            raise BaselineError(f"Пошкоджений запис історії {symbol} {interval}: {exc}") from exc
+        by_open.setdefault(open_time, record)
+    ordered = [by_open[key] for key in sorted(by_open)]
+
+    def numbers(name: str) -> list[float]:
+        values = []
+        for record in ordered:
+            try:
+                values.append(float(record[name]))
+            except (KeyError, TypeError, ValueError) as exc:
+                raise BaselineError(
+                    f"Нечислове поле {name} у записі історії {symbol} {interval}: {exc}") from exc
+        return values
+
+    def integers(name: str) -> list[int]:
+        values = []
+        for record in ordered:
+            try:
+                values.append(int(record[name]))
+            except (KeyError, TypeError, ValueError) as exc:
+                raise BaselineError(
+                    f"Неціле поле {name} у записі історії {symbol} {interval}: {exc}") from exc
+        return values
+
+    return {
+        "open_time_ms": integers("open_time_ms"),
+        "close_time_ms": integers("close_time_ms"),
+        "open": numbers("open"),
+        "high": numbers("high"),
+        "low": numbers("low"),
+        "close": numbers("close"),
+        "volume": numbers("volume"),
+        "received_at": [_history_received_at(r.get("received_at")) for r in ordered],
+    }
+
+
+def evaluate_history_live_predictions(history_store, symbol: str, interval: str,
+                                      *, horizon: int = 5) -> dict:
+    """Live predictions straight from JSONL history — no Parquet export needed."""
+    columns = _load_history_columns(history_store, symbol, interval)
+    report = evaluate_columns_live_predictions(
+        columns, horizon=horizon, step_ms=INTERVALS_MS[interval])
+    try:
+        sha256 = history_store.file_sha256(symbol, interval)
+    except Exception:
+        sha256 = None
+    return {
+        "symbol": symbol,
+        "interval": interval,
+        "source": "history",
+        "data_sha256": sha256,
+        "source_sha256": sha256,
         **report,
     }

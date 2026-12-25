@@ -141,6 +141,7 @@ def build_live_record(report: dict, *, app_version=None) -> dict:
     """Journal payload for one live-prediction run (PRED-002 live layer)."""
     record = _common(report, "live_predictions", app_version)
     record.update({
+        "source": report.get("source"),
         "mode": report.get("mode", "live_predictions"),
         "strategy": report.get("strategy"),
         "horizon_bars": report.get("horizon_bars"),

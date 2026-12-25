@@ -29,6 +29,7 @@ vi.mock('./lib/api', async importOriginal => {
       historyTripleBarrier: vi.fn(),
       historyPerBarPredictions: vi.fn(),
       historyLivePredictions: vi.fn(),
+      historyLiveFromHistory: vi.fn(),
       historyTripleBarrierModel: vi.fn(),
       walletStatus: vi.fn(),
       walletSell: vi.fn(),
@@ -840,7 +841,7 @@ describe('0.1.62 topbar cleanup, sidebar settings/logs, auto dataset rebuild', (
     await act(async () => { logsButton.click(); });
     const area = container.querySelector<HTMLTextAreaElement>('.logs-text')!;
     expect(area).toBeTruthy();
-    expect(area.value).toContain('Версія: 0.1.85');
+    expect(area.value).toContain('Версія: 0.1.86');
     expect(area.value).toContain('Самоперевірка:');
     const copyButton = [...container.querySelectorAll<HTMLButtonElement>('button')]
       .find(button => button.textContent?.includes('Копіювати діагностику'))!;
@@ -1513,5 +1514,27 @@ describe('0.1.85 triple-barrier model + guide button hints (LABEL-001 model)', (
     expect(container.textContent).toContain('влучень 40 з 80 (50%)');
     expect(container.textContent).toContain('таймаут/неоднозначні (5 рядків) у навчання не ввійшли');
     expect(container.textContent).toContain('Запис у журнал прогнозів: №7');
+  });
+});
+
+
+describe('0.1.86 live predictions from history (PRED-002, no Parquet export)', () => {
+  it('records live predictions straight from JSONL history', async () => {
+    localStorage.setItem('crypto-ai-scalper.workspace.v1', JSON.stringify({
+      symbol: 'BTCUSDT', interval: '1m', sidebarOpen: true, page: 'Стан системи',
+    }));
+    mockedApi.historyLiveFromHistory.mockResolvedValue({
+      symbol: 'BTCUSDT', interval: '1m', mode: 'live_predictions', strategy: 'logistic',
+      horizon_bars: 5, source: 'history', predicted_new: 5, resolved: 5, pending_total: 5,
+      predictions_recorded: 5, journal: {seq: 8, record_id: 'w'},
+    } as never);
+    await renderApp();
+    const button = [...container.querySelectorAll<HTMLButtonElement>('button')]
+      .find(candidate => candidate.textContent?.includes('Live з історії') && !candidate.closest('.data-guide'))!;
+    await act(async () => { button.click(); });
+    expect(mockedApi.historyLiveFromHistory).toHaveBeenCalledWith('BTCUSDT', '1m', 5);
+    expect(container.textContent).toContain('Live-прогнози з історії BTCUSDT');
+    expect(container.textContent).toContain('нових прогнозів 5 (результат ще не настав)');
+    expect(container.textContent).toContain('Запис у журнал прогнозів: №8');
   });
 });

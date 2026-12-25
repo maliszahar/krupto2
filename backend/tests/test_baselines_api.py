@@ -349,3 +349,58 @@ def test_triple_barrier_model_must_be_bool(baselines_client):
     (report,) = baselines_client([
         _post({"symbol": "BTCUSDT", "interval": "1m", "horizon": 5, "triple_barrier_model": "yes"})])
     assert report.status_code == 422
+
+
+def _seed_history_only(n=300):
+    store = main_module._get_history_store()
+    candles = [{
+        "open_time_ms": BASE + i * STEP,
+        "close_time_ms": BASE + i * STEP + STEP - 1,
+        "open": "99", "high": str(101 + i), "low": "95",
+        "close": str(100 + i), "volume": str(10 + (i % 5)),
+    } for i in range(n)]
+    store.append_candles("BTCUSDT", "1m", candles, received_at=RECEIVED)
+
+
+def _extend_history_only(n_from=300, n_to=312):
+    store = main_module._get_history_store()
+    candles = [{
+        "open_time_ms": BASE + i * STEP,
+        "close_time_ms": BASE + i * STEP + STEP - 1,
+        "open": "99", "high": str(101 + i), "low": "95",
+        "close": str(100 + i), "volume": str(10 + (i % 5)),
+    } for i in range(n_from, n_to)]
+    store.append_candles("BTCUSDT", "1m", candles, received_at=RECEIVED)
+
+
+def test_live_from_history_without_parquet_export(baselines_client):
+    _seed_history_only(n=300)  # жодного експорту в Parquet
+    (report, status) = baselines_client([
+        _post({"symbol": "BTCUSDT", "interval": "1m", "horizon": 5, "live_history": True}),
+        ("GET", "/api/predictions/status", {"headers": AUTH}),
+    ])
+    assert report.status_code == 200, report.text
+    body = report.json()
+    assert body["mode"] == "live_predictions"
+    assert body["source"] == "history"
+    assert body["predicted_new"] == 5
+    assert body["pending_total"] == 5
+    assert body["data_sha256"]  # відбиток JSONL-файлу історії
+    record = status.json()["records"][0]
+    assert record["kind"] == "live_predictions"
+    assert record["source"] == "history"
+
+    _extend_history_only()  # нові свічки лише в історії, без експорту
+    (report2,) = baselines_client([
+        _post({"symbol": "BTCUSDT", "interval": "1m", "horizon": 5, "live_history": True})])
+    body2 = report2.json()
+    assert body2["resolved"] == 5
+    assert body2["predicted_new"] == 5
+    assert body2["pending_total"] == 5
+
+
+def test_live_history_must_be_bool(baselines_client):
+    _seed_history_only(n=300)
+    (report,) = baselines_client([
+        _post({"symbol": "BTCUSDT", "interval": "1m", "horizon": 5, "live_history": "yes"})])
+    assert report.status_code == 422

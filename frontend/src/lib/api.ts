@@ -443,6 +443,7 @@ export type LivePredictionsReport = {
   pending_total?: number | null;
   prediction_log_error?: string;
   resolution_error?: string;
+  source?: string;
   journal?: {seq: number; record_id: string};
   journal_error?: string;
 };
@@ -619,6 +620,9 @@ export const api = {
   historyLivePredictions: (symbol:string, interval:string, horizon=5) =>
     post<LivePredictionsReport>('/api/history/baselines',
       {symbol, interval, horizon, live_predictions: true}),
+  historyLiveFromHistory: (symbol:string, interval:string, horizon=5) =>
+    post<LivePredictionsReport>('/api/history/baselines',
+      {symbol, interval, horizon, live_history: true}),
   historyTripleBarrierModel: (symbol:string, interval:string) =>
     post<TripleBarrierModelReport>('/api/history/baselines',
       {symbol, interval, horizon: 5, triple_barrier_model: true}),
