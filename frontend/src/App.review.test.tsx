@@ -22,6 +22,7 @@ vi.mock('./lib/api', async importOriginal => {
       price: vi.fn(),
       systemSelfcheck: vi.fn(),
       historyDatasetStatus: vi.fn(),
+      predictionJournalStatus: vi.fn(),
       historyDatasetBuild: vi.fn(),
       historyBaselines: vi.fn(),
       historyHorizonComparison: vi.fn(),
@@ -110,6 +111,7 @@ beforeEach(() => {
     interval: '1m', results: [], failed: [], skipped: [], source: 'test',
   } as never);
   mockedApi.historyDatasetStatus.mockResolvedValue({datasets: [], count: 0} as never);
+  mockedApi.predictionJournalStatus.mockResolvedValue({count: 0, invalid_lines: 0, records: []} as never);
   mockedApi.historyBaselines.mockResolvedValue({
     mode: 'walk_forward', folds_count: 5, folds: [],
     symbol: 'BTCUSDT', interval: '1m', horizon_bars: 5, rows_total: 1500,
@@ -834,7 +836,7 @@ describe('0.1.62 topbar cleanup, sidebar settings/logs, auto dataset rebuild', (
     await act(async () => { logsButton.click(); });
     const area = container.querySelector<HTMLTextAreaElement>('.logs-text')!;
     expect(area).toBeTruthy();
-    expect(area.value).toContain('Версія: 0.1.80');
+    expect(area.value).toContain('Версія: 0.1.81');
     expect(area.value).toContain('Самоперевірка:');
     const copyButton = [...container.querySelectorAll<HTMLButtonElement>('button')]
       .find(button => button.textContent?.includes('Копіювати діагностику'))!;
@@ -1372,5 +1374,33 @@ describe('0.1.80 startup recheck at +3s and logs problem snapshot', () => {
     expect(problems.textContent).toContain('Датасет із прогалинами.');
     const area = container.querySelector<HTMLTextAreaElement>('.logs-text')!;
     expect(area.value).toContain('[warn] Датасет даних (DATA-003): Датасет із прогалинами.');
+  });
+});
+
+describe('0.1.81 prediction journal (PRED-001 core)', () => {
+  it('shows journal count in the panel and the record number in the baseline note', async () => {
+    localStorage.setItem('crypto-ai-scalper.workspace.v1', JSON.stringify({
+      symbol: 'BTCUSDT', interval: '1m', sidebarOpen: true, page: 'Стан системи',
+    }));
+    mockedApi.predictionJournalStatus.mockResolvedValue({
+      count: 5, invalid_lines: 0,
+      records: [{seq: 5, record_id: 'abc', kind: 'baseline_run', symbol: 'BTCUSDT', interval: '1m'}],
+    } as never);
+    mockedApi.historyBaselines.mockResolvedValue({
+      symbol: 'BTCUSDT', interval: '1m', horizon_bars: 5, test_rows: 100,
+      data_sha256: 'beef', source_sha256: 'cafe',
+      journal: {seq: 5, record_id: 'abc'},
+      strategies: {
+        momentum: {scored: 100, correct: 60, accuracy_pct: 60.05, balanced_accuracy_pct: 60, confusion: {tp: 30, tn: 30, fp: 20, fn: 20}},
+        always_up: {scored: 100, correct: 50, accuracy_pct: 50.23, balanced_accuracy_pct: 50, confusion: {tp: 50, tn: 0, fp: 50, fn: 0}},
+      },
+    } as never);
+    await renderApp();
+    expect(container.textContent).toContain('Журнал прогнозів: 5 записів');
+    const button = [...container.querySelectorAll<HTMLButtonElement>('button')]
+      .find(candidate => candidate.textContent?.includes('Бейзлайн') && !candidate.closest('.data-guide'))!;
+    await act(async () => { button.click(); });
+    expect(container.textContent).toContain('Запис у журнал прогнозів: №5');
+    expect(mockedApi.predictionJournalStatus).toHaveBeenCalled();
   });
 });

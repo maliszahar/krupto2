@@ -370,6 +370,8 @@ export type BaselineHorizonComparisonReport = {
   folds_count: number;
   horizons: number[];
   comparisons: BaselineHorizonComparisonEntry[];
+  journal?: {seq: number; record_id: string};
+  journal_error?: string;
 };
 export type TripleBarrierSummary = {
   version: string;
@@ -385,6 +387,22 @@ export type TripleBarrierSummary = {
 export type TripleBarrierReport = TripleBarrierSummary & {
   symbol: string;
   interval: string;
+  journal?: {seq: number; record_id: string};
+  journal_error?: string;
+};
+export type PredictionJournalRecord = {
+  seq: number;
+  record_id: string;
+  kind: string;
+  symbol?: string;
+  interval?: string;
+  recorded_at?: string;
+  [key: string]: unknown;
+};
+export type PredictionJournalStatus = {
+  count: number;
+  invalid_lines: number;
+  records: PredictionJournalRecord[];
 };
 export type BaselineReport = {
   mode?: string;
@@ -404,6 +422,8 @@ export type BaselineReport = {
   test_down_rows: number;
   train_majority: string;
   strategies: Record<string, BaselineStrategyResult>;
+  journal?: {seq: number; record_id: string};
+  journal_error?: string;
 };
 export type HistoryBackfillResult = {
   interval: string;
@@ -511,6 +531,7 @@ export const api = {
     post<HistoryBackfillResult>('/api/history/backfill', {symbol, interval}),
   historyParquetStatus: () => get<HistoryParquetStatus>('/api/history/parquet/status'),
   historyDatasetStatus: () => get<HistoryDatasetStatus>('/api/history/dataset/status'),
+  predictionJournalStatus: () => get<PredictionJournalStatus>('/api/predictions/status'),
   historyDatasetBuild: (symbol:string, interval:string) =>
     post<DatasetReport>('/api/history/dataset', {symbol, interval, as_of: null}),
   historyBaselines: (symbol:string, interval:string, horizon=5, folds=0) =>

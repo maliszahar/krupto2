@@ -1,0 +1,208 @@
+"""Append-only prediction journal (Stage 08, PRED-001 core).
+
+Every successful baseline / walk-forward / horizon / triple-barrier
+evaluation through the API appends one immutable record: what was
+measured (strategy summaries), on which exact data (Parquet SHA-256
+fingerprints pinned by the verified loader), with which app version.
+Records are never edited or deleted by the app; there is deliberately
+no update/delete API. Each record carries a content fingerprint
+(SHA-256 over the canonical record including its sequence number), and
+appending refuses to continue on a journal with damaged lines instead
+of silently extending a broken history.
+
+This is the journal of *evaluation runs*. Per-bar live predictions
+with realised outcomes (PRED-002 completion) build on these records
+in later stages; nothing here is a trading signal.
+"""
+from __future__ import annotations
+
+import copy
+import hashlib
+import json
+import os
+import threading
+from datetime import datetime, timezone
+from pathlib import Path
+
+JOURNAL_VERSION = "prediction-journal-v1"
+_MAX_STATUS_RECORDS = 50
+
+
+class PredictionJournalError(ValueError):
+    """The journal cannot be written or verified honestly."""
+
+
+def _canonical(value: dict) -> str:
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+def _fingerprint(record_without_id: dict) -> str:
+    return hashlib.sha256(_canonical(record_without_id).encode("utf-8")).hexdigest()
+
+
+def _strategy_summary(metrics: dict) -> dict:
+    summary = {
+        "scored": metrics.get("scored"),
+        "correct": metrics.get("correct"),
+        "accuracy_pct": metrics.get("accuracy_pct"),
+        "balanced_accuracy_pct": metrics.get("balanced_accuracy_pct"),
+    }
+    if metrics.get("brier_score") is not None:
+        summary["brier_score"] = metrics["brier_score"]
+    calibration = metrics.get("calibration")
+    if calibration and calibration.get("expected_calibration_error") is not None:
+        summary["expected_calibration_error"] = calibration["expected_calibration_error"]
+    return summary
+
+
+def _common(report: dict, kind: str, app_version) -> dict:
+    return {
+        "journal_version": JOURNAL_VERSION,
+        "kind": kind,
+        "symbol": report.get("symbol"),
+        "interval": report.get("interval"),
+        "app_version": app_version,
+        "data_sha256": report.get("data_sha256"),
+        "source_sha256": report.get("source_sha256"),
+    }
+
+
+def build_baseline_record(report: dict, *, app_version=None) -> dict:
+    """Journal payload for one split / walk-forward baseline report."""
+    record = _common(report, "baseline_run", app_version)
+    record.update({
+        "mode": report.get("mode", "split"),
+        "horizon_bars": report.get("horizon_bars"),
+        "folds_count": report.get("folds_count", 0),
+        "rows_total": report.get("rows_total"),
+        "labeled_rows": report.get("labeled_rows"),
+        "test_rows": report.get("test_rows"),
+        "train_majority": report.get("train_majority"),
+        "strategies": {
+            name: _strategy_summary(metrics)
+            for name, metrics in (report.get("strategies") or {}).items()
+        },
+    })
+    return record
+
+
+def build_horizon_record(report: dict, *, app_version=None) -> dict:
+    """Journal payload for one horizon-comparison report."""
+    record = _common(report, "horizon_comparison", app_version)
+    record.update({
+        "mode": report.get("mode"),
+        "folds_count": report.get("folds_count"),
+        "horizons": copy.deepcopy(report.get("horizons")),
+        "comparisons": copy.deepcopy(report.get("comparisons")),
+    })
+    return record
+
+
+def build_labels_record(report: dict, *, app_version=None) -> dict:
+    """Journal payload for one triple-barrier labeling summary."""
+    record = _common(report, "triple_barrier_labels", app_version)
+    record.update({
+        "labels_version": report.get("version"),
+        "tp_mult": report.get("tp_mult"),
+        "sl_mult": report.get("sl_mult"),
+        "vertical_bars": report.get("vertical_bars"),
+        "rows_total": report.get("rows_total"),
+        "labeled_rows": report.get("labeled_rows"),
+        "counts": copy.deepcopy(report.get("counts")),
+        "counts_pct": copy.deepcopy(report.get("counts_pct")),
+        "excluded": copy.deepcopy(report.get("excluded")),
+    })
+    return record
+
+
+class PredictionJournalStore:
+    """Append-only JSONL journal under ``<data_dir>/prediction_journal/``."""
+
+    def __init__(self, data_dir: str | Path) -> None:
+        self._path = Path(data_dir).expanduser() / "prediction_journal" / "journal.jsonl"
+        self._lock = threading.Lock()
+
+    @property
+    def path(self) -> Path:
+        return self._path
+
+    def _read_records(self) -> tuple[list[dict], int]:
+        """Valid records in order + count of damaged lines."""
+        if not self._path.exists():
+            return [], 0
+        records: list[dict] = []
+        invalid = 0
+        lines = self._path.read_text(encoding="utf-8").splitlines()
+        for line in lines:
+            if not line.strip():
+                invalid += 1
+                continue
+            try:
+                record = json.loads(line)
+            except ValueError:
+                invalid += 1
+                continue
+            if not isinstance(record, dict) or not self._record_valid(record):
+                invalid += 1
+                continue
+            if record.get("seq") != len(records) + 1:
+                invalid += 1
+                continue
+            records.append(record)
+        return records, invalid
+
+    @staticmethod
+    def _record_valid(record: dict) -> bool:
+        record_id = record.get("record_id")
+        if not isinstance(record_id, str) or not record_id:
+            return False
+        if not isinstance(record.get("seq"), int) or isinstance(record.get("seq"), bool):
+            return False
+        body = {key: value for key, value in record.items() if key != "record_id"}
+        try:
+            return _fingerprint(body) == record_id
+        except (TypeError, ValueError):
+            return False
+
+    def append(self, record: dict) -> dict:
+        """Append one record; returns the stored record with seq/record_id.
+
+        Refuses (PredictionJournalError) when the record is malformed or
+        the existing journal already contains damaged lines.
+        """
+        if not isinstance(record, dict):
+            raise PredictionJournalError("Запис журналу прогнозів має бути об’єктом.")
+        for field in ("kind", "symbol", "interval"):
+            if not isinstance(record.get(field), str) or not record.get(field):
+                raise PredictionJournalError(
+                    f"Запис журналу прогнозів: обов’язкове поле {field} відсутнє або не текст.")
+        try:
+            stored_body = json.loads(_canonical(record))
+        except (TypeError, ValueError) as exc:
+            raise PredictionJournalError(
+                f"Запис журналу прогнозів не серіалізується в JSON: {exc}") from exc
+        with self._lock:
+            records, invalid = self._read_records()
+            if invalid:
+                raise PredictionJournalError(
+                    f"Журнал прогнозів містить пошкоджені рядки ({invalid}) — "
+                    "дописування зупинено, щоб не подовжувати биту історію. "
+                    "Надішліть цей текст розробнику.")
+            stored_body["seq"] = len(records) + 1
+            stored_body["recorded_at"] = datetime.now(timezone.utc).isoformat()
+            stored = {**stored_body, "record_id": _fingerprint(stored_body)}
+            self._path.parent.mkdir(parents=True, exist_ok=True)
+            with self._path.open("a", encoding="utf-8") as handle:
+                handle.write(_canonical(stored) + "\n")
+                handle.flush()
+                os.fsync(handle.fileno())
+            return stored
+
+    def status(self, limit: int = _MAX_STATUS_RECORDS) -> dict:
+        with self._lock:
+            records, invalid = self._read_records()
+        return {
+            "count": len(records),
+            "invalid_lines": invalid,
+            "records": records[-limit:] if limit > 0 else [],
+        }

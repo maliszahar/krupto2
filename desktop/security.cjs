@@ -26,6 +26,7 @@ const ALLOWED_API_ROUTES = [
   /^\/api\/history\/status$/,
   /^\/api\/history\/parquet\/status$/,
   /^\/api\/history\/dataset\/status$/,
+  /^\/api\/predictions\/status$/, // PRED-001 (0.1.81): статус журналу прогнозів
 ];
 
 // Дозволені POST лише для віртуального paper-гаманця (Stage 05):

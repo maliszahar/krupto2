@@ -211,6 +211,13 @@
 - Старт: mount-ефект після першого `loadSelfcheck` ставить таймер 3 с; якщо звіт відсутній/не ok (ref останнього звіту), програма сама повторює перевірку й перезапускає 30-с відлік. При «ок» зайвого виклику немає.
 - Тести: Python 349, Vitest 89, Node 35, build OK.
 
+## 0.1.81 — PRED-001 core: append-only журнал прогонів оцінки
+
+- `PredictionJournalStore` (`<data_dir>/prediction_journal/journal.jsonl`): запис = тіло + `seq` + `recorded_at` (UTC) + `record_id` (SHA-256 канонічного тіла); append під локом із fsync; читання валідує відбиток і послідовність seq, рахує пошкоджені рядки; за наявності битих рядків append відмовляє. Методи оновлення/видалення немає свідомо.
+- Маршрут бейзлайнів: звіти `evaluate_parquet*` тепер містять `data_sha256`/`source_sha256` (manifest_entry перевіреної серії); маршрутизатор будує запис (`build_baseline_record`/`build_horizon_record`/`build_labels_record` — лише підсумки, без погорових списків) і дописує після успішної оцінки; відповідь доповнено `journal {seq, record_id}` або `journal_error` без втрати метрик. Новий `GET /api/predictions/status` (+ allowlist у security.cjs).
+- UI: стан журналу вантажиться на старті та після кожного selfcheck; рядок у панелі системи й діагностиці; ноти чотирьох кнопок оцінки/міток показують номер запису або чесну помилку запису.
+- Тести: Python 354, Vitest 90, Node 35, build OK.
+
 ## Важливі обмеження
 
 - Тільки відкриті Spot REST endpoints; event time для ціни/Bid/Ask не підтверджений.

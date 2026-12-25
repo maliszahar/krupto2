@@ -578,6 +578,18 @@ def _load_parquet_columns(parquet_store: ParquetStore, symbol: str, interval: st
         ) from exc
 
 
+def _parquet_fingerprints(parquet_store: ParquetStore, symbol: str, interval: str) -> dict:
+    """Manifest SHA-256 серії (None, якщо маніфест недоступний)."""
+    try:
+        entry = parquet_store.manifest_entry(symbol, interval) or {}
+    except Exception:
+        entry = {}
+    return {
+        "data_sha256": entry.get("sha256"),
+        "source_sha256": entry.get("source_sha256"),
+    }
+
+
 def evaluate_parquet(parquet_store: ParquetStore, symbol: str, interval: str,
                      *, horizon: int = 5, folds: int = 0) -> dict:
     """Load one verified Parquet series and evaluate the strategies on it."""
@@ -587,6 +599,7 @@ def evaluate_parquet(parquet_store: ParquetStore, symbol: str, interval: str,
     return {
         "symbol": symbol,
         "interval": interval,
+        **_parquet_fingerprints(parquet_store, symbol, interval),
         **report,
     }
 
@@ -600,6 +613,7 @@ def evaluate_parquet_horizons(parquet_store: ParquetStore, symbol: str, interval
     return {
         "symbol": symbol,
         "interval": interval,
+        **_parquet_fingerprints(parquet_store, symbol, interval),
         **report,
     }
 
@@ -618,5 +632,6 @@ def evaluate_parquet_triple_barrier(parquet_store: ParquetStore, symbol: str, in
     return {
         "symbol": symbol,
         "interval": interval,
+        **_parquet_fingerprints(parquet_store, symbol, interval),
         **summarize_triple_barrier(report),
     }

@@ -43,6 +43,13 @@ from .history import INTERVALS_MS as HISTORY_INTERVALS_MS
 from .history import HistoryError, HistoryStore
 from .baselines import BaselineError, evaluate_parquet, evaluate_parquet_horizons, evaluate_parquet_triple_barrier
 from .labels import LabelError
+from .prediction_journal import (
+    PredictionJournalError,
+    PredictionJournalStore,
+    build_baseline_record,
+    build_horizon_record,
+    build_labels_record,
+)
 from .dataset import DatasetError, DatasetStore
 from .parquet_store import ParquetError, ParquetStore
 from .selfcheck import build_selfcheck
@@ -122,7 +129,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         await service.client.close()
 
 
-app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.1.80", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.1.81", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
 logger = logging.getLogger(__name__)
 
@@ -231,6 +238,19 @@ def _get_parquet_store() -> ParquetStore:
             if _parquet_store is None:
                 _parquet_store = ParquetStore(_get_history_store(), default_data_dir())
     return _parquet_store
+
+
+_prediction_journal: PredictionJournalStore | None = None
+_prediction_journal_lock = threading.Lock()
+
+
+def _get_prediction_journal() -> PredictionJournalStore:
+    global _prediction_journal
+    if _prediction_journal is None:
+        with _prediction_journal_lock:
+            if _prediction_journal is None:
+                _prediction_journal = PredictionJournalStore(default_data_dir())
+    return _prediction_journal
 
 
 class WalletInitializeRequest(BaseModel):
@@ -1637,22 +1657,42 @@ async def history_baselines(payload: HistoryBaselinesRequest):
         if payload.triple_barrier:
             # LABEL-001 (0.1.77): triple-barrier мітки з параметрами за
             # замовчуванням модуля (2×ATR TP, 1×ATR SL, вертикаль 30 барів).
-            return await asyncio.to_thread(
+            report = await asyncio.to_thread(
                 evaluate_parquet_triple_barrier, _get_parquet_store(), symbol, interval)
-        if payload.compare_horizons:
+            builder = build_labels_record
+        elif payload.compare_horizons:
             # 0.1.74: той самий маршрут — порівняння 1/5/15/30 барів одним
             # запитом (folds=0 трактуємо як walk-forward із 5 фолдів).
-            return await asyncio.to_thread(
+            report = await asyncio.to_thread(
                 evaluate_parquet_horizons, _get_parquet_store(), symbol, interval,
                 folds=payload.folds or 5)
-        return await asyncio.to_thread(
-            evaluate_parquet, _get_parquet_store(), symbol, interval,
-            horizon=payload.horizon, folds=payload.folds)
+            builder = build_horizon_record
+        else:
+            report = await asyncio.to_thread(
+                evaluate_parquet, _get_parquet_store(), symbol, interval,
+                horizon=payload.horizon, folds=payload.folds)
+            builder = build_baseline_record
     except (BaselineError, LabelError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except ParquetError as exc:
         status_code = 503 if "pyarrow" in str(exc) else 422
         raise HTTPException(status_code=status_code, detail=str(exc)) from exc
+    # PRED-001 (0.1.81): append-only журнал — оцінку пораховано, тепер вона
+    # лишається записом. Збій запису не ховаємо, але й метрики не втрачаємо:
+    # звіт повертається з journal_error, нота програми це показує чесно.
+    try:
+        stored = await asyncio.to_thread(
+            _get_prediction_journal().append, builder(report, app_version=app.version))
+        report["journal"] = {"seq": stored["seq"], "record_id": stored["record_id"]}
+    except (PredictionJournalError, OSError, TypeError, ValueError) as exc:
+        report["journal_error"] = f"Запис у журнал прогнозів не вдався: {exc}"
+    return report
+
+
+@app.get("/api/predictions/status")
+async def predictions_status():
+    """PRED-001: стан журналу прогнозів (кількість, цілісність, останні записи)."""
+    return await asyncio.to_thread(_get_prediction_journal().status)
 
 
 async def _backfill_symbol(store: HistoryStore, symbol: str, interval: str) -> dict:

@@ -31,6 +31,7 @@ def baselines_client(tmp_path, monkeypatch):
     monkeypatch.setattr(main_module, "_history_store", None)
     monkeypatch.setattr(main_module, "_parquet_store", None)
     monkeypatch.setattr(main_module, "_dataset_store", None)
+    monkeypatch.setattr(main_module, "_prediction_journal", None)
 
     async def run(actions):
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
@@ -43,6 +44,7 @@ def baselines_client(tmp_path, monkeypatch):
     monkeypatch.setattr(main_module, "_history_store", None)
     monkeypatch.setattr(main_module, "_parquet_store", None)
     monkeypatch.setattr(main_module, "_dataset_store", None)
+    monkeypatch.setattr(main_module, "_prediction_journal", None)
 
 
 def _seed_and_export(n=250):
@@ -170,3 +172,42 @@ def test_triple_barrier_must_be_bool(baselines_client):
     (report,) = baselines_client([
         _post({"symbol": "BTCUSDT", "interval": "1m", "horizon": 5, "triple_barrier": "yes"})])
     assert report.status_code == 422
+
+
+def test_baseline_run_is_journaled_and_status_lists_it(baselines_client):
+    _seed_and_export(n=300)
+    (report, status) = baselines_client([
+        _post({"symbol": "BTCUSDT", "interval": "1m", "horizon": 5, "folds": 3}),
+        ("GET", "/api/predictions/status", {"headers": AUTH}),
+    ])
+    assert report.status_code == 200, report.text
+    body = report.json()
+    assert body["journal"]["seq"] == 1
+    assert len(body["journal"]["record_id"]) == 64
+    assert body["data_sha256"] and body["source_sha256"]
+
+    assert status.status_code == 200, status.text
+    journal = status.json()
+    assert journal["count"] == 1
+    assert journal["invalid_lines"] == 0
+    record = journal["records"][0]
+    assert record["kind"] == "baseline_run"
+    assert record["symbol"] == "BTCUSDT" and record["interval"] == "1m"
+    assert record["mode"] == "walk_forward" and record["folds_count"] == 3
+    assert record["data_sha256"] == body["data_sha256"]
+    assert record["strategies"]["logistic"]["accuracy_pct"] == body["strategies"]["logistic"]["accuracy_pct"]
+    assert "record_id" in record and record["seq"] == 1
+
+
+def test_triple_barrier_run_is_journaled_with_label_counts(baselines_client):
+    _seed_and_export(n=300)
+    (report,) = baselines_client([
+        _post({"symbol": "BTCUSDT", "interval": "1m", "horizon": 5, "triple_barrier": True})])
+    assert report.status_code == 200, report.text
+    body = report.json()
+    assert body["journal"]["seq"] == 1
+    (status,) = baselines_client([("GET", "/api/predictions/status", {"headers": AUTH})])
+    record = status.json()["records"][0]
+    assert record["kind"] == "triple_barrier_labels"
+    assert record["counts"] == body["counts"]
+    assert record["labels_version"] == "triple-barrier-v1"

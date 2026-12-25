@@ -155,6 +155,8 @@ test('only documented read-only market API routes pass the Electron allowlist', 
   assert.equal(isAllowedApiRoute('/api/market/candles/NEWCOINUSDT?interval=5m&limit=100'), true);
   assert.equal(isAllowedApiRoute('http://127.0.0.1:8765/api/system/status'), false);
   assert.equal(isAllowedApiRoute('/api/system/selfcheck'), true);
+  assert.equal(isAllowedApiRoute('/api/predictions/status'), true);
+  assert.equal(isAllowedApiRoute('/api/predictions/status', 'POST'), false);
   assert.equal(isAllowedPostApiRoute('/api/system/selfcheck'), false);
   assert.equal(isAllowedApiRoute('/api/wallet/status'), true);
 });
