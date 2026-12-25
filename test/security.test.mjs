@@ -520,4 +520,11 @@ test('public preview never starts a Python backend or reads a token file', () =>
 test('market universe-tickers GET route is allowed, POST is not (0.1.47)', () => {
   assert.equal(isAllowedApiRoute('/api/market/universe-tickers', 'GET'), true);
   assert.equal(isAllowedApiRoute('/api/market/universe-tickers', 'POST'), false);
+  // Stage 09 scanner (0.1.92): лише відомі періоди, refresh — лише true.
+  assert.equal(isAllowedApiRoute('/api/market/scanner?period=7d', 'GET'), true);
+  assert.equal(isAllowedApiRoute('/api/market/scanner?period=1h&refresh=true', 'GET'), true);
+  assert.equal(isAllowedApiRoute('/api/market/scanner?period=30d', 'GET'), true);
+  assert.equal(isAllowedApiRoute('/api/market/scanner?period=3d', 'GET'), false);
+  assert.equal(isAllowedApiRoute('/api/market/scanner', 'GET'), false);
+  assert.equal(isAllowedApiRoute('/api/market/scanner?period=7d', 'POST'), false);
 });

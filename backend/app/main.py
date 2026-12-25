@@ -33,6 +33,7 @@ from .market import (
     InstrumentNotTradingError,
     MarketService,
     POLL_INTERVAL_SECONDS,
+    SCANNER_PERIODS,
     StaleMarketDataError,
     STALE_AFTER_SECONDS,
     SYMBOLS,
@@ -152,7 +153,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         await service.client.close()
 
 
-app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.1.91", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.1.92", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
 logger = logging.getLogger(__name__)
 
@@ -639,6 +640,27 @@ async def universe_tickers():
         ) from exc
     except (httpx.HTTPError, BinanceAPIError, KeyError, TypeError, ValueError) as exc:
         raise HTTPException(status_code=503, detail="Не вдалося отримати 24-годинні дані Binance для всього універсу. Спробуйте ще раз.") from exc
+
+
+@app.get("/api/market/scanner")
+async def market_scanner(period: str = Query("7d"), refresh: bool = False):
+    """Stage 09 scanner: зміна ціни за закритими свічками по універсу (0.1.92).
+
+    Display-only огляд для пошуку цікавих монет; жоден торговий шлях
+    ці дані не використовує, і сигналом вони не є.
+    """
+    if period not in SCANNER_PERIODS:
+        raise HTTPException(status_code=422, detail="Період сканера має бути одним із: 1h, 7d, 30d.")
+    try:
+        return await _market_service().scanner(period, refresh=refresh)
+    except BinanceRateLimitError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail=str(exc),
+            headers={"Retry-After": str(exc.retry_after_seconds)},
+        ) from exc
+    except (httpx.HTTPError, BinanceAPIError, KeyError, TypeError, ValueError) as exc:
+        raise HTTPException(status_code=503, detail="Не вдалося зібрати дані сканера з Binance. Спробуйте ще раз трохи згодом.") from exc
 
 
 @app.get("/api/market/candles/{symbol}")

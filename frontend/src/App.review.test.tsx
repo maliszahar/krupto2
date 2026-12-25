@@ -12,6 +12,7 @@ vi.mock('./lib/api', async importOriginal => {
     api: {
       prices: vi.fn(),
       marketUniverseTickers: vi.fn(),
+      marketScanner: vi.fn(),
       candles: vi.fn(),
       system: vi.fn(),
       historyStatus: vi.fn(),
@@ -843,7 +844,7 @@ describe('0.1.62 topbar cleanup, sidebar settings/logs, auto dataset rebuild', (
     await act(async () => { logsButton.click(); });
     const area = container.querySelector<HTMLTextAreaElement>('.logs-text')!;
     expect(area).toBeTruthy();
-    expect(area.value).toContain('Версія: 0.1.91');
+    expect(area.value).toContain('Версія: 0.1.92');
     expect(area.value).toContain('Самоперевірка:');
     const copyButton = [...container.querySelectorAll<HTMLButtonElement>('button')]
       .find(button => button.textContent?.includes('Копіювати діагностику'))!;
@@ -1610,5 +1611,45 @@ describe('0.1.91 model backtest (BACKTEST-001 logistic walk-forward)', () => {
     expect(container.textContent).toContain('Бектест моделі BTCUSDT (1m, logistic_walkforward, комісія 0.10% за бік)');
     expect(container.textContent).toContain('перетренувань 2 на зростаючому вікні');
     expect(container.textContent).toContain('Запис у журнал прогнозів: №10');
+  });
+});
+
+
+describe('0.1.92 Stage 09 scanner (periods 1h/7d/30d over closed candles)', () => {
+  const scannerReport = {
+    period: '7d', interval: '1d', bars_back: 7,
+    coins: [
+      { symbol: 'ZILUSDT', price: '0.05', change_pct: 12.5, quote_volume_24h: '1234567' },
+      { symbol: 'BTCUSDT', price: '100000', change_pct: -2.5, quote_volume_24h: '999999999' },
+    ],
+    count: 2, symbols_total: 2, failed: 0, insufficient: 0,
+    universe_source: 'BINANCE_EXCHANGEINFO',
+    fetched_at: new Date().toISOString(), cached: false,
+  };
+
+  it('enables the 7d overview button and switches the table to scanner data', async () => {
+    mockedApi.marketScanner.mockResolvedValue(scannerReport as never);
+    await renderApp();
+    const button = [...container.querySelectorAll<HTMLButtonElement>('button')]
+      .find(candidate => candidate.textContent?.trim() === '7д')!;
+    expect(button.disabled).toBe(false);
+    await act(async () => { button.click(); });
+    expect(mockedApi.marketScanner).toHaveBeenCalledWith('7d', false);
+    expect(container.textContent).toContain('ЗМІНА ЗА 7 ДНІВ');
+    expect(container.textContent).toContain('Сканер за закритими свічками');
+  });
+
+  it('renders the scanner page rows from closed-candle data', async () => {
+    localStorage.setItem('crypto-ai-scalper.workspace.v1', JSON.stringify({
+      symbol: 'BTCUSDT', interval: '1m', sidebarOpen: true, page: 'Сканер монет',
+    }));
+    mockedApi.marketScanner.mockResolvedValue(scannerReport as never);
+    await renderApp();
+    const button = [...container.querySelectorAll<HTMLButtonElement>('button')]
+      .find(candidate => candidate.textContent?.trim() === '7д')!;
+    await act(async () => { button.click(); });
+    expect(container.textContent).toContain('Джерело: закриті свічки Binance (1d)');
+    expect(container.textContent).toContain('пар в універсі: 2');
+    expect(container.textContent).toContain('12.50');
   });
 });

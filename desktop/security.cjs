@@ -16,6 +16,7 @@ const ALLOWED_API_ROUTES = [
   /^\/api\/market\/prices$/,
   new RegExp(`^/api/market/prices/${USDT_SYMBOL_SOURCE}$`),
   /^\/api\/market\/universe-tickers$/, // 0.1.47: всі USDT-пари, 24г (огляд/фільтри)
+  /^\/api\/market\/scanner\?period=(1h|7d|30d)(&refresh=true)?$/, // Stage 09 (0.1.92): зміна за закритими свічками
   new RegExp(`^/api/market/candles/${USDT_SYMBOL_SOURCE}\\?interval=(1m|3m|5m|15m|30m|1h|2h|4h|1d)&limit=([1-9]\\d|[1-4]\\d{2}|500)$`),
   /^\/api\/market\/universe$/,
   /^\/api\/wallet\/status$/,

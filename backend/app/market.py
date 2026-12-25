@@ -57,6 +57,15 @@ DEFAULT_RETRY_AFTER_SECONDS = 60
 MAX_RETRY_AFTER_SECONDS = 259_200
 CANDLE_SNAPSHOT_CLOCK_TOLERANCE_MS = 250
 CANDLE_OPERATION_BUDGET_SECONDS = 6.5
+# Stage 09 scanner (0.1.92): зміна ціни лише між ЗАКРИТИМИ свічками.
+# period -> інтервал klines, скільки барів назад порівнюємо, скільки рядів
+# тягнути (закриті + одна формувана) і скільки секунд тримати кеш.
+SCANNER_PERIODS: dict[str, dict[str, Any]] = {
+    "1h": {"interval": "1m", "bars_back": 60, "limit": 62, "cache_seconds": 60},
+    "7d": {"interval": "1d", "bars_back": 7, "limit": 9, "cache_seconds": 300},
+    "30d": {"interval": "1d", "bars_back": 30, "limit": 32, "cache_seconds": 300},
+}
+SCANNER_CONCURRENCY = 10
 
 
 class BinanceAPIError(RuntimeError):
@@ -128,6 +137,22 @@ def decimal_text(value: Decimal) -> str:
     if not value.is_finite():
         raise BinanceAPIError("Неможливо серіалізувати некоректне числове значення Binance.")
     return format(value, "f")
+
+
+def period_change_pct(closed_closes: list[float], bars_back: int) -> float | None:
+    """Зміна у % між останньою закритою свічкою та закритою на bars_back раніше.
+
+    Повертає None, коли чесне порівняння неможливе: замало закритих барів,
+    недодатні/нескінченні ціни. Формована свічка сюди не потрапляє — її
+    відрізає той, хто зібрав closed_closes за часом закриття.
+    """
+    if bars_back <= 0 or len(closed_closes) <= bars_back:
+        return None
+    base = closed_closes[-1 - bars_back]
+    last = closed_closes[-1]
+    if not (math.isfinite(base) and math.isfinite(last)) or base <= 0 or last <= 0:
+        return None
+    return round((last / base - 1.0) * 100.0, 4)
 
 
 def _timestamp_ms(value: Any, field: str) -> int:
@@ -475,6 +500,62 @@ class BinancePublicClient:
             })
         return result
 
+    async def get_recent_klines(self, symbol: str, interval: str,
+                                limit: int) -> list[dict[str, Any]]:
+        """Найсвіжіші klines без startTime — основа сканера (Stage 09, 0.1.92).
+
+        Та сама per-row валідація, що в get_klines_page (сітка часу,
+        тривалість, монотонність, OHLC-межі), але без вимоги точної
+        кількості рядів: нові монети можуть мати менше барів, і сканер
+        чесно позначить їх як «замало історії», а не впаде.
+        """
+        validate_usdt_symbol(symbol)
+        interval_ms = INTERVAL_MILLISECONDS.get(interval)
+        if interval_ms is None:
+            raise UnsupportedSymbolError("Цей таймфрейм ще не підтримується.")
+        page_limit = min(max(int(limit), 1), 1000)
+        response = await self._get(
+            "/api/v3/klines",
+            params={"symbol": symbol, "interval": interval, "limit": page_limit},
+        )
+        try:
+            rows = response.json()
+        except (ValueError, TypeError) as exc:
+            raise BinanceAPIError("Binance повернув пошкоджений набір свічок.") from exc
+        if not isinstance(rows, list):
+            raise BinanceAPIError("Binance повернув некоректний набір свічок.")
+        result: list[dict[str, Any]] = []
+        previous_open_time_ms: int | None = None
+        for index, row in enumerate(rows):
+            if not isinstance(row, list) or len(row) < 7:
+                raise BinanceAPIError(f"Binance повернув неповний запис свічки #{index}.")
+            open_time_ms = _timestamp_ms(row[0], f"scanner[{index}].open_time")
+            close_time_ms = _timestamp_ms(row[6], f"scanner[{index}].close_time")
+            if open_time_ms % interval_ms != 0:
+                raise BinanceAPIError(f"Binance повернув свічку #{index} поза часовою сіткою.")
+            if close_time_ms <= open_time_ms or close_time_ms - open_time_ms + 1 != interval_ms:
+                raise BinanceAPIError(f"Binance повернув некоректну тривалість свічки #{index}.")
+            if previous_open_time_ms is not None and open_time_ms <= previous_open_time_ms:
+                raise BinanceAPIError("Binance повернув дублікати або немонотонний порядок свічок.")
+            previous_open_time_ms = open_time_ms
+            open_price = decimal_value(row[1], f"scanner[{index}].open", positive=True)
+            high = decimal_value(row[2], f"scanner[{index}].high", positive=True)
+            low = decimal_value(row[3], f"scanner[{index}].low", positive=True)
+            close = decimal_value(row[4], f"scanner[{index}].close", positive=True)
+            volume = decimal_value(row[5], f"scanner[{index}].volume", non_negative=True)
+            if low > min(open_price, close) or high < max(open_price, close) or high < low:
+                raise BinanceAPIError(f"Binance повернув порушені OHLC межі свічки #{index}.")
+            result.append({
+                "open_time_ms": open_time_ms,
+                "close_time_ms": close_time_ms,
+                "open": decimal_text(open_price),
+                "high": decimal_text(high),
+                "low": decimal_text(low),
+                "close": decimal_text(close),
+                "volume": decimal_text(volume),
+            })
+        return result
+
 
     @staticmethod
     def _parse_universe_payload(payload: dict[str, Any]) -> tuple[str, ...]:
@@ -554,6 +635,7 @@ class MarketService:
         self._universe_tickers_cache: tuple[dict[str, Any], float] | None = None
         self._universe_fallback_at: float | None = None
         self._universe_last_error: str | None = None
+        self._scanner_cache: dict[str, tuple[dict[str, Any], float]] = {}
 
     async def ticker(self, symbol: str, *, for_display: bool = False) -> dict[str, Any]:
         try:
@@ -644,6 +726,88 @@ class MarketService:
             "fetched_at": datetime.now(timezone.utc).isoformat(),
         }
         self._universe_tickers_cache = (result, now)
+        return result
+
+    async def scanner(self, period: str, *, refresh: bool = False) -> dict[str, Any]:
+        """Stage 09 (0.1.92): зміна ціни за період по всьому універсу.
+
+        Для кожної USDT-пари тягне свіжі klines потрібного інтервалу,
+        відрізає формувану свічку за часом сервера (один запит часу на
+        весь скан, не на монету) і рахує зміну між закритими барами.
+        Помилки окремих монет не валять скан: вони рахуються в failed,
+        а монети з короткою історією — у insufficient. Якщо не вдалося
+        жодної (напр. rate limit), підіймається чесна помилка.
+        Display-only: шляхи виконання цей метод не читають.
+        """
+        spec = SCANNER_PERIODS.get(period)
+        if spec is None:
+            raise ValueError(f"Невідомий період сканера: {period!r}.")
+        cached = self._scanner_cache.get(period)
+        if not refresh and cached is not None \
+                and time.monotonic() - cached[1] <= spec["cache_seconds"]:
+            return {**cached[0], "cached": True}
+
+        universe_data = await self.universe()
+        symbols = list(universe_data["symbols"])
+        server_time_ms, read_at = await self.client._get_server_time_ms()
+        snapshot_ms = server_time_ms + max(0, int((time.monotonic() - read_at) * 1000))
+        try:
+            tickers = (await self.universe_tickers())["tickers"]
+        except Exception:
+            tickers = {}  # обсяг 24г — лише підказка в таблиці, не суть скану
+
+        semaphore = asyncio.Semaphore(SCANNER_CONCURRENCY)
+
+        async def scan_symbol(symbol: str) -> tuple[dict[str, Any] | None, str, Exception | None]:
+            async with semaphore:
+                try:
+                    rows = await self.client.get_recent_klines(
+                        symbol, spec["interval"], spec["limit"])
+                    closed = [(row["close_time_ms"], row["close"]) for row in rows
+                              if row["close_time_ms"] < snapshot_ms]
+                    closes = [float(close) for _close_time, close in closed]
+                except BinanceRateLimitError as exc:
+                    return None, "rate_limit", exc
+                except Exception:
+                    return None, "failed", None
+                change = period_change_pct(closes, spec["bars_back"])
+                if change is None:
+                    return None, "insufficient", None
+                ticker = tickers.get(symbol) or {}
+                return ({
+                    "symbol": symbol,
+                    "price": closed[-1][1],
+                    "change_pct": change,
+                    "quote_volume_24h": ticker.get("quote_volume_24h"),
+                }, "ok", None)
+
+        outcomes = await asyncio.gather(*(scan_symbol(symbol) for symbol in symbols))
+        coins = sorted((row for row, kind, _exc in outcomes if kind == "ok" and row is not None),
+                       key=lambda row: row["change_pct"], reverse=True)
+        failed = sum(1 for _row, kind, _exc in outcomes if kind == "failed")
+        insufficient = sum(1 for _row, kind, _exc in outcomes if kind == "insufficient")
+        if not coins:
+            rate_limit = next((exc for _row, kind, exc in outcomes
+                               if kind == "rate_limit" and exc is not None), None)
+            if rate_limit is not None:
+                raise rate_limit
+            raise BinanceAPIError(
+                "Сканер не отримав жодної серії закритих свічок від Binance. "
+                "Спробуйте ще раз трохи згодом.")
+        result = {
+            "period": period,
+            "interval": spec["interval"],
+            "bars_back": spec["bars_back"],
+            "coins": coins,
+            "count": len(coins),
+            "symbols_total": len(symbols),
+            "failed": failed,
+            "insufficient": insufficient,
+            "universe_source": universe_data.get("source"),
+            "fetched_at": datetime.now(timezone.utc).isoformat(),
+            "cached": False,
+        }
+        self._scanner_cache[period] = (result, time.monotonic())
         return result
 
     async def fetch_history_page(self, symbol: str, interval: str, start_time_ms: int,

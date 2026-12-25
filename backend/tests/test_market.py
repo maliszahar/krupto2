@@ -1136,3 +1136,140 @@ def test_universe_tickers_filters_usdt_skips_broken_and_caches():
     assert first["tickers"]["PEPEUSDT"]["change_24h_pct"] == "-2.5"
     assert first["tickers"]["BTCUSDT"]["high_24h"] == "101000"
     assert second["count"] == 2
+
+
+def test_period_change_pct_exact_values():
+    from backend.app.market import period_change_pct
+
+    closes = [100.0] * 61
+    closes[-1] = 110.0
+    assert period_change_pct(closes, 60) == 10.0
+    assert period_change_pct(closes, 61) is None  # треба bars_back+1 закритих
+    assert period_change_pct([100.0, 50.0], 1) == -50.0
+    assert period_change_pct([100.0, 0.0], 1) is None
+    assert period_change_pct([], 1) is None
+    assert period_change_pct([100.0, 101.0], 0) is None
+
+
+_SCANNER_STEP_MS = 86_400_000
+_SCANNER_BASE_MS = 1_700_000_000_000
+_SCANNER_NOW_MS = _SCANNER_BASE_MS + 8 * _SCANNER_STEP_MS
+
+
+def _scanner_rows(closes):
+    rows = []
+    for index, close in enumerate(closes):
+        open_ms = _SCANNER_BASE_MS + index * _SCANNER_STEP_MS
+        rows.append({
+            "open_time_ms": open_ms,
+            "close_time_ms": open_ms + _SCANNER_STEP_MS - 1,
+            "close": str(close),
+        })
+    forming_open = _SCANNER_BASE_MS + len(closes) * _SCANNER_STEP_MS
+    rows.append({
+        "open_time_ms": forming_open,
+        "close_time_ms": forming_open + _SCANNER_STEP_MS - 1,
+        "close": "999",
+    })
+    return rows
+
+
+class _ScannerStubClient:
+    def __init__(self):
+        self.klines_calls = 0
+
+    async def _get_server_time_ms(self, *, timeout_seconds=None):
+        import time as _time
+
+        return (_SCANNER_NOW_MS, _time.monotonic())
+
+    async def get_universe_symbols(self):
+        return ("BTCUSDT", "ETHUSDT", "NEWUSDT")
+
+    async def get_recent_klines(self, symbol, interval, limit):
+        self.klines_calls += 1
+        if symbol == "NEWUSDT":
+            raise RuntimeError("boom")
+        if symbol == "ETHUSDT":
+            return _scanner_rows([10, 11, 12])
+        assert interval == "1d" and limit == 9
+        return _scanner_rows([100, 101, 102, 103, 104, 105, 106, 107])
+
+    async def _get(self, path, **kwargs):
+        raise RuntimeError("tickers unavailable")
+
+
+def test_scanner_counts_failed_and_insufficient_and_caches():
+    client = _ScannerStubClient()
+    service = MarketService(client=client)
+
+    async def run():
+        return await service.scanner("7d")
+
+    report = asyncio.run(run())
+    assert report["period"] == "7d"
+    assert report["interval"] == "1d"
+    assert report["bars_back"] == 7
+    assert report["symbols_total"] == 3
+    assert report["count"] == 1
+    assert report["failed"] == 1
+    assert report["insufficient"] == 1
+    assert report["cached"] is False
+    coin = report["coins"][0]
+    assert coin["symbol"] == "BTCUSDT"
+    assert coin["price"] == "107"  # остання ЗАКРИТА, не формована 999
+    assert coin["change_pct"] == 7.0
+    assert coin["quote_volume_24h"] is None  # ticker впав — чесний None
+    assert client.klines_calls == 3
+
+    cached = asyncio.run(service.scanner("7d"))
+    assert cached["cached"] is True
+    assert client.klines_calls == 3  # кеш: без нових запитів
+
+    refreshed = asyncio.run(service.scanner("7d", refresh=True))
+    assert refreshed["cached"] is False
+    assert client.klines_calls == 6
+
+
+def test_scanner_unknown_period_and_total_failure():
+    service = MarketService(client=_ScannerStubClient())
+    with pytest.raises(ValueError):
+        asyncio.run(service.scanner("3d"))
+
+    class _AllFailClient(_ScannerStubClient):
+        async def get_recent_klines(self, symbol, interval, limit):
+            raise RuntimeError("down")
+
+    failing = MarketService(client=_AllFailClient())
+    with pytest.raises(BinanceAPIError):
+        asyncio.run(failing.scanner("7d"))
+
+
+def test_scanner_route_validates_period(monkeypatch):
+    monkeypatch.setenv("SESSION_TOKEN", "test-secret")
+
+    class _StubScannerService:
+        async def scanner(self, period, *, refresh=False):
+            return {
+                "period": period, "interval": "1d", "bars_back": 7,
+                "coins": [{"symbol": "BTCUSDT", "price": "107",
+                           "change_pct": 7.0, "quote_volume_24h": None}],
+                "count": 1, "symbols_total": 1, "failed": 0, "insufficient": 0,
+                "universe_source": "BINANCE_EXCHANGEINFO",
+                "fetched_at": "2026-12-25T00:00:00+00:00", "cached": False,
+            }
+
+    monkeypatch.setattr(app.state, "market_service", _StubScannerService(), raising=False)
+
+    async def run():
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            ok = await client.get("/api/market/scanner?period=7d",
+                                  headers={"x-session-token": "test-secret"})
+            bad = await client.get("/api/market/scanner?period=3d",
+                                   headers={"x-session-token": "test-secret"})
+            return ok, bad
+
+    ok, bad = asyncio.run(run())
+    assert ok.status_code == 200, ok.text
+    assert ok.json()["coins"][0]["change_pct"] == 7.0
+    assert bad.status_code == 422

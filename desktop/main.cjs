@@ -39,6 +39,7 @@ const LONG_RUNNING_API_ROUTES = new Set([
   '/api/history/parquet',
   '/api/history/dataset',
   '/api/history/baselines',
+  '/api/market/scanner', // Stage 09 (0.1.92): скан універсу триває секунди
 ]);
 function isLongRunningApiRoute(route) {
   return LONG_RUNNING_API_ROUTES.has(String(route).split('?')[0]);

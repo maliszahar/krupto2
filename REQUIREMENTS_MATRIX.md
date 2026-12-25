@@ -71,7 +71,7 @@
 | CAL-001 | P0 / 12 | Brier/log-loss/reliability та калібрування тільки поза train | NOT_STARTED | — |
 | STAT-002 | P0 / 12 | Експериментальний реєстр з негативними результатами | NOT_STARTED | — |
 | STAT-003 | P0 / 12 | Вибірковість/multiple testing/CI/незалежний тест враховані | NOT_STARTED | — |
-| SCAN-001 | P0 / 14–15 | Scanner не створює сигналів із випадкових/макетних цін | NOT_STARTED | — |
+| SCAN-001 | P0 / 14–15 | Scanner не створює сигналів із випадкових/макетних цін | IN_PROGRESS | 0.1.92: ядро сканера — зміна ціни за ЗАКРИТИМИ свічками (1h/7d/30d) по всьому універсу Binance (`/api/market/scanner`), кнопки періодів в огляді та сторінка «Сканер монет»; сигналу сканер не створює |
 | SCAN-002 | P1 / 15 | Opportunity Score окремий від ймовірності та hard gates | DEFERRED | — |
 | AI-001 | P0 / 14 | Пояснення сигналу лише з реальних ознак/правил | NOT_STARTED | — |
 | FUNNEL-001 | P1 / 15 | «Чому не торгує» має фактичні коди причин | DEFERRED | — |
@@ -118,5 +118,5 @@
 Підсумок нижче генерується та перевіряється `scripts/check_requirements.py`; не редагуйте його вручну.
 
 <!-- generated-requirements-summary:start -->
-**Згенеровано перевіркою:** 101 унікальних ID. IMPLEMENTED 16; TESTED 29; IN_PROGRESS 13; NOT_STARTED 19; DEFERRED 20; BLOCKED 2; VERIFIED 2.
+**Згенеровано перевіркою:** 101 унікальних ID. IMPLEMENTED 16; TESTED 29; IN_PROGRESS 14; NOT_STARTED 18; DEFERRED 20; BLOCKED 2; VERIFIED 2.
 <!-- generated-requirements-summary:end -->

@@ -25,6 +25,26 @@ export type UniverseTickers = {
   count: number;
   fetched_at: string;
 };
+export type ScannerPeriod = '1h' | '7d' | '30d';
+export type ScannerCoin = {
+  symbol: string;
+  price: string;
+  change_pct: number;
+  quote_volume_24h?: string | null;
+};
+export type ScannerReport = {
+  period: ScannerPeriod;
+  interval: string;
+  bars_back: number;
+  coins: ScannerCoin[];
+  count: number;
+  symbols_total: number;
+  failed: number;
+  insufficient: number;
+  universe_source?: string | null;
+  fetched_at: string;
+  cached: boolean;
+};
 export type PriceSnapshot = {
   quotes: Price[];
   status: 'CONNECTED' | 'DEGRADED' | 'DISCONNECTED';
@@ -599,6 +619,8 @@ export const api = {
   symbols: () => get<{symbols:string[]}>('/api/market/symbols'),
   prices: () => get<PriceSnapshot>('/api/market/prices'),
   marketUniverseTickers: () => get<UniverseTickers>('/api/market/universe-tickers'),
+  marketScanner: (period: ScannerPeriod, refresh = false) =>
+    get<ScannerReport>(`/api/market/scanner?period=${period}${refresh ? '&refresh=true' : ''}`),
   candles: (symbol:string, interval:string) => get<CandleSnapshot>(`/api/market/candles/${symbol}?interval=${interval}&limit=90`),
   walletStatus: () => get<WalletStatus>('/api/wallet/status'),
   walletSnapshots: () => get<WalletSnapshots>('/api/wallet/snapshots'),

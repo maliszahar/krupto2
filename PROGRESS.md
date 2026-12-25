@@ -23,6 +23,10 @@
 - `npm run typecheck`, `npm run build`, syntax checks; живий backend у sandbox: health 200, без токена 401, ціни без доступу до Binance — чесний DISCONNECTED/UNAVAILABLE.
 - Binance live, Electron binary/runtime, Windows GUI та installer не перевірені.
 
+## 0.1.92 — Сканер Stage 09 (ядро)
+
+- `/api/market/scanner` (1h/7d/30d) міряє зміну ціни за закритими свічками по всьому універсу Binance; кнопки періодів в огляді монет працюють, сторінка «Сканер монет» показує топ рухів. SCAN-001 → IN_PROGRESS.
+
 ## 0.1.91 — Бектест моделі (logistic walk-forward)
 
 - Спільне simulate-ядро для правила й моделі; модель перетреновується кожні 100 рядків на зростаючому вікні з ембарго-горизонтом, торгує out-of-sample з комісією 0.1%/бік проти buy&hold того самого періоду.
