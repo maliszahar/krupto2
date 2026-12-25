@@ -7,7 +7,7 @@ import { api, candleSelectionMatches, fmt, type CandleSnapshot, type CoinStatist
 import { fmtPrice, formatReceivedTime, freshnessLabel, freshnessTitle, loadWorkspaceSettings, saveWorkspaceSettings, type WorkspaceSettings } from './lib/presentation';
 
 // Єдина версія інтерфейсу: футер колись лишився на 0.1.47, бо магія чисел не оновлювалася разом із бампами.
-const APP_VERSION = '0.1.101';
+const APP_VERSION = '0.1.102';
 const coins = [
   {symbol:'BTCUSDT', name:'Bitcoin', ticker:'BTC', color:'#f7931a', icon:'₿'},
   {symbol:'ETHUSDT', name:'Ethereum', ticker:'ETH', color:'#8b9eff', icon:'◆'},
@@ -30,7 +30,7 @@ const menuItems = [
   ]},
   {label:'ДОСЛІДЖЕННЯ', items:[
     ['Статистика монет',Activity,'Свічки, прогнози та їхня точність по кожній монеті окремо.'],
-    ['Навчання ШІ',Sparkles,'Навчання моделей на історії цін. Поки готується — спочатку перевіряємо дані й ручні угоди.'],
+    ['Навчання ШІ',Sparkles,'Навчання моделей на історії цін: бейзлайн, walk-forward, горизонти, мітки, live-прогнози та бектести вибраної монети.'],
   ]},
   {label:'СИСТЕМА', items:[
     ['Стан системи',Cpu,'Стан комп’ютера та підключення Binance, історія, Parquet, датасет і самоперевірка.'],
@@ -646,6 +646,32 @@ export default function App() {
       <div className="table-more-row"><span>Показано {scannerVisibleRows.length} з {scannerRows.length}{scannerRows.length>100?' (перші 100)':''} · клік по монеті відкриває графік</span></div>
     </section>
   );
+  const trainingCandles=history?.entries.find(entry=>entry.symbol===activeSymbol&&entry.interval===historyInterval)?.candles??0;
+  const trainingLiveReady=guideDatasetReady||trainingCandles>=95; // мінімум бекенду live: 60 розмічених + горизонт 5 + 30 запасу
+  const trainingPanel=(
+    <section className="panel system-panel training-panel">
+      <div className="panel-head compact"><div><h2>Навчання ШІ</h2><p>Моделі тренуються та перевіряються на історії монети з графіка ({activeSymbol} · {historyInterval}). Кожна кнопка рахує результат на минулих даних і записує його в журнал прогнозів — це оцінки моделей, не торгові сигнали.</p></div><button type="button" className="text-button" title="Відкрити сторінку «Стан системи», де збираються історія, Parquet і датасет" onClick={()=>setActivePage('Стан системи')}>Підготувати дані</button></div>
+      <p className="table-filter-note">{guideDatasetReady?`Датасет готовий (${guideDatasetEntry?.status} · рядків ${guideDatasetEntry?.total_rows?.toLocaleString('en-US')??'—'}) — кнопки навчання активні для ${activeSymbol} (${historyInterval}).`:`Датасет ще не готовий: натисніть «Підготувати дані» або кнопку автоматики на сторінці «Стан системи» (історія → Parquet → датасет). Кнопка «Live з історії» доступна раніше — їй потрібна лише зібрана історія ${activeSymbol}.`}</p>
+      <div className="history-block">
+        <button type="button" onClick={()=>void collectBaselines()} disabled={!guideDatasetReady||baselinesBusy} title="Базові правила руху ціни на тестових даних — точка відліку для моделей">{baselinesBusy?'Міряємо…':`Бейзлайн ${activeSymbol}`}</button>
+        <button type="button" onClick={()=>void collectWalkForward()} disabled={!guideDatasetReady||wfBusy} title="Кілька часових вікон поспіль: тренування росте, тестовий блок бачиться вперше; включно з logistic і forest">{wfBusy?'Міряємо…':`Walk-forward ${activeSymbol}`}</button>
+        <button type="button" onClick={()=>void collectHorizonComparison()} disabled={!guideDatasetReady||wfBusy}>{wfBusy?'Порівнюємо…':`Порівняти горизонти ${activeSymbol}`}</button>
+        <button type="button" onClick={()=>void collectTripleBarrier()} disabled={!guideDatasetReady||wfBusy}>{wfBusy?'Міряємо…':`Мітки triple-barrier ${activeSymbol}`}</button>
+        <button type="button" onClick={()=>void collectTripleBarrierModel()} disabled={!guideDatasetReady||wfBusy} title="Модель вчиться передбачати самі мітки: що швидше настане після свічки — тейк чи стоп">{wfBusy?'Міряємо…':`Модель міток ${activeSymbol}`}</button>
+        <button type="button" onClick={()=>void collectPerBarPredictions()} disabled={!guideDatasetReady||perBarBusy}>{perBarBusy?'Пишемо прогнози…':`Прогнози по свічках ${activeSymbol}`}</button>
+        <button type="button" onClick={()=>void collectLivePredictions()} disabled={!guideDatasetReady||liveBusy}>{liveBusy?'Пишемо прогнози…':`Live-прогнози ${activeSymbol}`}</button>
+        <button type="button" onClick={()=>void collectLivePredictions(true)} disabled={!trainingLiveReady||liveBusy} title="Прогнози для найновіших свічок напряму з історії, без Parquet і датасету">{liveBusy?'Пишемо прогнози…':`Live з історії ${activeSymbol}`}</button>
+        <button type="button" onClick={()=>void collectBacktest()} disabled={!guideDatasetReady||backtestBusy}>{backtestBusy?'Рахуємо…':`Бектест ${activeSymbol}`}</button>
+        <button type="button" onClick={()=>void collectBacktestModel()} disabled={!guideDatasetReady||backtestBusy} title="Навчена logistic-модель із перетренуванням на зростаючому вікні торгує на минулих свічках із комісією">{backtestBusy?'Рахуємо…':`Бектест моделі ${activeSymbol}`}</button>
+        <span>Історія {activeSymbol}: <b>{trainingCandles?`${trainingCandles.toLocaleString('en-US')} свічок (${historyInterval})`:'ще не зібрано'}</b></span>
+        <span>Датасет: <b>{guideDatasetEntry?`${guideDatasetEntry.status} · ${guideDatasetEntry.total_rows.toLocaleString('en-US')} рядків`:'ще не зібрано'}</b></span>
+        <span>Журнал прогнозів: <b>{predictionJournal?`${predictionJournal.count} записів`:'—'}</b></span>
+        <span>Прогнозів по свічках: <b>{predictionJournal?.prediction_log?`${predictionJournal.prediction_log.count} · очікує результату: ${predictionJournal.prediction_log.pending}`:'—'}</b></span>
+        {historyNote&&<small>{historyNote}</small>}
+        <small>Що натискати: спочатку «Бейзлайн» і «Walk-forward» — базові перевірки руху ціни; «Модель міток» — окреме навчання на розмітці тейк/стоп; «Бектест моделі» — торгівля навченої моделі на минулих свічках із комісією. Монета й інтервал беруться з головного графіка — зміни їх на панелі керування.</small>
+      </div>
+    </section>
+  );
   const settingsPanel=(
 <div className="panel settings-panel"><div className="panel-head compact"><div><h2>Налаштування</h2><p>Параметри програми</p></div></div><label className="keep-awake-row has-tooltip" data-tooltip="Під час довгого навчання моделей ПК не засне сам, але екран може гаснути. Вимкнеться саме при закритті програми."><input type="checkbox" checked={keepAwake} onChange={event=>toggleKeepAwake(event.target.checked)}/> Не давати ПК засинати (екран може гаснути)</label><p className="settings-note">Підготовка даних для аналізу та самоперевірка комп’ютера — на сторінці «Стан системи». Інші налаштування з’являтимуться в наступних етапах разом із можливостями, до яких вони належать.</p></div>
   );
@@ -700,7 +726,7 @@ export default function App() {
           ? <WalletPanel symbols={allSymbols} activeSymbol={activeSymbol} onTradeSymbolChange={setActiveSymbol} onOpenCoin={openCoin}/>
           : activePage==='Історія операцій'
             ? <TradeHistoryPanel onOpenCoin={openCoin}/>
-            : activePage==='Стан системи'?systemPanel:activePage==='Налаштування'?settingsPanel:activePage==='Статистика монет'?statsPanel:activePage==='Сканер монет'?scannerPanel:activePage!=='Панель керування'&&<div className="coming-notice"><div className="notice-icon"><Sparkles size={18}/></div><div><b>Цей розділ ще готується</b><p>Поки доступні огляд ринку, графік і віртуальний гаманець. Інші інструменти з'являтимуться після перевірки безпеки та точності.</p></div><button onClick={()=>setActivePage('Панель керування')}>Повернутися до огляду</button></div>}
+            : activePage==='Стан системи'?systemPanel:activePage==='Налаштування'?settingsPanel:activePage==='Статистика монет'?statsPanel:activePage==='Сканер монет'?scannerPanel:activePage==='Навчання ШІ'?trainingPanel:activePage!=='Панель керування'&&<div className="coming-notice"><div className="notice-icon"><Sparkles size={18}/></div><div><b>Цей розділ ще готується</b><p>Поки доступні огляд ринку, графік і віртуальний гаманець. Інші інструменти з'являтимуться після перевірки безпеки та точності.</p></div><button onClick={()=>setActivePage('Панель керування')}>Повернутися до огляду</button></div>}
 
         {activePage==='Панель керування'&&(<>
         <section className="market-overview"><div className="section-head"><div><h2>Ринок зараз</h2><p>П’ять основних монет · запит приблизно кожні 5 секунд</p></div><div className={`live-label ${connection}`}><span className="pulse-dot"/>{statusSummary}</div></div>

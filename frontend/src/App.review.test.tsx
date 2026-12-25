@@ -849,8 +849,8 @@ describe('0.1.62 topbar cleanup, sidebar settings/logs, auto dataset rebuild', (
     await act(async () => { logsButton.click(); });
     const area = container.querySelector<HTMLTextAreaElement>('.logs-text')!;
     expect(area).toBeTruthy();
-    expect(area.value).toContain('Версія: 0.1.101');
-    expect(container.querySelector('footer.footer')?.textContent).toContain('0.1.101'); // футер без застарілої 0.1.47
+    expect(area.value).toContain('Версія: 0.1.102');
+    expect(container.querySelector('footer.footer')?.textContent).toContain('0.1.102'); // футер без застарілої 0.1.47
     expect(area.value).toContain('Самоперевірка:');
     const copyButton = [...container.querySelectorAll<HTMLButtonElement>('button')]
       .find(button => button.textContent?.includes('Копіювати діагностику'))!;
@@ -1726,5 +1726,58 @@ describe('0.1.94 autonomous paper cycle section (PAPER-001)', () => {
     expect(container.textContent).toContain('Автономний paper-цикл');
     expect(container.textContent).toContain('Вимкнено');
     expect(container.textContent).toContain('Увімкнути цикл');
+  });
+});
+
+describe('AI training page is active (0.1.102)', () => {
+  it('opens a working training page instead of the coming-soon notice', async () => {
+    await renderApp();
+    const menuButton = [...container.querySelectorAll<HTMLButtonElement>('button')]
+      .find(button => button.textContent?.includes('Навчання ШІ'))!;
+    expect(menuButton).toBeTruthy();
+    await act(async () => { menuButton.click(); });
+
+    expect(container.querySelector('.training-panel')).toBeTruthy();
+    expect(container.querySelector('.coming-notice')).toBeNull();
+    expect(container.textContent).toContain('Навчання ШІ');
+    const panel = container.querySelector('.training-panel')!;
+    const labels = [...panel.querySelectorAll('button')].map(button => button.textContent ?? '');
+    expect(labels.some(label => label.includes('Walk-forward'))).toBe(true);
+    expect(labels.some(label => label.includes('Модель міток'))).toBe(true);
+    expect(labels.some(label => label.includes('Бектест моделі'))).toBe(true);
+    expect(container.textContent).not.toContain('Цей розділ ще готується');
+  });
+
+  it('keeps dataset-dependent training buttons disabled until the dataset is ready', async () => {
+    localStorage.setItem('crypto-ai-scalper.workspace.v1', JSON.stringify({
+      symbol: 'BTCUSDT', interval: '1m', sidebarOpen: true, page: 'Навчання ШІ',
+    }));
+    await renderApp();
+    const panel = container.querySelector('.training-panel')!;
+    expect(panel).toBeTruthy();
+    const walkForward = [...panel.querySelectorAll<HTMLButtonElement>('button')]
+      .find(button => button.textContent?.includes('Walk-forward'))!;
+    expect(walkForward.disabled).toBe(true);
+    expect(panel.textContent).toContain('Датасет ще не готовий');
+  });
+
+  it('enables training and runs walk-forward when the dataset is ready', async () => {
+    localStorage.setItem('crypto-ai-scalper.workspace.v1', JSON.stringify({
+      symbol: 'BTCUSDT', interval: '1m', sidebarOpen: true, page: 'Навчання ШІ',
+    }));
+    mockedApi.historyDatasetStatus.mockResolvedValue({
+      datasets: [{dataset_id: 'abc', interval: '1m', as_of_ms: null, built_at: '2026-12-21T10:00:00Z', status: 'OK', series_count: 5, ok_count: 5, degraded_count: 0, invalid_count: 0, error_count: 0, total_rows: 10000, total_missing_steps: 0, total_feature_rows: 9900}],
+      count: 1,
+    } as never);
+    await renderApp();
+    const panel = container.querySelector('.training-panel')!;
+    expect(panel.textContent).toContain('Датасет готовий');
+    const walkForward = [...panel.querySelectorAll<HTMLButtonElement>('button')]
+      .find(button => button.textContent?.includes('Walk-forward'))!;
+    expect(walkForward.disabled).toBe(false);
+    await act(async () => { walkForward.click(); });
+    expect(mockedApi.historyBaselines).toHaveBeenCalledWith('BTCUSDT', '1m', 5, 5);
+    expect(container.textContent).toContain('Walk-forward BTCUSDT (1m, горизонт 5 барів, фолдів 5)');
+    expect(container.textContent).toContain('logistic 61.64%');
   });
 });
