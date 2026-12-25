@@ -152,7 +152,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         await service.client.close()
 
 
-app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.1.89", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.1.90", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
 logger = logging.getLogger(__name__)
 
@@ -513,6 +513,9 @@ async def system_status():
         # 0.1.83: міряємо той самий том, що й самоперевірка (каталог даних),
         # а не cwd процесу — інакше панель і перевірка показували різне.
         disk = psutil.disk_usage(str(default_data_dir()))
+        # 0.1.90: окремо — том із файлами програми (cwd), бо дані й програма
+        # можуть жити на різних дисках (напр. дані на C:, програма на F:).
+        program_disk = psutil.disk_usage(os.getcwd())
         gpu = await asyncio.to_thread(_gpu_metrics)
         return {
             "cpu_percent": cpu,
@@ -521,6 +524,9 @@ async def system_status():
             "disk_free_gb": round(disk.free / 1024**3, 2),
             "disk_total_gb": round(disk.total / 1024**3, 2),
             "disk_drive": Path(str(default_data_dir())).drive or None,
+            "program_disk_free_gb": round(program_disk.free / 1024**3, 2),
+            "program_disk_total_gb": round(program_disk.total / 1024**3, 2),
+            "program_disk_drive": Path(os.getcwd()).drive or None,
             **gpu,
             "poll_interval_seconds": service.poll_interval_seconds,
             "stale_after_seconds": service.stale_after_seconds,
@@ -533,6 +539,9 @@ async def system_status():
             "disk_free_gb": None,
             "disk_total_gb": None,
             "disk_drive": None,
+            "program_disk_free_gb": None,
+            "program_disk_total_gb": None,
+            "program_disk_drive": None,
             "gpu": "Не перевірено",
             "gpu_percent": None,
             "vram_percent": None,

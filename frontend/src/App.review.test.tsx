@@ -842,7 +842,7 @@ describe('0.1.62 topbar cleanup, sidebar settings/logs, auto dataset rebuild', (
     await act(async () => { logsButton.click(); });
     const area = container.querySelector<HTMLTextAreaElement>('.logs-text')!;
     expect(area).toBeTruthy();
-    expect(area.value).toContain('Версія: 0.1.89');
+    expect(area.value).toContain('Версія: 0.1.90');
     expect(area.value).toContain('Самоперевірка:');
     const copyButton = [...container.querySelectorAll<HTMLButtonElement>('button')]
       .find(button => button.textContent?.includes('Копіювати діагностику'))!;
@@ -1567,5 +1567,24 @@ describe('0.1.89 backtest + honest disk labels (BACKTEST-001 core)', () => {
     expect(container.textContent).toContain('фінальний капітал 12,345.6 USDT (23.46%)');
     expect(container.textContent).toContain('buy&hold 40.1%');
     expect(container.textContent).toContain('Запис у журнал прогнозів: №9');
+  });
+});
+
+
+describe('0.1.90 both disks in the panel (data + program volumes)', () => {
+  it('shows free space on the data drive and on the program drive', async () => {
+    localStorage.setItem('crypto-ai-scalper.workspace.v1', JSON.stringify({
+      symbol: 'BTCUSDT', interval: '1m', sidebarOpen: true, page: 'Стан системи',
+    }));
+    mockedApi.system.mockResolvedValue({
+      cpu_percent: 1, ram_used_gb: 1, ram_total_gb: 16, disk_free_gb: 28, disk_total_gb: 125,
+      disk_drive: 'C:', program_disk_free_gb: 94.4, program_disk_total_gb: 500,
+      program_disk_drive: 'F:', gpu: 'NVIDIA RTX', gpu_percent: 42, vram_percent: 58,
+      vram_used_mb: 9500, vram_total_mb: 16384, poll_interval_seconds: 5, stale_after_seconds: 30,
+    } as never);
+    await renderApp();
+    expect(container.textContent).toContain('Диск вільно (дані C:) 28.0 ГБ');
+    expect(container.textContent).toContain('Диск програми F:');
+    expect(container.textContent).toContain('94.4 ГБ');
   });
 });

@@ -76,6 +76,9 @@ export type SystemStatus = {
   disk_free_gb: number | null;
   disk_total_gb: number | null;
   disk_drive?: string | null;
+  program_disk_free_gb?: number | null;
+  program_disk_total_gb?: number | null;
+  program_disk_drive?: string | null;
   gpu: string;
   gpu_percent: number | null;
   vram_percent: number | null;
