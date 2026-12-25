@@ -417,6 +417,7 @@ Windows 0.1.70: нота «read ECONNRESET» + selfcheck [error] checksum mismat
 За трьома зауваженнями користувача: версійний ZIP публікується asset-ом GitHub Release (ім’я GitHub Code→Download ZIP незмінюване — пояснено в README_UA); модалка логів показує знімок проблем і перевірок на момент відкриття (тест: refresh у «ok» після відкриття не стирає warn у модалці та діагностиці); на старті автоповтор самоперевірки через 3 с при відсутньому/не-ok першому звіті з перезапуском відліку (тести: не раніше 3 с, при ok зайвого виклику немає). Python 349, Vitest 89, Node 35, build OK.
 
 
+- 0.1.83: PRED-002 per-bar predictions (prediction_log + API + UI) і диск панелі на тому самому томі — Python 369, Vitest 92, Node 35, build OK (sandbox).
 - 0.1.82: stale-Parquet поріг >2 у підказці/панелі — Python 354, Vitest 91, Node 35, build OK (sandbox).
 ## Прогін 2026-12-25 (версія 0.1.81 — PRED-001 core журнал, Linux sandbox сесії розробки)
 

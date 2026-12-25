@@ -115,6 +115,28 @@ def build_labels_record(report: dict, *, app_version=None) -> dict:
     return record
 
 
+def build_per_bar_record(report: dict, *, app_version=None) -> dict:
+    """Journal payload for one per-bar prediction run (PRED-002 core)."""
+    record = _common(report, "per_bar_predictions", app_version)
+    record.update({
+        "mode": report.get("mode", "per_bar_predictions"),
+        "strategy": report.get("strategy"),
+        "horizon_bars": report.get("horizon_bars"),
+        "rows_total": report.get("rows_total"),
+        "labeled_rows": report.get("labeled_rows"),
+        "train_rows": report.get("train_rows"),
+        "test_rows": report.get("test_rows"),
+        "scored": report.get("scored"),
+        "skipped_unusable": report.get("skipped_unusable"),
+        "correct": report.get("correct"),
+        "accuracy_pct": report.get("accuracy_pct"),
+        "brier_score": report.get("brier_score"),
+        "expected_calibration_error": report.get("expected_calibration_error"),
+        "predictions_recorded": report.get("predictions_recorded", 0),
+    })
+    return record
+
+
 class PredictionJournalStore:
     """Append-only JSONL journal under ``<data_dir>/prediction_journal/``."""
 

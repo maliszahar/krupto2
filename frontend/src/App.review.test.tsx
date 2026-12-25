@@ -27,6 +27,7 @@ vi.mock('./lib/api', async importOriginal => {
       historyBaselines: vi.fn(),
       historyHorizonComparison: vi.fn(),
       historyTripleBarrier: vi.fn(),
+      historyPerBarPredictions: vi.fn(),
       walletStatus: vi.fn(),
       walletSell: vi.fn(),
       protectiveStatus: vi.fn(),
@@ -837,7 +838,7 @@ describe('0.1.62 topbar cleanup, sidebar settings/logs, auto dataset rebuild', (
     await act(async () => { logsButton.click(); });
     const area = container.querySelector<HTMLTextAreaElement>('.logs-text')!;
     expect(area).toBeTruthy();
-    expect(area.value).toContain('Версія: 0.1.81');
+    expect(area.value).toContain('Версія: 0.1.83');
     expect(area.value).toContain('Самоперевірка:');
     const copyButton = [...container.querySelectorAll<HTMLButtonElement>('button')]
       .find(button => button.textContent?.includes('Копіювати діагностику'))!;
@@ -1425,5 +1426,32 @@ describe('0.1.82 stale Parquet threshold >2 flags the guide and panel', () => {
     expect(guide.textContent).toContain('! 2 · Експорт у Parquet');
     expect(guide.textContent).toContain('є застарілі — бажано оновити');
     expect(container.textContent).toContain('застарілих файлів: 3 (переекспортуйте)');
+  });
+});
+
+
+describe('0.1.83 per-bar predictions (PRED-002 core)', () => {
+  it('shows per-bar log count in the panel and recorded count in the note', async () => {
+    localStorage.setItem('crypto-ai-scalper.workspace.v1', JSON.stringify({
+      symbol: 'BTCUSDT', interval: '1m', sidebarOpen: true, page: 'Стан системи',
+    }));
+    mockedApi.predictionJournalStatus.mockResolvedValue({
+      count: 2, invalid_lines: 0, records: [],
+      prediction_log: {count: 463, invalid_lines: 0},
+    } as never);
+    mockedApi.historyPerBarPredictions.mockResolvedValue({
+      symbol: 'BTCUSDT', interval: '1m', mode: 'per_bar_predictions', strategy: 'logistic',
+      horizon_bars: 5, scored: 463, correct: 231, accuracy_pct: 49.89, brier_score: 0.251,
+      predictions_recorded: 463, journal: {seq: 3, record_id: 'x'},
+    } as never);
+    await renderApp();
+    expect(container.textContent).toContain('Прогнозів по свічках: 463');
+    const button = [...container.querySelectorAll<HTMLButtonElement>('button')]
+      .find(candidate => candidate.textContent?.includes('Прогнози по свічках') && !candidate.closest('.data-guide'))!;
+    await act(async () => { button.click(); });
+    expect(mockedApi.historyPerBarPredictions).toHaveBeenCalledWith('BTCUSDT', '1m', 5);
+    expect(container.textContent).toContain('записано 463 прогнозів у журнал по свічках');
+    expect(container.textContent).toContain('влучень 231 з 463 (49.89%)');
+    expect(container.textContent).toContain('Запис у журнал прогнозів: №3');
   });
 });

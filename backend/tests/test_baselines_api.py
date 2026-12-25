@@ -32,6 +32,7 @@ def baselines_client(tmp_path, monkeypatch):
     monkeypatch.setattr(main_module, "_parquet_store", None)
     monkeypatch.setattr(main_module, "_dataset_store", None)
     monkeypatch.setattr(main_module, "_prediction_journal", None)
+    monkeypatch.setattr(main_module, "_prediction_log", None)
 
     async def run(actions):
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
@@ -45,6 +46,7 @@ def baselines_client(tmp_path, monkeypatch):
     monkeypatch.setattr(main_module, "_parquet_store", None)
     monkeypatch.setattr(main_module, "_dataset_store", None)
     monkeypatch.setattr(main_module, "_prediction_journal", None)
+    monkeypatch.setattr(main_module, "_prediction_log", None)
 
 
 def _seed_and_export(n=250):
@@ -211,3 +213,49 @@ def test_triple_barrier_run_is_journaled_with_label_counts(baselines_client):
     assert record["kind"] == "triple_barrier_labels"
     assert record["counts"] == body["counts"]
     assert record["labels_version"] == "triple-barrier-v1"
+
+
+def test_per_bar_predictions_are_recorded_and_journaled(baselines_client):
+    _seed_and_export(n=300)
+    (report, status) = baselines_client([
+        _post({"symbol": "BTCUSDT", "interval": "1m", "horizon": 5, "per_bar_predictions": True}),
+        ("GET", "/api/predictions/status", {"headers": AUTH}),
+    ])
+    assert report.status_code == 200, report.text
+    body = report.json()
+    assert body["mode"] == "per_bar_predictions"
+    assert body["strategy"] == "logistic"
+    assert body["scored"] > 0
+    assert body["predictions_recorded"] == body["scored"]
+    assert body["accuracy_pct"] == 100.0  # суцільний висхідний ряд
+    assert "predictions" not in body  # погорові записи не їдуть у відповідь
+    assert body["journal"]["seq"] == 1
+
+    journal = status.json()
+    record = journal["records"][0]
+    assert record["kind"] == "per_bar_predictions"
+    assert record["predictions_recorded"] == body["scored"]
+    assert record["correct"] == body["correct"]
+    assert journal["prediction_log"] == {"count": body["scored"], "invalid_lines": 0}
+
+
+def test_per_bar_predictions_must_be_bool(baselines_client):
+    _seed_and_export(n=300)
+    (report,) = baselines_client([
+        _post({"symbol": "BTCUSDT", "interval": "1m", "horizon": 5, "per_bar_predictions": "yes"})])
+    assert report.status_code == 422
+
+
+def test_per_bar_predictions_survive_damaged_log(baselines_client, tmp_path):
+    _seed_and_export(n=300)
+    log_path = tmp_path / "user-data" / "prediction_journal" / "predictions.jsonl"
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    log_path.write_text("{битий рядок\n", encoding="utf-8")
+    (report,) = baselines_client([
+        _post({"symbol": "BTCUSDT", "interval": "1m", "horizon": 5, "per_bar_predictions": True})])
+    assert report.status_code == 200, report.text
+    body = report.json()
+    assert body["scored"] > 0  # підсумок збережено
+    assert body["predictions_recorded"] == 0
+    assert "prediction_log_error" in body
+    assert body["journal"]["seq"] == 1  # журнал прогонів усе одно дописано

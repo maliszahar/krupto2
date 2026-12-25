@@ -403,6 +403,28 @@ export type PredictionJournalStatus = {
   count: number;
   invalid_lines: number;
   records: PredictionJournalRecord[];
+  prediction_log?: {count: number; invalid_lines: number};
+};
+export type PerBarPredictionsReport = {
+  symbol: string;
+  interval: string;
+  mode: string;
+  strategy: string;
+  horizon_bars: number;
+  rows_total: number;
+  labeled_rows: number;
+  train_rows: number;
+  test_rows: number;
+  scored: number;
+  skipped_unusable: number;
+  correct: number;
+  accuracy_pct: number | null;
+  brier_score: number | null;
+  expected_calibration_error: number | null;
+  predictions_recorded?: number;
+  prediction_log_error?: string;
+  journal?: {seq: number; record_id: string};
+  journal_error?: string;
 };
 export type BaselineReport = {
   mode?: string;
@@ -543,6 +565,9 @@ export const api = {
   historyTripleBarrier: (symbol:string, interval:string) =>
     post<TripleBarrierReport>('/api/history/baselines',
       {symbol, interval, horizon: 5, triple_barrier: true}),
+  historyPerBarPredictions: (symbol:string, interval:string, horizon=5) =>
+    post<PerBarPredictionsReport>('/api/history/baselines',
+      {symbol, interval, horizon, per_bar_predictions: true}),
   historyParquetExport: (symbol:string, interval:string) =>
     post<HistoryParquetExportResult>('/api/history/parquet', {symbol, interval}),
 };

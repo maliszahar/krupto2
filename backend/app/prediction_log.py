@@ -1,0 +1,149 @@
+"""Append-only per-bar prediction log (Stage 08, PRED-002 core).
+
+Where the PRED-001 journal (``prediction_journal.py``) keeps one record
+per *evaluation run*, this log keeps one record per *bar*: the model,
+its probability and direction for that bar, and the realised outcome
+once the horizon has passed. Records are immutable and fingerprinted
+(SHA-256 over the canonical record, same scheme as the run journal);
+appending refuses to continue on a log with damaged lines instead of
+extending a broken history. There is deliberately no update/delete API.
+
+In this core step the predictions are produced retrospectively over
+closed historical bars (the model is trained on the embargoed train
+part only, exactly like the split evaluator), so the realised outcome
+is known at write time and stored with the prediction. Live prediction
+on the forming stream builds on these records in later stages; nothing
+here is a trading signal.
+"""
+from __future__ import annotations
+
+import json
+import os
+import threading
+from datetime import datetime, timezone
+from pathlib import Path
+
+from .prediction_journal import _canonical, _fingerprint
+
+PREDICTION_LOG_VERSION = "per-bar-predictions-v1"
+MODEL_VERSION = "logistic-stdlib-v1"
+
+
+class PredictionLogError(ValueError):
+    """The per-bar prediction log cannot be written or verified honestly."""
+
+
+def _record_shape_valid(record: dict) -> bool:
+    for field in ("symbol", "interval", "strategy"):
+        if not isinstance(record.get(field), str) or not record.get(field):
+            return False
+    bar_index = record.get("bar_index")
+    if not isinstance(bar_index, int) or isinstance(bar_index, bool) or bar_index < 0:
+        return False
+    probability = record.get("predicted_probability_up")
+    if isinstance(probability, bool) or not isinstance(probability, (int, float)):
+        return False
+    if not 0.0 <= float(probability) <= 1.0:
+        return False
+    if record.get("predicted_direction") not in ("UP", "DOWN"):
+        return False
+    if record.get("actual_direction") not in ("UP", "DOWN"):
+        return False
+    if not isinstance(record.get("correct"), bool):
+        return False
+    open_time = record.get("bar_open_time_ms")
+    if open_time is not None and (not isinstance(open_time, int) or isinstance(open_time, bool)):
+        return False
+    return True
+
+
+class PredictionLogStore:
+    """Append-only JSONL per-bar prediction log under ``<data_dir>/prediction_journal/``."""
+
+    def __init__(self, data_dir: str | Path) -> None:
+        self._path = Path(data_dir).expanduser() / "prediction_journal" / "predictions.jsonl"
+        self._lock = threading.Lock()
+
+    @property
+    def path(self) -> Path:
+        return self._path
+
+    def _read_records(self) -> tuple[list[dict], int]:
+        """Valid records in order + count of damaged lines."""
+        if not self._path.exists():
+            return [], 0
+        records: list[dict] = []
+        invalid = 0
+        lines = self._path.read_text(encoding="utf-8").splitlines()
+        for line in lines:
+            if not line.strip():
+                invalid += 1
+                continue
+            try:
+                record = json.loads(line)
+            except ValueError:
+                invalid += 1
+                continue
+            if not isinstance(record, dict) or not _record_shape_valid(record):
+                invalid += 1
+                continue
+            record_id = record.get("record_id")
+            if not isinstance(record_id, str) or not record_id:
+                invalid += 1
+                continue
+            body = {key: value for key, value in record.items() if key != "record_id"}
+            try:
+                if _fingerprint(body) != record_id:
+                    invalid += 1
+                    continue
+            except (TypeError, ValueError):
+                invalid += 1
+                continue
+            records.append(record)
+        return records, invalid
+
+    def append_many(self, records: list[dict]) -> int:
+        """Append a batch of per-bar predictions; returns how many were stored.
+
+        Refuses (PredictionLogError) when any record is malformed or the
+        existing log already contains damaged lines. An empty batch is a
+        no-op returning 0 (and does not create the file).
+        """
+        if not isinstance(records, list):
+            raise PredictionLogError("Прогнози по свічках мають бути списком.")
+        if not records:
+            return 0
+        for index, record in enumerate(records):
+            if not isinstance(record, dict) or not _record_shape_valid(record):
+                raise PredictionLogError(
+                    f"Прогноз по свічках №{index + 1} неповний або некоректний — запис зупинено.")
+        try:
+            bodies = [json.loads(_canonical(record)) for record in records]
+        except (TypeError, ValueError) as exc:
+            raise PredictionLogError(
+                f"Прогноз по свічках не серіалізується в JSON: {exc}") from exc
+        recorded_at = datetime.now(timezone.utc).isoformat()
+        with self._lock:
+            _existing, invalid = self._read_records()
+            if invalid:
+                raise PredictionLogError(
+                    f"Журнал прогнозів по свічках містить пошкоджені рядки ({invalid}) — "
+                    "дописування зупинено, щоб не подовжувати биту історію. "
+                    "Надішліть цей текст розробнику.")
+            lines = []
+            for body in bodies:
+                body["recorded_at"] = recorded_at
+                stored = {**body, "record_id": _fingerprint(body)}
+                lines.append(_canonical(stored))
+            self._path.parent.mkdir(parents=True, exist_ok=True)
+            with self._path.open("a", encoding="utf-8") as handle:
+                handle.write("\n".join(lines) + "\n")
+                handle.flush()
+                os.fsync(handle.fileno())
+            return len(lines)
+
+    def status(self) -> dict:
+        """Honest counts: valid records + damaged lines (never edited away)."""
+        with self._lock:
+            records, invalid = self._read_records()
+        return {"count": len(records), "invalid_lines": invalid}

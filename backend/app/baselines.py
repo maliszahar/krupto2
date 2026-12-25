@@ -562,6 +562,89 @@ def evaluate_columns_horizons(columns: dict, *, horizons=HORIZON_COMPARISON_HORI
     }
 
 
+def evaluate_columns_per_bar(columns: dict, *, horizon: int = 5, test_fraction: float = 0.3,
+                           step_ms: int | None = None) -> dict:
+    """PRED-002 core: one logistic prediction per held-out bar, with outcome.
+
+    Same chronological discipline as the single-split evaluator: the
+    model trains only on the train part (embargo ``horizon`` before the
+    test part), then predicts every test bar. Each prediction carries
+    the realised direction at ``horizon`` bars, so the caller can append
+    it to the per-bar prediction log (``prediction_log.py``) as an
+    immutable record. The ``predictions`` list is internal transport —
+    the API strips it before responding and reports only the summary
+    plus how many records were actually stored.
+    """
+    if not isinstance(horizon, int) or isinstance(horizon, bool) or not 1 <= horizon <= 60:
+        raise BaselineError("Горизонт прогнозу має бути цілим від 1 до 60 барів.")
+    if not 0.05 < test_fraction < 0.9:
+        raise BaselineError("Частка тестової частини має бути між 0.05 і 0.9.")
+
+    labeled, excluded_flat, n = _build_labeled(columns, horizon, step_ms)
+    split = int(len(labeled) * (1 - test_fraction))
+    train = labeled[:max(0, split - horizon)]  # embargo, як у спліті
+    test = labeled[split:]
+    if not train or not test:
+        raise BaselineError("Не вдалося сформувати навчальну/тестову частини без перетину в часі.")
+
+    model = train_logistic([(feats, actual) for _i, feats, actual in train])
+    open_times = columns.get("open_time_ms") or []
+    predictions: list[dict] = []
+    correct = 0
+    brier_terms: list[float] = []
+    prob_pairs: list[tuple[float, int]] = []
+    skipped = 0
+    for index, feats, actual in test:
+        prob = _logreg_proba(model, feats)
+        if prob is None:
+            skipped += 1
+            continue
+        predicted_up = prob >= 0.5
+        is_correct = predicted_up == (actual == 1)
+        if is_correct:
+            correct += 1
+        brier_terms.append((prob - (1.0 if actual == 1 else 0.0)) ** 2)
+        prob_pairs.append((prob, actual))
+        open_time = None
+        if 0 <= index < len(open_times):
+            try:
+                open_time = int(open_times[index])
+            except (TypeError, ValueError):
+                open_time = None
+        predictions.append({
+            "bar_index": index,
+            "bar_open_time_ms": open_time,
+            "predicted_probability_up": round(prob, 6),
+            "predicted_direction": "UP" if predicted_up else "DOWN",
+            "actual_direction": "UP" if actual == 1 else "DOWN",
+            "correct": is_correct,
+        })
+    calibration = _calibration(prob_pairs)
+    scored = len(predictions)
+    return {
+        "mode": "per_bar_predictions",
+        "strategy": "logistic",
+        "horizon_bars": horizon,
+        "rows_total": n,
+        "labeled_rows": len(labeled),
+        "excluded_flat_rows": excluded_flat,
+        "train_rows": len(train),
+        "embargo_rows": split - len(train),
+        "test_rows": len(test),
+        "test_up_rows": sum(1 for _i, _f, a in test if a == 1),
+        "test_down_rows": sum(1 for _i, _f, a in test if a != 1),
+        "scored": scored,
+        "skipped_unusable": skipped,
+        "correct": correct,
+        "accuracy_pct": round(100.0 * correct / scored, 2) if scored else None,
+        "brier_score": round(sum(brier_terms) / len(brier_terms), 4) if brier_terms else None,
+        "expected_calibration_error": (
+            calibration["expected_calibration_error"] if calibration else None
+        ),
+        "predictions": predictions,
+    }
+
+
 def _load_parquet_columns(parquet_store: ParquetStore, symbol: str, interval: str) -> dict:
     if interval not in INTERVALS_MS:
         raise BaselineError(f"Непідтримуваний інтервал: {interval!r}.")
@@ -634,4 +717,18 @@ def evaluate_parquet_triple_barrier(parquet_store: ParquetStore, symbol: str, in
         "interval": interval,
         **_parquet_fingerprints(parquet_store, symbol, interval),
         **summarize_triple_barrier(report),
+    }
+
+
+def evaluate_parquet_per_bar(parquet_store: ParquetStore, symbol: str, interval: str,
+                             *, horizon: int = 5) -> dict:
+    """Load one verified Parquet series and predict every held-out bar (PRED-002)."""
+    columns = _load_parquet_columns(parquet_store, symbol, interval)
+    report = evaluate_columns_per_bar(
+        columns, horizon=horizon, step_ms=INTERVALS_MS[interval])
+    return {
+        "symbol": symbol,
+        "interval": interval,
+        **_parquet_fingerprints(parquet_store, symbol, interval),
+        **report,
     }
