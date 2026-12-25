@@ -144,3 +144,7 @@
 
 /* 0.1.73: visible hint while selfcheck auto-repeats on warn/error */
 .selfcheck-auto-note{color:#ffb020;font-size:11px;line-height:1.2}
+
+/* 0.1.75: red Logs dot must stay visible in collapsed / half-screen sidebar
+   (the ≤980px rule hides generic nav spans, including this dot). */
+.sidebar .nav-item .side-alert-dot{display:block;position:absolute;top:5px;right:5px;margin-left:0}

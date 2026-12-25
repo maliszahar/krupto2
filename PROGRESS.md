@@ -174,6 +174,12 @@
 - API: `compare_horizons: bool` (strict) у `HistoryBaselinesRequest`; Electron-валідатор тіла дозволяє лише boolean. UI: кнопка «Горизонти» у кроці 4 підказки та «Порівняти горизонти» нижче, нота з цифрами по дистанціях.
 - Тести: Python 338, Vitest 81, Node 35, build OK.
 
+## 0.1.75 — Auto pipeline heals DEGRADED; red dot survives half-screen sidebar
+
+- Скріншот користувача (0.1.74): горизонти працюють, автоповтор самоперевірки повторюється, але датасет вічно DEGRADED (75 missing). Корінь: `guideDatasetReady` (OK|DEGRADED) використовувався рішеннями автоматики — докачка універсу й перезбірка датасету пропускалися. Введено `guideDatasetComplete` (лише OK): автоматика при DEGRADED докачує прогалинні пари (бекенд-ремонт з 0.1.72), експортує Parquet і перезбирає; фінальна нота попереджає, якщо статус лишився не-OK. Крок 3: «!» для DEGRADED; пульс автоматики — до OK.
+- CSS: `@media(max-width:980px)` ховає `.nav-item span`, включно з `.side-alert-dot` — крапка позиціонована абсолютно в кутку кнопки з вищою специфічністю, видима в згорнутому меню.
+- Тести: Python 338, Vitest 83 (регресія DEGRADED-pipeline + dot у collapsed), Node 35, build OK.
+
 ## Важливі обмеження
 
 - Тільки відкриті Spot REST endpoints; event time для ціни/Bid/Ask не підтверджений.

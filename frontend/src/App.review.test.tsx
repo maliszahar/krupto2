@@ -820,7 +820,7 @@ describe('0.1.62 topbar cleanup, sidebar settings/logs, auto dataset rebuild', (
     await act(async () => { logsButton.click(); });
     const area = container.querySelector<HTMLTextAreaElement>('.logs-text')!;
     expect(area).toBeTruthy();
-    expect(area.value).toContain('Версія: 0.1.74');
+    expect(area.value).toContain('Версія: 0.1.75');
     expect(area.value).toContain('Самоперевірка:');
     const copyButton = [...container.querySelectorAll<HTMLButtonElement>('button')]
       .find(button => button.textContent?.includes('Копіювати діагностику'))!;
@@ -872,6 +872,43 @@ describe('0.1.62 topbar cleanup, sidebar settings/logs, auto dataset rebuild', (
     expect(mockedApi.historyParquetExport).toHaveBeenCalledWith('ALL', '1m');
     expect(mockedApi.historyDatasetBuild).toHaveBeenCalledWith('ALL', '1m');
     expect(container.textContent).toContain('Автоматика завершила всі кроки');
+  });
+
+  it('auto pipeline heals a DEGRADED dataset instead of skipping it (0.1.75)', async () => {
+    localStorage.setItem('crypto-ai-scalper.workspace.v1', JSON.stringify({
+      symbol: 'BTCUSDT', interval: '1m', sidebarOpen: true, page: 'Стан системи',
+    }));
+    mockedApi.historyStatus.mockResolvedValue({
+      entries: [{symbol: 'BTCUSDT', interval: '1m', candles: 1500, last_open_time_ms: 3, gaps_total: 75, checksum_ok: true}],
+      total_candles: 1500, total_bytes: 100, disk_limit_bytes: 536870912,
+      all_checksums_ok: true, supported_intervals: ['1m'], last_error: null,
+    } as never);
+    mockedApi.historyParquetStatus.mockResolvedValue({
+      entries: [{symbol: 'BTCUSDT', interval: '1m', rows: 1500, bytes: 100, sha256: 'x', source_sha256: 'y', exported_at: null, checksum_ok: true, stale: false}],
+      total_rows: 1500, total_bytes: 100, files: 1, stale_files: 0,
+      all_checksums_ok: true, last_error: null,
+    } as never);
+    mockedApi.historyDatasetStatus.mockResolvedValue({
+      datasets: [{dataset_id: 'abc', interval: '1m', as_of_ms: null, built_at: '2026-12-21T10:00:00Z', status: 'DEGRADED', series_count: 529, ok_count: 528, degraded_count: 1, invalid_count: 0, error_count: 0, total_rows: 827950, total_missing_steps: 75, total_feature_rows: 748895}],
+      count: 1,
+    } as never);
+    mockedApi.historyParquetExport.mockResolvedValue({
+      interval: '1m', results: [{rows: 1500}], failed: [], skipped: [], source: 'test',
+    } as never);
+    mockedApi.historyDatasetBuild.mockResolvedValue({dataset_id: 'def456', status: 'OK'} as never);
+    await renderApp();
+
+    const guide = container.querySelector('.data-guide')!;
+    expect(guide.textContent).toContain('! 3 · Датасет (DEGRADED');
+    const autoButton = container.querySelector<HTMLButtonElement>('.data-guide-auto')!;
+    expect(autoButton.className).toContain('pulse-attention');
+    await act(async () => { autoButton.click(); });
+
+    expect(mockedApi.historyBackfill).toHaveBeenCalledWith('PEPEUSDT', '1m');
+    expect(mockedApi.historyParquetExport).toHaveBeenCalledWith('ALL', '1m');
+    expect(mockedApi.historyDatasetBuild).toHaveBeenCalledWith('ALL', '1m');
+    expect(container.textContent).toContain('Автоматика завершила всі кроки');
+    expect(container.textContent).not.toContain('датасет після перезбірки лишився');
   });
 });
 
@@ -1183,5 +1220,15 @@ describe('0.1.74 horizon comparison', () => {
     expect(container.textContent).toContain('5: logistic 61%');
     expect(container.textContent).toContain('15: logistic 54%');
     expect(container.textContent).toContain('30 барів: немає даних');
+  });
+});
+
+describe('0.1.75 red Logs dot in collapsed sidebar', () => {
+  it('renders the dot even when the sidebar is collapsed to icons', async () => {
+    localStorage.setItem('crypto-ai-scalper.workspace.v1', JSON.stringify({
+      symbol: 'BTCUSDT', interval: '1m', sidebarOpen: false, page: 'Панель керування',
+    }));
+    await renderApp();
+    expect(container.querySelector('.sidebar.collapsed .side-alert-dot')).toBeTruthy();
   });
 });
