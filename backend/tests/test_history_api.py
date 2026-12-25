@@ -104,6 +104,43 @@ def test_backfill_adds_closed_candles_and_resumes_from_watermark(history_client)
     assert entry["gaps_total"] == 0  # 5 поспільних хвилин без пропусків
 
 
+def test_backfill_repairs_internal_gap_in_full_series(history_client):
+    # 0.1.72: серія вже має >= початкового вікна свічок, але всередині дірка —
+    # добір стартує з першої прогалини (store.first_gap_ms), а не тільки з хвоста.
+    state, call = history_client
+    step = STEP
+    t0 = BASE - 2000 * step
+
+    def segment(first_index, last_index):
+        return [_raw_candle(t0 + i * step) for i in range(first_index, last_index + 1)]
+
+    state["server_now_ms"] = t0 + 1600 * step
+    state["pages"]["BTCUSDT"] = segment(0, 1599)
+    (first,) = call([_backfill()])
+    assert first.status_code == 200, first.text
+    assert first.json()["results"][0]["added"] == 1500
+
+    state["server_now_ms"] = t0 + 1800 * step
+    state["pages"]["BTCUSDT"] = segment(1700, 1799)
+    (second,) = call([_backfill()])
+    assert second.json()["results"][0]["added"] == 100
+
+    def _entry():
+        (status,) = call([("GET", "/api/history/status", {"headers": AUTH})])
+        return next(item for item in status.json()["entries"]
+                    if item["symbol"] == "BTCUSDT" and item["interval"] == "1m")
+
+    entry = _entry()
+    assert entry["candles"] == 1600
+    assert entry["gaps_total"] == 100
+
+    state["pages"]["BTCUSDT"] = segment(0, 1799)
+    (third,) = call([_backfill()])
+    assert third.status_code == 200, third.text
+    assert third.json()["results"][0]["added"] == 100
+    assert _entry()["gaps_total"] == 0
+
+
 def test_backfill_all_continues_past_rate_limited_symbol(history_client):
     state, call = history_client
     state["pages"]["BTCUSDT"] = [_raw_candle(BASE)]

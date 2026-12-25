@@ -154,6 +154,13 @@
 - main.py: export_many/export, dataset build (ALL+single), evaluate_parquet — через asyncio.to_thread; event loop/heartbeat живі, довгі IPC-таймаути 0.1.70 працюють за призначенням.
 - Logs modal: problemLines (selfcheck warn/error + historyFailed + first_errors) → .logs-problems червоним; errorsText + copyErrors («Копіювати тільки помилки»), повна діагностика збережена.
 
+## 0.1.72 — Gap repair, stale threshold, readiness without warn trivia, fresh-pair skip
+
+- Діагностика 0.1.71: датасет 529 серій/0 помилок DEGRADED (1 серія, 75 missing), Parquet stale=1. Графік дописує append_candles (main.py candles endpoint) → 1 вічний stale; стара докачка при count>=1500 стартувала лише з watermark → внутрішні прогалини неремонтовані.
+- HistoryStore.first_gap_ms() з маніфесту; _backfill_symbol start=min(start, first_gap). Тест: 3 хвилі (1500 → +100 із діркою 100 → ремонт до gaps_total=0).
+- selfcheck: stale>2 warn, 1-2 → ok із приміткою; тест порога на реальних сторах.
+- Frontend: dataReady без warn-рівня (connection+dataset+last_errors+selfcheck error-level); side-alert-dot червона за problemLines на «Логи»; collectHistory ALL фільтрує свіжі+gapless пари за historyStatus (<=3 інтервали давнини), ранній вихід «уже свіжа».
+
 ## Важливі обмеження
 
 - Тільки відкриті Spot REST endpoints; event time для ціни/Bid/Ask не підтверджений.

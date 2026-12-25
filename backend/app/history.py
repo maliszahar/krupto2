@@ -381,6 +381,13 @@ class HistoryStore:
             index = self._index_for(symbol, interval)
             return max(index.records) if index.records else None
 
+    def first_gap_ms(self, symbol: str, interval: str) -> int | None:
+        """First missing open_time inside the stored series, if known."""
+        with self._lock:
+            entry = self._load_manifest().get("files", {}).get(f"{symbol}_{interval}")
+            gaps = entry.get("gaps") if entry else None
+            return int(gaps[0]) if gaps else None
+
     def status(self) -> dict:
         with self._lock:
             try:

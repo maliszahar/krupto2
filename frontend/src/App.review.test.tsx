@@ -819,7 +819,7 @@ describe('0.1.62 topbar cleanup, sidebar settings/logs, auto dataset rebuild', (
     await act(async () => { logsButton.click(); });
     const area = container.querySelector<HTMLTextAreaElement>('.logs-text')!;
     expect(area).toBeTruthy();
-    expect(area.value).toContain('Версія: 0.1.71');
+    expect(area.value).toContain('Версія: 0.1.72');
     expect(area.value).toContain('Самоперевірка:');
     const copyButton = [...container.querySelectorAll<HTMLButtonElement>('button')]
       .find(button => button.textContent?.includes('Копіювати діагностику'))!;
@@ -1043,5 +1043,37 @@ describe('0.1.71 logs errors-only copy + red problems', () => {
     expect(errButton).toBeTruthy();
     await act(async () => { errButton.click(); });
     expect(container.textContent).toContain('Скопійовано ✓ — тільки помилки');
+  });
+});
+
+describe('0.1.72 readiness ignores warn trivia; red dot; fresh pairs skipped', () => {
+  it('dataset OK + warn-level selfcheck still shows ГОТОВО, red dot marks problems', async () => {
+    mockedApi.historyDatasetStatus.mockResolvedValue({
+      datasets: [{dataset_id: 'abc', interval: '1m', as_of_ms: null, built_at: '2026-12-21T10:00:00Z', status: 'OK', series_count: 5, ok_count: 5, degraded_count: 0, invalid_count: 0, error_count: 0, total_rows: 10000, total_missing_steps: 0, total_feature_rows: 9900}],
+      count: 1,
+    } as never);
+    await renderApp();
+    expect(container.querySelector('.nav-status-chip.ok')?.textContent).toBe('ГОТОВО');
+    expect(container.querySelector('.side-alert-dot')).toBeTruthy();
+  });
+
+  it('skips universe pairs that are already fresh and gapless', async () => {
+    localStorage.setItem('crypto-ai-scalper.workspace.v1', JSON.stringify({
+      symbol: 'BTCUSDT', interval: '1m', sidebarOpen: true, page: 'Стан системи',
+    }));
+    const lastOpen = Date.parse('2026-12-21T10:16:30.000Z');
+    mockedApi.historyStatus.mockResolvedValue({
+      entries: ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'XRPUSDT', 'PEPEUSDT']
+        .map(symbol => ({symbol, interval: '1m', candles: 1500, gaps_total: 0, last_open_time_ms: lastOpen})),
+      total_candles: 9000, total_bytes: 1000, disk_limit_bytes: 536870912,
+      all_checksums_ok: true, supported_intervals: ['1m'], last_error: null,
+    } as never);
+    await renderApp();
+    const allButton = [...container.querySelectorAll<HTMLButtonElement>('button')]
+      .find(button => button.textContent?.includes('Історія всього універсу'))!;
+    expect(allButton).toBeTruthy();
+    await act(async () => { allButton.click(); });
+    expect(mockedApi.historyBackfill).not.toHaveBeenCalled();
+    expect(container.textContent).toContain('уже свіжа');
   });
 });

@@ -156,6 +156,30 @@ def test_selfcheck_dataset_warns_on_gaps(tmp_path):
     assert "Дозберіть історію" in checks["dataset"]["advice"]
 
 
+def test_parquet_stale_files_threshold(tmp_path):
+    # 0.1.72: 1-2 застарілі файли — ok (графік постійно дописує хвіст), >2 — warn.
+    from backend.app.selfcheck import _parquet_check
+    history, parquet = _stores(tmp_path)
+    from datetime import datetime, timezone
+
+    step = 60_000
+    base = (1_700_000_100_000 // step) * step
+    received = datetime.fromtimestamp((base + 10 * step) / 1000, tz=timezone.utc)
+
+    def candle(open_time):
+        return {"open_time_ms": open_time, "close_time_ms": open_time + step - 1,
+                "open": "99", "high": "105", "low": "95", "close": "100", "volume": "10"}
+
+    for symbol in ("BTCUSDT", "ETHUSDT", "SOLUSDT"):
+        history.append_candles(symbol, "1m", [candle(base)], received_at=received)
+        parquet.export(symbol, "1m")
+    history.append_candles("BTCUSDT", "1m", [candle(base + step)], received_at=received)
+    assert _parquet_check(parquet)["status"] == "ok"  # stale = 1 (хвіст графіка)
+    history.append_candles("ETHUSDT", "1m", [candle(base + step)], received_at=received)
+    history.append_candles("SOLUSDT", "1m", [candle(base + step)], received_at=received)
+    assert _parquet_check(parquet)["status"] == "warn"  # stale = 3
+
+
 def test_disk_check_warns_when_space_is_low(tmp_path, monkeypatch):
     # AUD-15 (окрема параметризація): <2 ГБ вільно → warn із порадою.
     monkeypatch.setattr("backend.app.selfcheck.shutil.disk_usage", _fake_disk(1024 ** 3))

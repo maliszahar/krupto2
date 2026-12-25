@@ -370,3 +370,8 @@ Stage 08 ML-001 друга родина: backend/app/forest.py (детермін
 ## Прогін 2026-12-25 (версія 0.1.71 — фоновий потік для важких операцій, GitHub-ні «Логи», Linux sandbox сесії розробки)
 
 Windows 0.1.70: нота «read ECONNRESET» + selfcheck [error] checksum mismatch Parquet. Причина: експорт/датасет/бейзлайни — синхронна робота в async-хендлерах; Electron watchdog (heartbeat 5 с, таймаут 1.5 с, поріг 3) перезапускав бекенд під час операції → обрив з'єднання і недописаний файл. Фікс: store.export_many/export, DatasetStore.build, evaluate_parquet обгорнуто в asyncio.to_thread (event loop вільний, heartbeat живий). За запитом користувача: у вікні «Логи» проблеми рендеряться червоним блоком .logs-problems, додано кнопку «Копіювати тільки помилки» (errorsText із problemLines: selfcheck warn/error, failed pairs, first_errors); повна діагностика збережена. Тести: Python 330, Vitest 75, Node 35, build OK.
+
+
+## Прогін 2026-12-25 (версія 0.1.72 — ремонт прогалин, поріг stale, готовність без warn, пропуск свіжих пар, Linux sandbox сесії розробки)
+
+За діагностикою користувача (0.1.71): датасет зібрано повністю (529 серій, 827 950 рядків, errors=0), лишались DEGRADED через 1 серію з прогалиною (75 missing) і вічний stale=1 Parquet (chart endpoint дописує свічки в історію на main.py:1447). Фікси: (1) HistoryStore.first_gap_ms() + _backfill_symbol стартує з першої прогалини — тест на 3 хвилі доводить ремонт до gaps_total=0 у повній серії; (2) selfcheck Parquet warn лише при stale>2 (тест порога); (3) frontend: dataReady ігнорує warn-рівень самоперевірки (ГОТОВО + червона крапка на «Логи» за problemLines>0); collectHistory('ALL') пропускає свіжі (<=3 інтервали) й gapless пари за historyStatus, ранній вихід «уже свіжа». Python 332, Vitest 77, Node 35, build OK.

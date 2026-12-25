@@ -118,15 +118,17 @@ def _parquet_check(parquet_store) -> dict:
         return _check("parquet", "Parquet-експорт", "error",
                       "Контрольна сума Parquet-файлу не збігається з маніфестом.",
                       "Натисніть «Експорт у Parquet» ще раз — файл буде створено заново з цілої історії.")
-    if status["stale_files"]:
+    if status["stale_files"] > 2:
         return _check("parquet", "Parquet-експорт", "warn",
                       f"Застарілих файлів Parquet: {status['stale_files']} (історія поповнилась після експорту).",
                       "Натисніть «Експорт у Parquet (інтервал)» — копія оновиться за кілька секунд.")
     if status["files"] == 0:
         return _check("parquet", "Parquet-експорт", "ok",
                       "Файлів Parquet ще немає — це нормально до першого експорту.")
+    stale_note = (f" Застарілих файлів: {status['stale_files']} — освіжаться наступним експортом."
+                  if status["stale_files"] else "")
     return _check("parquet", "Parquet-експорт", "ok",
-                  f"Parquet цілий: {status['files']} файлів, {status['total_rows']:,} рядків.")
+                  f"Parquet цілий: {status['files']} файлів, {status['total_rows']:,} рядків.{stale_note}")
 
 
 def _wallet_check(wallet) -> dict:

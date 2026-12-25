@@ -121,7 +121,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         await service.client.close()
 
 
-app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.1.71", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.1.72", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
 logger = logging.getLogger(__name__)
 
@@ -1649,6 +1649,11 @@ async def _backfill_symbol(store: HistoryStore, symbol: str, interval: str) -> d
         # свічки графіка вже створили watermark): закриваємо прогалину в
         # минулому від initial_start; дублі перекриття відсіє сховище.
         start = min(initial_start, (watermark + step) // step * step)
+    first_gap = store.first_gap_ms(symbol, interval)
+    if first_gap is not None:
+        # Ремонт внутрішньої прогалини (0.1.72): догружаємо від першої
+        # відсутньої свічки; дедуплікація сховища відсіє перекриття.
+        start = min(start, first_gap)
     added_total = duplicates_total = conflicts_total = skipped_total = 0
     reached_latest = False
     for _page_index in range(_BACKFILL_MAX_PAGES):

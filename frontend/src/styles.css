@@ -138,3 +138,6 @@
 .logs-actions .modal-done{margin-top:0;flex:1}
 .logs-copy-errors{flex:1;margin-top:0;padding:10px;border:1px solid #6b4e12;border-radius:8px;background:#2a2113;color:#ffb020;font-weight:750;font-size:10px;cursor:pointer}
 .logs-copy-errors:hover{border-color:#ffb020}
+
+/* 0.1.72: red problem dot by the Logs menu button */
+.side-alert-dot{background:#ff4d5e}

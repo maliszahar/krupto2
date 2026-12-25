@@ -16,6 +16,7 @@ const coins = [
 const featuredSymbols = coins.map(c=>c.symbol);
 function coinMeta(symbol:string){const found=coins.find(c=>c.symbol===symbol);if(found)return found;const ticker=symbol.endsWith('USDT')?symbol.slice(0,-4):symbol;return {symbol,name:ticker,ticker,color:'#9fb4c8',icon:'◆'};}
 const HISTORY_INTERVALS = ['1m','3m','5m','15m','1h'];
+const HISTORY_INTERVAL_MS: Record<string, number> = {'1m': 60000, '3m': 180000, '5m': 300000, '15m': 900000, '1h': 3600000};
 const menuItems = [
   {label:'ОГЛЯД', items:[
     ['Панель керування',LayoutDashboard,'Головний екран: ціни основних монет, пошук по всьому універсу USDT, графік, віртуальний гаманець і стан системи.'],
@@ -220,6 +221,21 @@ export default function App() {
           try{const loaded=await api.universe();symbols=loaded.symbols;setUniverse(loaded)}catch{symbols=[]}
         }
         targets=symbols&&symbols.length?symbols:[...featuredSymbols];
+        // Свіжі й цілі пари повторно не качаємо (0.1.72): повторні натискання
+        // автоматики тоді займають секунди, а не хвилини.
+        try{
+          const status=await api.historyStatus();
+          const stepMs=HISTORY_INTERVAL_MS[histInterval]??60000;
+          const nowMs=Date.now();
+          const fresh=new Set(status.entries.filter(entry=>entry.interval===histInterval&&entry.candles>0&&entry.gaps_total===0&&entry.last_open_time_ms!=null&&(nowMs-entry.last_open_time_ms)<=3*stepMs).map(entry=>entry.symbol));
+          const needed=targets.filter(symbol=>!fresh.has(symbol));
+          if(fresh.size&&needed.length<targets.length)setHistoryNote(`Докачую лише відсутні, застарілі та з прогалинами пари (${histInterval}): ${needed.length} з ${targets.length}…`);
+          if(!needed.length){
+            setHistoryNote(`Історія всіх пар (${histInterval}) уже свіжа й без прогалин — пропускаю.`);
+            return {added:0,failed:[],aborted:false};
+          }
+          targets=needed;
+        }catch{/* статус недоступний — качаємо всі пари, як раніше */}
       }else{
         targets=[...featuredSymbols];
       }
@@ -394,7 +410,7 @@ export default function App() {
   const [logsErrorsCopied,setLogsErrorsCopied]=useState(false);
   const diagnosticsText=[
     'Crypto AI Scalper Pro 2 Z — діагностика для розробника',
-    'Версія: 0.1.71',
+    'Версія: 0.1.72',
     `Час: ${new Date().toLocaleString('uk-UA',{timeZone:'Europe/Kyiv',hour12:false})}`,
     `Підключення Binance: ${statusLabel}`,
     `Процесор: ${system?.cpu_percent??'—'}% · Пам’ять: ${system?.ram_used_gb??'—'} із ${system?.ram_total_gb??'—'} ГБ · Диск вільно: ${system?.disk_free_gb??'—'} ГБ · GPU: ${system?.gpu||'немає даних'}`,
@@ -433,13 +449,14 @@ export default function App() {
     ||connection==='disconnected'||connection==='degraded'
     ||!!history?.last_error||!!parquet?.last_error||!!universe?.error
   );
-  const dataReady=guideDatasetReady&&!systemAttention;
+  // «Готово» = дані зібрано й немає критичних помилок; warn-дрібниці (1 застарілий файл) статус не тримають (0.1.72).
+  const dataReady=guideDatasetReady&&connection==='connected'&&!history?.last_error&&!parquet?.last_error&&!universe?.error&&!(selfcheck?.checks.some(item=>item.status==='error'));
   return <div className="app-shell">
     <aside className={`sidebar ${sidebarOpen?'':'collapsed'}`}>
       <div className="brand"><div className="brand-mark"><Activity size={19}/></div>{sidebarOpen&&<div className="brand-copy"><b>CRYPTO<span>AI</span></b><small>SCALPER PRO 2 Z</small><span className="brand-clock" title="Поточний час (Київ)"><KyivClock/></span></div>}<button className="sidebar-toggle has-tooltip" data-tooltip={sidebarOpen?'Згорнути меню: лишити тільки значки.':'Розгорнути меню з назвами розділів.'} onClick={()=>setSidebarOpen(!sidebarOpen)} aria-label={sidebarOpen?'Згорнути меню':'Розгорнути меню'}><Menu size={17}/></button></div>
       <div className="demo-indicator"><span className="pulse-dot"/>{sidebarOpen&&<><span>РЕЖИМ СПОСТЕРЕЖЕННЯ</span><CircleHelp size={14} onClick={()=>setHelp(true)}/></>}</div>
       <nav>{menuItems.map(section=><div className="nav-section" key={section.label}>{sidebarOpen&&<div className="nav-label">{section.label}</div>}{section.items.map(([label,Icon,description])=><button key={label} className={`nav-item has-tooltip ${activePage===label?'selected':''}${label==='Стан системи'&&!dataReady?' needs-attention':''}`} data-tooltip={description} onClick={()=>setActivePage(label)}><Icon size={17}/>{sidebarOpen&&<span>{label}</span>}{label==='Стан системи'&&sidebarOpen&&<span className={`nav-status-chip ${dataReady?'ok':'warn'}`} title={dataReady?'Дані готові, зауважень немає':'Дані ще не готові або є зауваження — відкрийте розділ «Стан системи»'}>{dataReady?'ГОТОВО':'НЕ ГОТОВО'}</span>}{activePage===label&&sidebarOpen&&<i/>}</button>)}</div>)}</nav>
-      <div className="sidebar-bottom"><div className="safety-card"><ShieldCheck size={17}/>{sidebarOpen&&<div><b>Віртуальні угоди</b><small>Реальні кошти не використовуються</small></div>}</div><button type="button" className={`nav-item side-action${activePage==='Налаштування'?' selected':''}`} onClick={()=>setActivePage('Налаштування')} title="Налаштування програми"><Settings size={17}/>{sidebarOpen&&<span>Налаштування</span>}</button><button type="button" className="nav-item side-action" onClick={openLogs} title="Діагностика та логи: скопіювати текст і надіслати розробнику"><ScrollText size={17}/>{sidebarOpen&&<span>Логи</span>}{systemAttention&&<span className="side-alert-dot"/>}</button><button className="nav-item help-link has-tooltip" data-tooltip="Проста інструкція: що вміє програма і як нею користуватись." onClick={()=>setHelp(true)}><BookOpen size={17}/>{sidebarOpen&&<span>Проста інструкція</span>}</button><div className="version">{sidebarOpen?'Версія 0.1.71 · ранній доступ':'0.1.71'}</div></div>
+      <div className="sidebar-bottom"><div className="safety-card"><ShieldCheck size={17}/>{sidebarOpen&&<div><b>Віртуальні угоди</b><small>Реальні кошти не використовуються</small></div>}</div><button type="button" className={`nav-item side-action${activePage==='Налаштування'?' selected':''}`} onClick={()=>setActivePage('Налаштування')} title="Налаштування програми"><Settings size={17}/>{sidebarOpen&&<span>Налаштування</span>}</button><button type="button" className="nav-item side-action" onClick={openLogs} title="Діагностика та логи: скопіювати текст і надіслати розробнику"><ScrollText size={17}/>{sidebarOpen&&<span>Логи</span>}{problemLines.length>0&&<span className="side-alert-dot"/>}</button><button className="nav-item help-link has-tooltip" data-tooltip="Проста інструкція: що вміє програма і як нею користуватись." onClick={()=>setHelp(true)}><BookOpen size={17}/>{sidebarOpen&&<span>Проста інструкція</span>}</button><div className="version">{sidebarOpen?'Версія 0.1.72 · ранній доступ':'0.1.72'}</div></div>
     </aside>
 
     <main className="main-area">
