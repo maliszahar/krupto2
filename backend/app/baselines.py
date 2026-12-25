@@ -645,6 +645,136 @@ def evaluate_columns_per_bar(columns: dict, *, horizon: int = 5, test_fraction: 
     }
 
 
+def _build_rows(columns: dict, horizon: int, step_ms: int | None) -> dict:
+    """Closes + every computable feature row + labeled subset (for live tails).
+
+    Mirrors ``_build_labeled`` but keeps feature rows whose horizon
+    outcome is not observable yet (the last ``horizon`` bars) — those
+    are exactly the bars a live prediction is made for.
+    """
+    closes: list[float] = []
+    for i, value in enumerate(columns.get("close") or []):
+        try:
+            close = float(value)
+        except (TypeError, ValueError) as exc:
+            raise BaselineError(f"Нечислове закриття у рядку {i}.") from exc
+        if not math.isfinite(close) or close <= 0:
+            raise BaselineError(f"Рядок {i}: закриття не скінченне або ≤ 0.")
+        closes.append(close)
+    n = len(closes)
+    if n < _MIN_LABELED + horizon + 30:
+        raise BaselineError(
+            f"Замало свічок для чесної оцінки ({n}); треба щонайменше "
+            f"{_MIN_LABELED + horizon + 30}."
+        )
+    try:
+        feature_rows = compute_features(columns, step_ms=step_ms)
+    except (FeatureError, KeyError, TypeError, ValueError) as exc:
+        raise BaselineError(f"Не вдалося обчислити ознаки для цієї серії: {exc}") from exc
+    labeled: list[tuple[int, dict, int]] = []
+    excluded_flat = 0
+    known_outcomes: dict[int, str] = {}
+    for index in range(n):
+        if index + horizon >= n:
+            break
+        forward = closes[index + horizon] / closes[index] - 1.0
+        if forward == 0:
+            excluded_flat += 1
+            known_outcomes[index] = "FLAT"
+        else:
+            known_outcomes[index] = "UP" if forward > 0 else "DOWN"
+    for row in feature_rows:
+        i = row["index"]
+        if i + horizon >= n:
+            continue
+        forward = closes[i + horizon] / closes[i] - 1.0
+        if forward == 0:
+            continue
+        labeled.append((i, row["features"], _sign(forward)))
+    if len(labeled) < _MIN_LABELED:
+        raise BaselineError(f"Замало розмічених рядків ({len(labeled)}); треба ≥ {_MIN_LABELED}.")
+    return {
+        "closes": closes,
+        "n": n,
+        "feature_rows": feature_rows,
+        "labeled": labeled,
+        "excluded_flat": excluded_flat,
+        "known_outcomes": known_outcomes,
+    }
+
+
+def evaluate_columns_live_predictions(columns: dict, *, horizon: int = 5,
+                                      test_fraction: float = 0.3,
+                                      step_ms: int | None = None) -> dict:
+    """PRED-002 live layer: predict the newest bars whose outcome is not due yet.
+
+    The logistic model trains on the chronological train part only
+    (embargo ``horizon`` before the split point, as in the split
+    evaluator). Live bars are the last ``horizon`` bars of the series:
+    at their close, the ``horizon``-bars-ahead outcome is genuinely
+    unknowable, so predictions are stored pending and resolved later
+    by the caller once more bars exist. ``known_outcomes`` (bar_index →
+    UP/DOWN/FLAT) lets the caller close older pending predictions;
+    both ``predictions`` and ``known_outcomes`` are internal transport
+    stripped before the API response.
+    """
+    if not isinstance(horizon, int) or isinstance(horizon, bool) or not 1 <= horizon <= 60:
+        raise BaselineError("Горизонт прогнозу має бути цілим від 1 до 60 барів.")
+    if not 0.05 < test_fraction < 0.9:
+        raise BaselineError("Частка тестової частини має бути між 0.05 і 0.9.")
+
+    built = _build_rows(columns, horizon, step_ms)
+    labeled = built["labeled"]
+    n = built["n"]
+    split = int(len(labeled) * (1 - test_fraction))
+    train = labeled[:max(0, split - horizon)]
+    if not train:
+        raise BaselineError("Не вдалося сформувати навчальну частину без перетину в часі.")
+
+    model = train_logistic([(feats, actual) for _i, feats, actual in train])
+    features_by_index = {row["index"]: row["features"] for row in built["feature_rows"]}
+    open_times = columns.get("open_time_ms") or []
+    predictions: list[dict] = []
+    skipped = 0
+    first_live = max(0, n - horizon)
+    for index in range(first_live, n):
+        feats = features_by_index.get(index)
+        prob = _logreg_proba(model, feats) if feats is not None else None
+        if prob is None:
+            skipped += 1
+            continue
+        open_time = None
+        if 0 <= index < len(open_times):
+            try:
+                open_time = int(open_times[index])
+            except (TypeError, ValueError):
+                open_time = None
+        predictions.append({
+            "kind": "prediction",
+            "bar_index": index,
+            "bar_open_time_ms": open_time,
+            "predicted_probability_up": round(prob, 6),
+            "predicted_direction": "UP" if prob >= 0.5 else "DOWN",
+            "actual_direction": None,
+            "correct": None,
+            "resolved": False,
+        })
+    return {
+        "mode": "live_predictions",
+        "strategy": "logistic",
+        "horizon_bars": horizon,
+        "rows_total": n,
+        "labeled_rows": len(labeled),
+        "excluded_flat_rows": built["excluded_flat"],
+        "train_rows": len(train),
+        "embargo_rows": split - len(train),
+        "live_bars": n - first_live,
+        "skipped_unusable": skipped,
+        "predictions": predictions,
+        "known_outcomes": {str(k): v for k, v in built["known_outcomes"].items()},
+    }
+
+
 def _load_parquet_columns(parquet_store: ParquetStore, symbol: str, interval: str) -> dict:
     if interval not in INTERVALS_MS:
         raise BaselineError(f"Непідтримуваний інтервал: {interval!r}.")
@@ -725,6 +855,20 @@ def evaluate_parquet_per_bar(parquet_store: ParquetStore, symbol: str, interval:
     """Load one verified Parquet series and predict every held-out bar (PRED-002)."""
     columns = _load_parquet_columns(parquet_store, symbol, interval)
     report = evaluate_columns_per_bar(
+        columns, horizon=horizon, step_ms=INTERVALS_MS[interval])
+    return {
+        "symbol": symbol,
+        "interval": interval,
+        **_parquet_fingerprints(parquet_store, symbol, interval),
+        **report,
+    }
+
+
+def evaluate_parquet_live_predictions(parquet_store: ParquetStore, symbol: str, interval: str,
+                                      *, horizon: int = 5) -> dict:
+    """Load one verified Parquet series and predict its newest bars (PRED-002 live)."""
+    columns = _load_parquet_columns(parquet_store, symbol, interval)
+    report = evaluate_columns_live_predictions(
         columns, horizon=horizon, step_ms=INTERVALS_MS[interval])
     return {
         "symbol": symbol,

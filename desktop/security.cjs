@@ -154,6 +154,7 @@ function isAllowedHistoryPostBody(route, body) {
     const compareOk = body.compare_horizons === undefined || typeof body.compare_horizons === 'boolean';
     const tripleOk = body.triple_barrier === undefined || typeof body.triple_barrier === 'boolean';
     const perBarOk = body.per_bar_predictions === undefined || typeof body.per_bar_predictions === 'boolean';
+    const liveOk = body.live_predictions === undefined || typeof body.live_predictions === 'boolean';
     const keysOk = keys === 'horizon,interval,symbol'
       || keys === 'folds,horizon,interval,symbol'
       || keys === 'compare_horizons,horizon,interval,symbol'
@@ -161,8 +162,10 @@ function isAllowedHistoryPostBody(route, body) {
       || keys === 'horizon,interval,symbol,triple_barrier'
       || keys === 'folds,horizon,interval,symbol,triple_barrier'
       || keys === 'horizon,interval,per_bar_predictions,symbol'
-      || keys === 'folds,horizon,interval,per_bar_predictions,symbol';
-    return keysOk && compareOk && tripleOk && perBarOk
+      || keys === 'folds,horizon,interval,per_bar_predictions,symbol'
+      || keys === 'horizon,interval,live_predictions,symbol'
+      || keys === 'folds,horizon,interval,live_predictions,symbol';
+    return keysOk && compareOk && tripleOk && perBarOk && liveOk
       && isUsdtPairSymbol(body.symbol) && intervalOk && foldsOk
       && Number.isInteger(body.horizon) && body.horizon >= 1 && body.horizon <= 60;
   }

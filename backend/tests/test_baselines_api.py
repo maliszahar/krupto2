@@ -236,7 +236,7 @@ def test_per_bar_predictions_are_recorded_and_journaled(baselines_client):
     assert record["kind"] == "per_bar_predictions"
     assert record["predictions_recorded"] == body["scored"]
     assert record["correct"] == body["correct"]
-    assert journal["prediction_log"] == {"count": body["scored"], "invalid_lines": 0}
+    assert journal["prediction_log"] == {"count": body["scored"], "pending": 0, "invalid_lines": 0}
 
 
 def test_per_bar_predictions_must_be_bool(baselines_client):
@@ -259,3 +259,64 @@ def test_per_bar_predictions_survive_damaged_log(baselines_client, tmp_path):
     assert body["predictions_recorded"] == 0
     assert "prediction_log_error" in body
     assert body["journal"]["seq"] == 1  # журнал прогонів усе одно дописано
+
+
+def _extend_series(n_from=300, n_to=312):
+    store = main_module._get_history_store()
+    candles = [{
+        "open_time_ms": BASE + i * STEP,
+        "close_time_ms": BASE + i * STEP + STEP - 1,
+        "open": "99", "high": str(101 + i), "low": "95",
+        "close": str(100 + i), "volume": str(10 + (i % 5)),
+    } for i in range(n_from, n_to)]
+    store.append_candles("BTCUSDT", "1m", candles, received_at=RECEIVED)
+    main_module._get_parquet_store().export("BTCUSDT", "1m")
+
+
+def test_live_predictions_pending_then_resolved(baselines_client):
+    _seed_and_export(n=300)
+    (report, status) = baselines_client([
+        _post({"symbol": "BTCUSDT", "interval": "1m", "horizon": 5, "live_predictions": True}),
+        ("GET", "/api/predictions/status", {"headers": AUTH}),
+    ])
+    assert report.status_code == 200, report.text
+    body = report.json()
+    assert body["mode"] == "live_predictions"
+    assert body["predicted_new"] == 5  # останні 5 свічок, результат ще не настав
+    assert body["resolved"] == 0
+    assert body["pending_total"] == 5
+    assert "predictions" not in body and "known_outcomes" not in body
+    journal = status.json()
+    assert journal["prediction_log"] == {"count": 5, "pending": 5, "invalid_lines": 0}
+    assert journal["records"][0]["kind"] == "live_predictions"
+
+    _extend_series()  # дані доростають: результати перших п'ятьох уже відомі
+    (report2, status2) = baselines_client([
+        _post({"symbol": "BTCUSDT", "interval": "1m", "horizon": 5, "live_predictions": True}),
+        ("GET", "/api/predictions/status", {"headers": AUTH}),
+    ])
+    body2 = report2.json()
+    assert body2["resolved"] == 5
+    assert body2["predicted_new"] == 5  # новий хвіст із 5 свічок
+    assert body2["pending_total"] == 5
+    assert status2.json()["prediction_log"] == {"count": 10, "pending": 5, "invalid_lines": 0}
+
+
+def test_live_predictions_repeat_call_is_idempotent(baselines_client):
+    _seed_and_export(n=300)
+    (first, second) = baselines_client([
+        _post({"symbol": "BTCUSDT", "interval": "1m", "horizon": 5, "live_predictions": True}),
+        _post({"symbol": "BTCUSDT", "interval": "1m", "horizon": 5, "live_predictions": True}),
+    ])
+    assert first.json()["predicted_new"] == 5
+    second_body = second.json()
+    assert second_body["predicted_new"] == 0
+    assert second_body["resolved"] == 0
+    assert second_body["pending_total"] == 5
+
+
+def test_live_predictions_must_be_bool(baselines_client):
+    _seed_and_export(n=300)
+    (report,) = baselines_client([
+        _post({"symbol": "BTCUSDT", "interval": "1m", "horizon": 5, "live_predictions": "yes"})])
+    assert report.status_code == 422

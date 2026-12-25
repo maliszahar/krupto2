@@ -403,7 +403,7 @@ export type PredictionJournalStatus = {
   count: number;
   invalid_lines: number;
   records: PredictionJournalRecord[];
-  prediction_log?: {count: number; invalid_lines: number};
+  prediction_log?: {count: number; pending: number; invalid_lines: number};
 };
 export type PerBarPredictionsReport = {
   symbol: string;
@@ -423,6 +423,26 @@ export type PerBarPredictionsReport = {
   expected_calibration_error: number | null;
   predictions_recorded?: number;
   prediction_log_error?: string;
+  journal?: {seq: number; record_id: string};
+  journal_error?: string;
+};
+export type LivePredictionsReport = {
+  symbol: string;
+  interval: string;
+  mode: string;
+  strategy: string;
+  horizon_bars: number;
+  rows_total: number;
+  labeled_rows: number;
+  train_rows: number;
+  live_bars: number;
+  skipped_unusable: number;
+  predicted_new?: number;
+  predictions_recorded?: number;
+  resolved?: number;
+  pending_total?: number | null;
+  prediction_log_error?: string;
+  resolution_error?: string;
   journal?: {seq: number; record_id: string};
   journal_error?: string;
 };
@@ -568,6 +588,9 @@ export const api = {
   historyPerBarPredictions: (symbol:string, interval:string, horizon=5) =>
     post<PerBarPredictionsReport>('/api/history/baselines',
       {symbol, interval, horizon, per_bar_predictions: true}),
+  historyLivePredictions: (symbol:string, interval:string, horizon=5) =>
+    post<LivePredictionsReport>('/api/history/baselines',
+      {symbol, interval, horizon, live_predictions: true}),
   historyParquetExport: (symbol:string, interval:string) =>
     post<HistoryParquetExportResult>('/api/history/parquet', {symbol, interval}),
 };

@@ -42,7 +42,8 @@ from .fee_engine import FeePolicy
 from .history import INTERVALS_MS as HISTORY_INTERVALS_MS
 from .history import HistoryError, HistoryStore
 from .baselines import (BaselineError, evaluate_parquet, evaluate_parquet_horizons,
-                        evaluate_parquet_per_bar, evaluate_parquet_triple_barrier)
+                        evaluate_parquet_live_predictions, evaluate_parquet_per_bar,
+                        evaluate_parquet_triple_barrier)
 from .labels import LabelError
 from .prediction_journal import (
     PredictionJournalError,
@@ -50,6 +51,7 @@ from .prediction_journal import (
     build_baseline_record,
     build_horizon_record,
     build_labels_record,
+    build_live_record,
     build_per_bar_record,
 )
 from .prediction_log import (
@@ -137,7 +139,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         await service.client.close()
 
 
-app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.1.83", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.1.84", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
 logger = logging.getLogger(__name__)
 
@@ -1654,6 +1656,7 @@ class HistoryBaselinesRequest(BaseModel):
     compare_horizons: bool = False
     triple_barrier: bool = False
     per_bar_predictions: bool = False
+    live_predictions: bool = False
 
 
 @app.post("/api/history/baselines")
@@ -1692,6 +1695,13 @@ async def history_baselines(payload: HistoryBaselinesRequest):
                 evaluate_parquet_per_bar, _get_parquet_store(), symbol, interval,
                 horizon=payload.horizon)
             builder = build_per_bar_record
+        elif payload.live_predictions:
+            # PRED-002 live layer (0.1.84): прогнози для найновіших свічок,
+            # результат яких ще не настав; закриття старих pending — нижче.
+            report = await asyncio.to_thread(
+                evaluate_parquet_live_predictions, _get_parquet_store(), symbol, interval,
+                horizon=payload.horizon)
+            builder = build_live_record
         elif payload.compare_horizons:
             # 0.1.74: той самий маршрут — порівняння 1/5/15/30 барів одним
             # запитом (folds=0 трактуємо як walk-forward із 5 фолдів).
@@ -1732,6 +1742,49 @@ async def history_baselines(payload: HistoryBaselinesRequest):
         except (PredictionLogError, OSError, TypeError, ValueError) as exc:
             report["predictions_recorded"] = 0
             report["prediction_log_error"] = f"Запис прогнозів по свічках не вдався: {exc}"
+    if payload.live_predictions:
+        # PRED-002 live: спочатку закриваємо старі pending-прогнози
+        # resolution-записами (результат уже в даних), потім дописуємо
+        # нові для останніх свічок. Збої фіксуємо чесно, підсумок зберігаємо.
+        outcomes = {int(k): v for k, v in report.pop("known_outcomes", {}).items()}
+        log = _get_prediction_log()
+        try:
+            report["resolved"] = await asyncio.to_thread(
+                log.resolve_pending, symbol=symbol, interval=interval,
+                outcomes=outcomes, app_version=app.version)
+        except (PredictionLogError, OSError, TypeError, ValueError) as exc:
+            report["resolved"] = 0
+            report["resolution_error"] = f"Закриття старих прогнозів не вдалося: {exc}"
+        bar_records = report.pop("predictions", [])
+        for bar_record in bar_records:
+            bar_record.update({
+                "prediction_version": PREDICTION_LOG_VERSION,
+                "symbol": symbol,
+                "interval": interval,
+                "horizon_bars": report.get("horizon_bars"),
+                "strategy": report.get("strategy"),
+                "model_version": PREDICTION_MODEL_VERSION,
+                "data_sha256": report.get("data_sha256"),
+                "source_sha256": report.get("source_sha256"),
+                "app_version": app.version,
+            })
+        existing_keys = await asyncio.to_thread(log.prediction_keys, symbol, interval)
+        new_records = [
+            r for r in bar_records
+            if (r.get("bar_index"), r.get("horizon_bars"), r.get("strategy")) not in existing_keys
+        ]
+        try:
+            report["predictions_recorded"] = await asyncio.to_thread(
+                log.append_many, new_records)
+        except (PredictionLogError, OSError, TypeError, ValueError) as exc:
+            report["predictions_recorded"] = 0
+            report["prediction_log_error"] = f"Запис прогнозів по свічках не вдався: {exc}"
+        report["predicted_new"] = report["predictions_recorded"]
+        try:
+            report["pending_total"] = (
+                await asyncio.to_thread(log.status))["pending"]
+        except Exception:
+            report["pending_total"] = None
     # PRED-001 (0.1.81): append-only журнал — оцінку пораховано, тепер вона
     # лишається записом. Збій запису не ховаємо, але й метрики не втрачаємо:
     # звіт повертається з journal_error, нота програми це показує чесно.

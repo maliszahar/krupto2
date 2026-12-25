@@ -1,19 +1,30 @@
-"""Append-only per-bar prediction log (Stage 08, PRED-002 core).
+"""Append-only per-bar prediction log (Stage 08, PRED-002).
 
 Where the PRED-001 journal (``prediction_journal.py``) keeps one record
-per *evaluation run*, this log keeps one record per *bar*: the model,
-its probability and direction for that bar, and the realised outcome
-once the horizon has passed. Records are immutable and fingerprinted
-(SHA-256 over the canonical record, same scheme as the run journal);
-appending refuses to continue on a log with damaged lines instead of
-extending a broken history. There is deliberately no update/delete API.
+per *evaluation run*, this log keeps one record per *bar prediction*:
+the model, its probability and direction for that bar, and — once the
+horizon has passed — the realised outcome.
 
-In this core step the predictions are produced retrospectively over
-closed historical bars (the model is trained on the embargoed train
-part only, exactly like the split evaluator), so the realised outcome
-is known at write time and stored with the prediction. Live prediction
-on the forming stream builds on these records in later stages; nothing
-here is a trading signal.
+Two record kinds live in the same append-only JSONL file
+(``<data_dir>/prediction_journal/predictions.jsonl``):
+
+* ``prediction`` — a forecast for one bar. Retrospective evaluations
+  (0.1.83) store the already-known outcome inline
+  (``actual_direction``/``correct`` set, ``resolved`` true). Live
+  predictions (0.1.84) for the most recent closed bars are stored
+  pending (``actual_direction``/``correct`` null, ``resolved`` false)
+  because their horizon has not elapsed yet.
+* ``resolution`` — appended later when the outcome for a pending
+  prediction becomes observable; it references the prediction by its
+  ``record_id`` and carries the actual direction (or ``FLAT`` when the
+  horizon close equals the entry close) and whether the forecast was
+  correct. Resolutions never edit the original prediction record.
+
+Records are immutable and fingerprinted (SHA-256 over the canonical
+record, same scheme as the run journal); appending refuses to continue
+on a log with damaged lines instead of extending a broken history.
+There is deliberately no update/delete API. Nothing here is a trading
+signal.
 """
 from __future__ import annotations
 
@@ -25,7 +36,7 @@ from pathlib import Path
 
 from .prediction_journal import _canonical, _fingerprint
 
-PREDICTION_LOG_VERSION = "per-bar-predictions-v1"
+PREDICTION_LOG_VERSION = "per-bar-predictions-v2"
 MODEL_VERSION = "logistic-stdlib-v1"
 
 
@@ -33,12 +44,15 @@ class PredictionLogError(ValueError):
     """The per-bar prediction log cannot be written or verified honestly."""
 
 
-def _record_shape_valid(record: dict) -> bool:
+def _is_int(value) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _prediction_shape_valid(record: dict) -> bool:
     for field in ("symbol", "interval", "strategy"):
         if not isinstance(record.get(field), str) or not record.get(field):
             return False
-    bar_index = record.get("bar_index")
-    if not isinstance(bar_index, int) or isinstance(bar_index, bool) or bar_index < 0:
+    if not _is_int(record.get("bar_index")) or record["bar_index"] < 0:
         return False
     probability = record.get("predicted_probability_up")
     if isinstance(probability, bool) or not isinstance(probability, (int, float)):
@@ -47,14 +61,38 @@ def _record_shape_valid(record: dict) -> bool:
         return False
     if record.get("predicted_direction") not in ("UP", "DOWN"):
         return False
-    if record.get("actual_direction") not in ("UP", "DOWN"):
+    actual = record.get("actual_direction")
+    correct = record.get("correct")
+    if actual is None and correct is None:
+        return True  # pending live prediction (resolved later)
+    if actual in ("UP", "DOWN") and isinstance(correct, bool):
+        return True  # resolved inline (retrospective evaluation)
+    return False
+
+
+def _resolution_shape_valid(record: dict) -> bool:
+    if not isinstance(record.get("prediction_record_id"), str) or not record.get("prediction_record_id"):
         return False
-    if not isinstance(record.get("correct"), bool):
+    for field in ("symbol", "interval"):
+        if not isinstance(record.get(field), str) or not record.get(field):
+            return False
+    if not _is_int(record.get("bar_index")) or record["bar_index"] < 0:
         return False
+    if record.get("actual_direction") not in ("UP", "DOWN", "FLAT"):
+        return False
+    correct = record.get("correct")
+    if record["actual_direction"] == "FLAT":
+        return correct is None
+    return isinstance(correct, bool)
+
+
+def _shape_valid(record: dict) -> bool:
     open_time = record.get("bar_open_time_ms")
-    if open_time is not None and (not isinstance(open_time, int) or isinstance(open_time, bool)):
+    if open_time is not None and not _is_int(open_time):
         return False
-    return True
+    if record.get("kind") == "resolution":
+        return _resolution_shape_valid(record)
+    return _prediction_shape_valid(record)
 
 
 class PredictionLogStore:
@@ -84,7 +122,7 @@ class PredictionLogStore:
             except ValueError:
                 invalid += 1
                 continue
-            if not isinstance(record, dict) or not _record_shape_valid(record):
+            if not isinstance(record, dict) or not _shape_valid(record):
                 invalid += 1
                 continue
             record_id = record.get("record_id")
@@ -102,8 +140,23 @@ class PredictionLogStore:
             records.append(record)
         return records, invalid
 
+    def _append_bodies(self, bodies: list[dict]) -> int:
+        """Fingerprint and append already-validated bodies. Caller holds the lock."""
+        recorded_at = datetime.now(timezone.utc).isoformat()
+        lines = []
+        for body in bodies:
+            body["recorded_at"] = recorded_at
+            stored = {**body, "record_id": _fingerprint(body)}
+            lines.append(_canonical(stored))
+        self._path.parent.mkdir(parents=True, exist_ok=True)
+        with self._path.open("a", encoding="utf-8") as handle:
+            handle.write("\n".join(lines) + "\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        return len(lines)
+
     def append_many(self, records: list[dict]) -> int:
-        """Append a batch of per-bar predictions; returns how many were stored.
+        """Append a batch of prediction records; returns how many were stored.
 
         Refuses (PredictionLogError) when any record is malformed or the
         existing log already contains damaged lines. An empty batch is a
@@ -114,7 +167,8 @@ class PredictionLogStore:
         if not records:
             return 0
         for index, record in enumerate(records):
-            if not isinstance(record, dict) or not _record_shape_valid(record):
+            if not isinstance(record, dict) or record.get("kind") == "resolution" \
+                    or not _prediction_shape_valid(record):
                 raise PredictionLogError(
                     f"Прогноз по свічках №{index + 1} неповний або некоректний — запис зупинено.")
         try:
@@ -122,7 +176,6 @@ class PredictionLogStore:
         except (TypeError, ValueError) as exc:
             raise PredictionLogError(
                 f"Прогноз по свічках не серіалізується в JSON: {exc}") from exc
-        recorded_at = datetime.now(timezone.utc).isoformat()
         with self._lock:
             _existing, invalid = self._read_records()
             if invalid:
@@ -130,20 +183,87 @@ class PredictionLogStore:
                     f"Журнал прогнозів по свічках містить пошкоджені рядки ({invalid}) — "
                     "дописування зупинено, щоб не подовжувати биту історію. "
                     "Надішліть цей текст розробнику.")
-            lines = []
-            for body in bodies:
-                body["recorded_at"] = recorded_at
-                stored = {**body, "record_id": _fingerprint(body)}
-                lines.append(_canonical(stored))
-            self._path.parent.mkdir(parents=True, exist_ok=True)
-            with self._path.open("a", encoding="utf-8") as handle:
-                handle.write("\n".join(lines) + "\n")
-                handle.flush()
-                os.fsync(handle.fileno())
-            return len(lines)
+            return self._append_bodies(bodies)
 
-    def status(self) -> dict:
-        """Honest counts: valid records + damaged lines (never edited away)."""
+    @staticmethod
+    def _is_prediction(record: dict) -> bool:
+        return record.get("kind") != "resolution"
+
+    @staticmethod
+    def _resolved_ids(records: list[dict]) -> set[str]:
+        """Record ids of predictions already closed (inline or by resolution)."""
+        resolved: set[str] = set()
+        for record in records:
+            if record.get("kind") == "resolution":
+                resolved.add(record["prediction_record_id"])
+            elif record.get("actual_direction") is not None:
+                resolved.add(record["record_id"])
+        return resolved
+
+    def prediction_keys(self, symbol: str, interval: str) -> set[tuple]:
+        """Existing (bar_index, horizon_bars, strategy) keys for one series — dedup for live runs."""
+        with self._lock:
+            records, _invalid = self._read_records()
+        keys = set()
+        for record in records:
+            if self._is_prediction(record) and record.get("symbol") == symbol \
+                    and record.get("interval") == interval:
+                keys.add((record.get("bar_index"), record.get("horizon_bars"), record.get("strategy")))
+        return keys
+
+    def resolve_pending(self, *, symbol: str, interval: str, outcomes: dict,
+                        app_version=None) -> int:
+        """Append resolution records for pending predictions whose outcome is now known.
+
+        ``outcomes`` maps bar_index → "UP"/"DOWN"/"FLAT". Returns how many
+        predictions were resolved by this call. Original prediction records
+        are never touched.
+        """
+        if not isinstance(outcomes, dict):
+            raise PredictionLogError("Результати свічок для закриття прогнозів мають бути словником.")
         with self._lock:
             records, invalid = self._read_records()
-        return {"count": len(records), "invalid_lines": invalid}
+            if invalid:
+                raise PredictionLogError(
+                    f"Журнал прогнозів по свічках містить пошкоджені рядки ({invalid}) — "
+                    "дописування зупинено, щоб не подовжувати биту історію. "
+                    "Надішліть цей текст розробнику.")
+            resolved_ids = self._resolved_ids(records)
+            bodies = []
+            for record in records:
+                if not self._is_prediction(record):
+                    continue
+                if record.get("symbol") != symbol or record.get("interval") != interval:
+                    continue
+                if record["record_id"] in resolved_ids:
+                    continue
+                outcome = outcomes.get(record["bar_index"])
+                if outcome not in ("UP", "DOWN", "FLAT"):
+                    continue
+                bodies.append({
+                    "prediction_version": PREDICTION_LOG_VERSION,
+                    "kind": "resolution",
+                    "symbol": symbol,
+                    "interval": interval,
+                    "horizon_bars": record.get("horizon_bars"),
+                    "strategy": record.get("strategy"),
+                    "model_version": record.get("model_version"),
+                    "bar_index": record["bar_index"],
+                    "prediction_record_id": record["record_id"],
+                    "actual_direction": outcome,
+                    "correct": None if outcome == "FLAT"
+                    else record.get("predicted_direction") == outcome,
+                    "app_version": app_version,
+                })
+            if not bodies:
+                return 0
+            return self._append_bodies(bodies)
+
+    def status(self) -> dict:
+        """Honest counts: predictions, still-pending ones, damaged lines."""
+        with self._lock:
+            records, invalid = self._read_records()
+        resolved_ids = self._resolved_ids(records)
+        predictions = [r for r in records if self._is_prediction(r)]
+        pending = sum(1 for r in predictions if r["record_id"] not in resolved_ids)
+        return {"count": len(predictions), "pending": pending, "invalid_lines": invalid}

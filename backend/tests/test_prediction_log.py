@@ -32,7 +32,7 @@ def test_append_many_and_status(tmp_path):
     store = PredictionLogStore(tmp_path)
     stored = store.append_many([_record(bar_index=i) for i in range(3)])
     assert stored == 3
-    assert store.status() == {"count": 3, "invalid_lines": 0}
+    assert store.status() == {"count": 3, "pending": 0, "invalid_lines": 0}
     lines = store.path.read_text(encoding="utf-8").splitlines()
     assert len(lines) == 3
     first = json.loads(lines[0])
@@ -45,7 +45,7 @@ def test_empty_append_is_noop_without_file(tmp_path):
     store = PredictionLogStore(tmp_path)
     assert store.append_many([]) == 0
     assert not store.path.exists()
-    assert store.status() == {"count": 0, "invalid_lines": 0}
+    assert store.status() == {"count": 0, "pending": 0, "invalid_lines": 0}
 
 
 @pytest.mark.parametrize("overrides", [
@@ -57,6 +57,8 @@ def test_empty_append_is_noop_without_file(tmp_path):
     {"bar_index": True},
     {"bar_index": -1},
     {"symbol": ""},
+    {"actual_direction": None, "correct": True},
+    {"actual_direction": "UP", "correct": None},
 ])
 def test_malformed_records_are_rejected(tmp_path, overrides):
     store = PredictionLogStore(tmp_path)
@@ -86,3 +88,56 @@ def test_garbage_line_blocks_append(tmp_path):
     assert store.status()["invalid_lines"] == 1
     with pytest.raises(PredictionLogError):
         store.append_many([_record()])
+
+
+def _pending_record(**overrides):
+    return _record(kind="prediction", actual_direction=None, correct=None,
+                   resolved=False, **overrides)
+
+
+def test_pending_prediction_and_resolution(tmp_path):
+    store = PredictionLogStore(tmp_path)
+    assert store.append_many([_pending_record(bar_index=295), _pending_record(bar_index=296)]) == 2
+    assert store.status() == {"count": 2, "pending": 2, "invalid_lines": 0}
+    resolved = store.resolve_pending(symbol="BTCUSDT", interval="1m",
+                                     outcomes={295: "UP", 296: "DOWN"}, app_version="0.1.84")
+    assert resolved == 2
+    assert store.status() == {"count": 2, "pending": 0, "invalid_lines": 0}
+    # повторне закриття нічого не дописує
+    assert store.resolve_pending(symbol="BTCUSDT", interval="1m",
+                                 outcomes={295: "UP"}, app_version="0.1.84") == 0
+    lines = store.path.read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 4  # 2 прогнози + 2 resolution
+    resolution = json.loads(lines[2])
+    assert resolution["kind"] == "resolution"
+    assert resolution["actual_direction"] == "UP"
+    assert resolution["correct"] is True
+
+
+def test_flat_resolution_has_no_correct_value(tmp_path):
+    store = PredictionLogStore(tmp_path)
+    store.append_many([_pending_record(bar_index=10)])
+    assert store.resolve_pending(symbol="BTCUSDT", interval="1m",
+                                 outcomes={10: "FLAT"}) == 1
+    assert store.status()["pending"] == 0
+    resolution = json.loads(store.path.read_text(encoding="utf-8").splitlines()[1])
+    assert resolution["actual_direction"] == "FLAT"
+    assert resolution["correct"] is None
+
+
+def test_resolution_for_other_series_is_ignored(tmp_path):
+    store = PredictionLogStore(tmp_path)
+    store.append_many([_pending_record(bar_index=10)])
+    assert store.resolve_pending(symbol="ETHUSDT", interval="1m",
+                                 outcomes={10: "UP"}) == 0
+    assert store.resolve_pending(symbol="BTCUSDT", interval="1m",
+                                 outcomes={11: "UP"}) == 0
+    assert store.status()["pending"] == 1
+
+
+def test_prediction_keys_dedup_source(tmp_path):
+    store = PredictionLogStore(tmp_path)
+    store.append_many([_pending_record(bar_index=10)])
+    keys = store.prediction_keys("BTCUSDT", "1m")
+    assert (10, 5, "logistic") in keys
+    assert store.prediction_keys("ETHUSDT", "1m") == set()

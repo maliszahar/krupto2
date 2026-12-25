@@ -137,6 +137,24 @@ def build_per_bar_record(report: dict, *, app_version=None) -> dict:
     return record
 
 
+def build_live_record(report: dict, *, app_version=None) -> dict:
+    """Journal payload for one live-prediction run (PRED-002 live layer)."""
+    record = _common(report, "live_predictions", app_version)
+    record.update({
+        "mode": report.get("mode", "live_predictions"),
+        "strategy": report.get("strategy"),
+        "horizon_bars": report.get("horizon_bars"),
+        "train_rows": report.get("train_rows"),
+        "live_bars": report.get("live_bars"),
+        "skipped_unusable": report.get("skipped_unusable"),
+        "predicted_new": report.get("predicted_new"),
+        "resolved": report.get("resolved"),
+        "pending_total": report.get("pending_total"),
+        "predictions_recorded": report.get("predictions_recorded", 0),
+    })
+    return record
+
+
 class PredictionJournalStore:
     """Append-only JSONL journal under ``<data_dir>/prediction_journal/``."""
 
