@@ -208,6 +208,8 @@ def build_backtest_record(report: dict, *, app_version=None) -> dict:
         "losses": report.get("losses"),
         "fees_paid": report.get("fees_paid"),
         "max_drawdown_pct": report.get("max_drawdown_pct"),
+        "exposure_pct": report.get("exposure_pct"),
+        "model": report.get("model"),
         "bars": report.get("bars"),
         "retrains": report.get("retrains"),
         "test_bars": report.get("test_bars"),

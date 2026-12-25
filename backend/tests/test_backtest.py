@@ -95,3 +95,49 @@ def test_model_backtest_on_pure_noise_completes_honestly():
     assert report["mode"] == "backtest"
     assert report["final_equity"] > 0
     assert report["trades"] >= 0
+
+
+def test_rsi_rule_flat_on_overbought_uptrend_and_long_on_oversold_downtrend():
+    # 0.1.104: RSI>70 — flat навіть на зростанні; RSI<30 — long навіть на падінні.
+    up = backtest_columns(_columns([100.0 + i for i in range(200)]),
+                          strategy="rsi_rule", step_ms=STEP_MS)
+    assert up["strategy"] == "rsi_rule"
+    assert up["trades"] == 0
+    assert up["exposure_pct"] == 0.0
+
+    down = backtest_columns(_columns([300.0 - i for i in range(200)]),
+                            strategy="rsi_rule", step_ms=STEP_MS)
+    assert down["trades"] == 1  # купив на перепроданому ряді і тримав до кінця
+    assert down["final_equity"] < down["initial_cash"]
+    assert down["exposure_pct"] > 50.0
+
+
+def test_exposure_pct_reflects_time_in_market():
+    long_report = backtest_columns(_columns([100.0 + i for i in range(200)]),
+                                   step_ms=STEP_MS)
+    assert 80.0 < long_report["exposure_pct"] <= 100.0
+    flat_report = backtest_columns(_columns([300.0 - i for i in range(200)]),
+                                   step_ms=STEP_MS)
+    assert flat_report["exposure_pct"] == 0.0
+
+
+def test_forest_model_backtest_on_uptrend_constant_forest_always_long():
+    from backend.app.backtest import backtest_model_columns
+    closes = [100.0 + i for i in range(300)]
+    report = backtest_model_columns(_columns(closes), step_ms=STEP_MS,
+                                    model_kind="forest")
+    assert report["strategy"] == "forest_walkforward"
+    assert report["model"] == "forest"
+    assert report["retrains"] >= 1
+    assert report["test_bars"] > 0
+    # суцільний висхідний ряд: train лише UP → forest завжди «вгору»
+    assert report["trades"] == 1
+    assert report["wins"] == 1
+    assert report["exposure_pct"] > 50.0
+
+
+def test_unknown_model_kind_is_honest_error():
+    from backend.app.backtest import backtest_model_columns
+    with pytest.raises(BacktestError):
+        backtest_model_columns(_columns([100.0 + i for i in range(300)]),
+                               step_ms=STEP_MS, model_kind="neural")

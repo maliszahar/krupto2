@@ -310,6 +310,11 @@ test('history routes (Stage 07) follow the same IPC allowlist pattern', () => {
   assert.equal(isAllowedHistoryPostBody('/api/history/baselines', { symbol: 'BTCUSDT', interval: '1m', horizon: 5, backtest: 'yes' }), false);
   assert.equal(isAllowedHistoryPostBody('/api/history/baselines', { symbol: 'BTCUSDT', interval: '1m', horizon: 5, backtest_model: true }), true);
   assert.equal(isAllowedHistoryPostBody('/api/history/baselines', { symbol: 'BTCUSDT', interval: '1m', horizon: 5, backtest_model: 'yes' }), false);
+  // BACKTEST-001 (0.1.104): вибір стратегії / моделі — лише білі списки.
+  assert.equal(isAllowedHistoryPostBody('/api/history/baselines', { symbol: 'BTCUSDT', interval: '1m', horizon: 5, backtest: true, backtest_strategy: 'rsi_rule' }), true);
+  assert.equal(isAllowedHistoryPostBody('/api/history/baselines', { symbol: 'BTCUSDT', interval: '1m', horizon: 5, backtest: true, backtest_strategy: 'crystal_ball' }), false);
+  assert.equal(isAllowedHistoryPostBody('/api/history/baselines', { symbol: 'BTCUSDT', interval: '1m', horizon: 5, backtest_model: true, backtest_model_kind: 'forest' }), true);
+  assert.equal(isAllowedHistoryPostBody('/api/history/baselines', { symbol: 'BTCUSDT', interval: '1m', horizon: 5, backtest_model: true, backtest_model_kind: 'neural' }), false);
   assert.equal(isAllowedApiRoute('/api/history/dataset'), false);
   assert.equal(isAllowedHistoryPostBody('/api/history/dataset', { symbol: 'ALL', interval: '1m', as_of: null }), true);
   assert.equal(isAllowedHistoryPostBody('/api/history/dataset', { symbol: 'PEPEUSDT', interval: '3m', as_of: '2026-12-24T10:00:00Z' }), true);

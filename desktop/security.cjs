@@ -168,6 +168,12 @@ function isAllowedHistoryPostBody(route, body) {
     const liveHistoryOk = body.live_history === undefined || typeof body.live_history === 'boolean';
     const backtestOk = body.backtest === undefined || typeof body.backtest === 'boolean';
     const backtestModelOk = body.backtest_model === undefined || typeof body.backtest_model === 'boolean';
+    // BACKTEST-001 (0.1.104): вибір стратегії правила / виду моделі — білі списки.
+    const backtestStrategyOk = body.backtest_strategy === undefined
+      || body.backtest_strategy === 'momentum' || body.backtest_strategy === 'mean_reversion'
+      || body.backtest_strategy === 'rsi_rule';
+    const backtestModelKindOk = body.backtest_model_kind === undefined
+      || body.backtest_model_kind === 'logistic' || body.backtest_model_kind === 'forest';
     const keysOk = keys === 'horizon,interval,symbol'
       || keys === 'folds,horizon,interval,symbol'
       || keys === 'compare_horizons,horizon,interval,symbol'
@@ -184,9 +190,13 @@ function isAllowedHistoryPostBody(route, body) {
       || keys === 'folds,horizon,interval,live_history,symbol'
       || keys === 'backtest,horizon,interval,symbol'
       || keys === 'backtest,folds,horizon,interval,symbol'
+      || keys === 'backtest,backtest_strategy,horizon,interval,symbol'
+      || keys === 'backtest,backtest_strategy,folds,horizon,interval,symbol'
       || keys === 'backtest_model,horizon,interval,symbol'
-      || keys === 'backtest_model,folds,horizon,interval,symbol';
-    return keysOk && compareOk && tripleOk && perBarOk && liveOk && tbModelOk && liveHistoryOk && backtestOk && backtestModelOk
+      || keys === 'backtest_model,folds,horizon,interval,symbol'
+      || keys === 'backtest_model,backtest_model_kind,horizon,interval,symbol'
+      || keys === 'backtest_model,backtest_model_kind,folds,horizon,interval,symbol';
+    return keysOk && compareOk && tripleOk && perBarOk && liveOk && tbModelOk && liveHistoryOk && backtestOk && backtestModelOk && backtestStrategyOk && backtestModelKindOk
       && isUsdtPairSymbol(body.symbol) && intervalOk && foldsOk
       && Number.isInteger(body.horizon) && body.horizon >= 1 && body.horizon <= 60;
   }

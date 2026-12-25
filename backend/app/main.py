@@ -164,7 +164,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         await service.client.close()
 
 
-app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.1.103", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.1.104", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
 logger = logging.getLogger(__name__)
 
@@ -938,7 +938,7 @@ async def _current_equity(snapshot: SpotWalletSnapshot) -> tuple[Decimal, str]:
 def _candidate_correlations(
     symbol: str, position_symbols: list[str],
 ) -> tuple[tuple[tuple[str, Decimal], ...], list[str]]:
-    """RISK-004 (0.1.103): кореляції кандидата з відкритими позиціями за історією 1m.
+    """RISK-004 (0.1.104): кореляції кандидата з відкритими позиціями за історією 1m.
 
     Повертає (пари (символ, коефіцієнт), символи без достатньої спільної
     історії). Кореляція рахується за відносними змінами закриттів на
@@ -1051,7 +1051,7 @@ async def _enforce_risk_gate(symbol: str, amount_usdt: Decimal, idempotency_key:
         except Exception:
             quote_volume = None
     is_new_position = all(position.symbol != symbol for position in snapshot.positions)
-    # RISK-004 (0.1.103): кореляції кандидата з уже відкритими позиціями
+    # RISK-004 (0.1.104): кореляції кандидата з уже відкритими позиціями
     # за історією 1m. Рахуємо лише для НОВОЇ монети при відкритих позиціях;
     # пари без достатньої спільної історії повертаються окремим списком і
     # нижче дають fail-closed CORRELATION_UNVERIFIED (як ліквідність).
@@ -1518,7 +1518,7 @@ class RiskSettingsRequest(BaseModel):
     # RISK-004 (0.1.97): необов'язкове для сумісності зі старими клієнтами —
     # відсутнє значення означає «лишити збережене».
     min_quote_volume_24h: str | None = None
-    # RISK-004 (0.1.103): так само необов'язкові — None лишає збережене.
+    # RISK-004 (0.1.104): так само необов'язкові — None лишає збережене.
     correlation_threshold: str | None = None
     max_correlated_positions: int | None = None
 
@@ -1556,7 +1556,7 @@ async def risk_settings(payload: RiskSettingsRequest):
     else:
         min_quote_volume = _parse_non_negative_amount(
             payload.min_quote_volume_24h, "Мінімальний обсяг 24г")
-    # RISK-004 (0.1.103): відсутні поля кореляційного гейта лишають збережені.
+    # RISK-004 (0.1.104): відсутні поля кореляційного гейта лишають збережені.
     if payload.correlation_threshold is None or payload.max_correlated_positions is None:
         try:
             current_config = _get_risk_store().get()[0]
@@ -2109,6 +2109,10 @@ class HistoryBaselinesRequest(BaseModel):
     live_history: bool = False
     backtest: bool = False
     backtest_model: bool = False
+    # BACKTEST-001 посилення (0.1.104): стратегія правила та вид моделі;
+    # значення валідують backtest-функції (BacktestError → 422).
+    backtest_strategy: str = "momentum"
+    backtest_model_kind: str = "logistic"
 
 
 async def _apply_live_predictions(report: dict, symbol: str, interval: str) -> None:
@@ -2244,14 +2248,17 @@ async def history_baselines(payload: HistoryBaselinesRequest):
             builder = build_triple_barrier_model_record
         elif payload.backtest:
             # BACKTEST-001 core (0.1.89): симуляція правила на історії з комісією 0.1%/бік.
+            # 0.1.104: стратегію обирає backtest_strategy (momentum за замовчуванням).
             report = await asyncio.to_thread(
-                evaluate_parquet_backtest, _get_parquet_store(), symbol, interval)
+                evaluate_parquet_backtest, _get_parquet_store(), symbol, interval,
+                strategy=payload.backtest_strategy)
             builder = build_backtest_record
         elif payload.backtest_model:
-            # BACKTEST-001 model (0.1.91): logistic walk-forward торгує з комісією.
+            # BACKTEST-001 model (0.1.91): walk-forward модель торгує з комісією.
+            # 0.1.104: вид моделі обирає backtest_model_kind (logistic/forest).
             report = await asyncio.to_thread(
                 evaluate_parquet_backtest_model, _get_parquet_store(), symbol, interval,
-                horizon=payload.horizon)
+                horizon=payload.horizon, model_kind=payload.backtest_model_kind)
             builder = build_backtest_record
         elif payload.per_bar_predictions:
             # PRED-002 core (0.1.83): прогноз по кожній тестовій свічці

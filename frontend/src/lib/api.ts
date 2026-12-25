@@ -579,6 +579,7 @@ export type BacktestReport = {
   win_rate_pct: number | null;
   fees_paid: number;
   max_drawdown_pct: number;
+  exposure_pct?: number;
   bars: number;
   model?: string;
   horizon_bars?: number;
@@ -747,12 +748,12 @@ export const api = {
   historyTripleBarrierModel: (symbol:string, interval:string) =>
     post<TripleBarrierModelReport>('/api/history/baselines',
       {symbol, interval, horizon: 5, triple_barrier_model: true}),
-  historyBacktest: (symbol:string, interval:string) =>
+  historyBacktest: (symbol:string, interval:string, strategy='momentum') =>
     post<BacktestReport>('/api/history/baselines',
-      {symbol, interval, horizon: 5, backtest: true}),
-  historyBacktestModel: (symbol:string, interval:string) =>
+      {symbol, interval, horizon: 5, backtest: true, backtest_strategy: strategy}),
+  historyBacktestModel: (symbol:string, interval:string, modelKind='logistic') =>
     post<BacktestReport>('/api/history/baselines',
-      {symbol, interval, horizon: 5, backtest_model: true}),
+      {symbol, interval, horizon: 5, backtest_model: true, backtest_model_kind: modelKind}),
   historyParquetExport: (symbol:string, interval:string) =>
     post<HistoryParquetExportResult>('/api/history/parquet', {symbol, interval}),
 };

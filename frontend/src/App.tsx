@@ -7,7 +7,7 @@ import { api, candleSelectionMatches, fmt, type CandleSnapshot, type CoinStatist
 import { fmtPrice, formatReceivedTime, freshnessLabel, freshnessTitle, loadWorkspaceSettings, saveWorkspaceSettings, type WorkspaceSettings } from './lib/presentation';
 
 // Єдина версія інтерфейсу: футер колись лишився на 0.1.47, бо магія чисел не оновлювалася разом із бампами.
-const APP_VERSION = '0.1.103';
+const APP_VERSION = '0.1.104';
 const coins = [
   {symbol:'BTCUSDT', name:'Bitcoin', ticker:'BTC', color:'#f7931a', icon:'₿'},
   {symbol:'ETHUSDT', name:'Ethereum', ticker:'ETH', color:'#8b9eff', icon:'◆'},
@@ -82,6 +82,9 @@ export default function App() {
   const [perBarBusy,setPerBarBusy]=useState(false);
   const [liveBusy,setLiveBusy]=useState(false);
   const [backtestBusy,setBacktestBusy]=useState(false);
+  // BACKTEST-001 (0.1.104): вибір стратегії правила та виду моделі бектесту.
+  const [backtestStrategy,setBacktestStrategy]=useState('momentum');
+  const [backtestModelKind,setBacktestModelKind]=useState('logistic');
   const [wfBusy,setWfBusy]=useState(false);
   const [historyDetailsOpen,setHistoryDetailsOpen]=useState(false);
   const [priceError,setPriceError]=useState<string|null>(null);
@@ -309,8 +312,8 @@ export default function App() {
     setBacktestBusy(true);setHistoryNote(null);
     try{
       const histInterval=HISTORY_INTERVALS.includes(interval)?interval:'1m';
-      const data=await api.historyBacktest(activeSymbol,histInterval);
-      setHistoryNote(`Бектест ${data.symbol} (${histInterval}, ${data.strategy}, комісія ${(data.fee_rate_each_side*100).toFixed(2)}% за бік): угод ${data.trades} (виграшних ${data.wins}), фінальний капітал ${data.final_equity.toLocaleString('en-US')} USDT (${data.total_return_pct}%), buy&hold ${data.buy_hold_return_pct}%, комісій сплачено ${data.fees_paid.toLocaleString('en-US')} USDT, макс. просадка ${data.max_drawdown_pct}%. Це симуляція на минулих свічках (сигнал — на закритті, угода — за відкриттям наступної), не результат і не сигнал.${journalNote(data)}`);
+      const data=await api.historyBacktest(activeSymbol,histInterval,backtestStrategy);
+      setHistoryNote(`Бектест ${data.symbol} (${histInterval}, ${data.strategy}, комісія ${(data.fee_rate_each_side*100).toFixed(2)}% за бік): угод ${data.trades} (виграшних ${data.wins}), фінальний капітал ${data.final_equity.toLocaleString('en-US')} USDT (${data.total_return_pct}%), buy&hold ${data.buy_hold_return_pct}%, комісій сплачено ${data.fees_paid.toLocaleString('en-US')} USDT, макс. просадка ${data.max_drawdown_pct}%, у ринку ${data.exposure_pct??'—'}% часу. Це симуляція на минулих свічках (сигнал — на закритті, угода — за відкриттям наступної), не результат і не сигнал.${journalNote(data)}`);
       void loadPredictionJournal();
     }catch(cause){
       setHistoryNote(cause instanceof Error&&cause.message?cause.message:'Не вдалося прогнати бектест. Спершу експортуйте історію в Parquet; треба щонайменше ~95 свічок цієї монети.');
@@ -320,8 +323,8 @@ export default function App() {
     setBacktestBusy(true);setHistoryNote(null);
     try{
       const histInterval=HISTORY_INTERVALS.includes(interval)?interval:'1m';
-      const data=await api.historyBacktestModel(activeSymbol,histInterval);
-      setHistoryNote(`Бектест моделі ${data.symbol} (${histInterval}, ${data.strategy}, комісія ${(data.fee_rate_each_side*100).toFixed(2)}% за бік): угод ${data.trades} (виграшних ${data.wins}), фінальний капітал ${data.final_equity.toLocaleString('en-US')} USDT (${data.total_return_pct}%), buy&hold ${data.buy_hold_return_pct}%, комісій сплачено ${data.fees_paid.toLocaleString('en-US')} USDT, макс. просадка ${data.max_drawdown_pct}%; перетренувань ${data.retrains??'—'} на зростаючому вікні (без підглядання в майбутнє). Це симуляція на минулих свічках, не результат і не сигнал.${journalNote(data)}`);
+      const data=await api.historyBacktestModel(activeSymbol,histInterval,backtestModelKind);
+      setHistoryNote(`Бектест моделі ${data.symbol} (${histInterval}, ${data.strategy}, комісія ${(data.fee_rate_each_side*100).toFixed(2)}% за бік): угод ${data.trades} (виграшних ${data.wins}), фінальний капітал ${data.final_equity.toLocaleString('en-US')} USDT (${data.total_return_pct}%), buy&hold ${data.buy_hold_return_pct}%, комісій сплачено ${data.fees_paid.toLocaleString('en-US')} USDT, макс. просадка ${data.max_drawdown_pct}%, у ринку ${data.exposure_pct??'—'}% часу; перетренувань ${data.retrains??'—'} на зростаючому вікні (без підглядання в майбутнє). Це симуляція на минулих свічках, не результат і не сигнал.${journalNote(data)}`);
       void loadPredictionJournal();
     }catch(cause){
       setHistoryNote(cause instanceof Error&&cause.message?cause.message:'Не вдалося прогнати бектест моделі. Спершу експортуйте історію в Parquet; треба більше розмічених свічок для тренування моделі.');
@@ -661,8 +664,10 @@ export default function App() {
         <button type="button" onClick={()=>void collectPerBarPredictions()} disabled={!guideDatasetReady||perBarBusy}>{perBarBusy?'Пишемо прогнози…':`Прогнози по свічках ${activeSymbol}`}</button>
         <button type="button" onClick={()=>void collectLivePredictions()} disabled={!guideDatasetReady||liveBusy}>{liveBusy?'Пишемо прогнози…':`Live-прогнози ${activeSymbol}`}</button>
         <button type="button" onClick={()=>void collectLivePredictions(true)} disabled={!trainingLiveReady||liveBusy} title="Прогнози для найновіших свічок напряму з історії, без Parquet і датасету">{liveBusy?'Пишемо прогнози…':`Live з історії ${activeSymbol}`}</button>
+        <label>Стратегія бектесту <select aria-label="Стратегія бектесту" value={backtestStrategy} onChange={event=>setBacktestStrategy(event.target.value)}><option value="momentum">momentum (рух за 5 свічок)</option><option value="mean_reversion">mean_reversion (проти руху)</option><option value="rsi_rule">rsi_rule (RSI + знак ret_1)</option></select></label>
         <button type="button" onClick={()=>void collectBacktest()} disabled={!guideDatasetReady||backtestBusy}>{backtestBusy?'Рахуємо…':`Бектест ${activeSymbol}`}</button>
-        <button type="button" onClick={()=>void collectBacktestModel()} disabled={!guideDatasetReady||backtestBusy} title="Навчена logistic-модель із перетренуванням на зростаючому вікні торгує на минулих свічках із комісією">{backtestBusy?'Рахуємо…':`Бектест моделі ${activeSymbol}`}</button>
+        <label>Модель бектесту <select aria-label="Модель бектесту" value={backtestModelKind} onChange={event=>setBacktestModelKind(event.target.value)}><option value="logistic">logistic</option><option value="forest">forest (дерева)</option></select></label>
+        <button type="button" onClick={()=>void collectBacktestModel()} disabled={!guideDatasetReady||backtestBusy} title="Навчена модель із перетренуванням на зростаючому вікні торгує на минулих свічках із комісією">{backtestBusy?'Рахуємо…':`Бектест моделі ${activeSymbol}`}</button>
         <span>Історія {activeSymbol}: <b>{trainingCandles?`${trainingCandles.toLocaleString('en-US')} свічок (${historyInterval})`:'ще не зібрано'}</b></span>
         <span>Датасет: <b>{guideDatasetEntry?`${guideDatasetEntry.status} · ${guideDatasetEntry.total_rows.toLocaleString('en-US')} рядків`:'ще не зібрано'}</b></span>
         <span>Журнал прогнозів: <b>{predictionJournal?`${predictionJournal.count} записів`:'—'}</b></span>

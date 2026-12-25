@@ -490,3 +490,54 @@ def test_backtest_model_must_be_bool(baselines_client):
     (report,) = baselines_client([
         _post({"symbol": "BTCUSDT", "interval": "1m", "horizon": 5, "backtest_model": "yes"})])
     assert report.status_code == 422
+
+
+def test_backtest_rsi_strategy_is_accepted_and_journaled(baselines_client):
+    _seed_and_export(n=300)
+    (report, status) = baselines_client([
+        _post({"symbol": "BTCUSDT", "interval": "1m", "horizon": 5, "backtest": True,
+               "backtest_strategy": "rsi_rule"}),
+        ("GET", "/api/predictions/status", {"headers": AUTH}),
+    ])
+    assert report.status_code == 200, report.text
+    body = report.json()
+    assert body["strategy"] == "rsi_rule"
+    assert "exposure_pct" in body
+    record = status.json()["records"][0]
+    assert record["kind"] == "backtest_run"
+    assert record["strategy"] == "rsi_rule"
+    assert record["exposure_pct"] == body["exposure_pct"]
+
+
+def test_backtest_unknown_strategy_is_422(baselines_client):
+    _seed_and_export(n=300)
+    (report,) = baselines_client([
+        _post({"symbol": "BTCUSDT", "interval": "1m", "horizon": 5, "backtest": True,
+               "backtest_strategy": "crystal_ball"})])
+    assert report.status_code == 422
+
+
+def test_backtest_forest_model_is_accepted_and_journaled(baselines_client):
+    _seed_and_export(n=300)
+    (report, status) = baselines_client([
+        _post({"symbol": "BTCUSDT", "interval": "1m", "horizon": 5,
+               "backtest_model": True, "backtest_model_kind": "forest"}),
+        ("GET", "/api/predictions/status", {"headers": AUTH}),
+    ])
+    assert report.status_code == 200, report.text
+    body = report.json()
+    assert body["strategy"] == "forest_walkforward"
+    assert body["model"] == "forest"
+    assert body["trades"] >= 1
+    record = status.json()["records"][0]
+    assert record["kind"] == "backtest_run"
+    assert record["strategy"] == "forest_walkforward"
+    assert record["model"] == "forest"
+
+
+def test_backtest_unknown_model_kind_is_422(baselines_client):
+    _seed_and_export(n=300)
+    (report,) = baselines_client([
+        _post({"symbol": "BTCUSDT", "interval": "1m", "horizon": 5,
+               "backtest_model": True, "backtest_model_kind": "neural"})])
+    assert report.status_code == 422

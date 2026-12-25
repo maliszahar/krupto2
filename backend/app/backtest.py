@@ -11,11 +11,12 @@ lie about the only thing that matters.
 Two layers share one simulation core:
 
 * rule strategies (``momentum`` / ``mean_reversion`` on the causal
-  ``ret_5`` feature) over the whole series;
-* ``logistic_walkforward`` (0.1.91): an expanding-window logistic model
-  retrained every ``retrain_every`` labelled bars, trading only where
-  its out-of-sample probability says long. The embargo before each
-  test block is the label horizon, exactly like the ML evaluators.
+  ``ret_5`` feature, and ``rsi_rule`` from 0.1.104) over the whole series;
+* ``logistic_walkforward`` (0.1.91) and ``forest_walkforward`` (0.1.104):
+  an expanding-window model retrained every ``retrain_every`` labelled
+  bars, trading only where its out-of-sample probability says long.
+  The embargo before each test block is the label horizon, exactly
+  like the ML evaluators.
 
 Everything is long/flat, all-in, no leverage, liquidated at the final
 close. This is a measurement tool over past bars, not a trading signal
@@ -32,6 +33,8 @@ from .baselines import (
     _parquet_fingerprints,
 )
 from .features import FeatureError, compute_features
+from .forest import predict_proba as forest_predict_proba
+from .forest import train_forest
 from .history import INTERVALS_MS
 from .logreg import predict_proba, train_logistic
 
@@ -39,8 +42,10 @@ BACKTEST_VERSION = "backtest-v1"
 DEFAULT_FEE_RATE = 0.001  # 0.1% за бік — ті самі параметри, що в paper-гаманці
 DEFAULT_INITIAL_CASH = 10_000.0
 MIN_SIGNAL_BARS = 60
-RULE_STRATEGIES = ("momentum", "mean_reversion")
+RULE_STRATEGIES = ("momentum", "mean_reversion", "rsi_rule")
+MODEL_KINDS = ("logistic", "forest")
 MODEL_STRATEGY = "logistic_walkforward"
+FOREST_MODEL_STRATEGY = "forest_walkforward"
 DEFAULT_RETRAIN_EVERY = 100
 
 
@@ -79,6 +84,7 @@ def _simulate(opens: list[float], closes: list[float], want_long: dict[int, bool
     trades = wins = losses = 0
     peak_equity = initial_cash
     max_drawdown = 0.0
+    exposed_bars = 0
     pending: bool | None = None
 
     def sell_all(price: float) -> None:
@@ -111,6 +117,8 @@ def _simulate(opens: list[float], closes: list[float], want_long: dict[int, bool
         if i in want_long:
             pending = want_long[i]
         equity = cash + qty * closes[i]
+        if qty > 0.0:
+            exposed_bars += 1
         if equity > peak_equity:
             peak_equity = equity
         if peak_equity > 0:
@@ -137,6 +145,8 @@ def _simulate(opens: list[float], closes: list[float], want_long: dict[int, bool
         "win_rate_pct": round(100.0 * wins / trades, 2) if trades else None,
         "fees_paid": round(fees_paid, 2),
         "max_drawdown_pct": round(max_drawdown * 100.0, 2),
+        "exposure_pct": round(
+            100.0 * exposed_bars / max(1, len(closes) - start_index), 2),
         "liquidated_at_end": liquidated_at_end,
     }
 
@@ -145,7 +155,7 @@ def backtest_columns(columns: dict, *, strategy: str = "momentum",
                      fee_rate: float = DEFAULT_FEE_RATE,
                      initial_cash: float = DEFAULT_INITIAL_CASH,
                      step_ms: int | None = None) -> dict:
-    """Simulate one ret_5 rule over a series' columns, fees included."""
+    """Simulate one causal rule over a series' columns, fees included."""
     if strategy not in RULE_STRATEGIES:
         raise BacktestError(
             f"Невідома стратегія бектесту: {strategy!r}. Доступні: {', '.join(RULE_STRATEGIES)}.")
@@ -166,13 +176,30 @@ def backtest_columns(columns: dict, *, strategy: str = "momentum",
 
     want_long: dict[int, bool] = {}
     for row in feature_rows:
-        ret5 = row["features"].get("ret_5")
-        if ret5 is None:
-            continue
-        want_long[row["index"]] = ret5 > 0 if strategy == "momentum" else ret5 < 0
+        features = row["features"]
+        if strategy in ("momentum", "mean_reversion"):
+            ret5 = features.get("ret_5")
+            if ret5 is None:
+                continue
+            want_long[row["index"]] = ret5 > 0 if strategy == "momentum" else ret5 < 0
+        else:  # rsi_rule (0.1.104): як у бейзлайнах — RSI>70 flat, RSI<30 long,
+            # інакше знак ret_1 (momentum fallback); як у _predict baselines.
+            rsi = features.get("rsi_14")
+            if rsi is None:
+                continue
+            if rsi > 70:
+                want_long[row["index"]] = False
+            elif rsi < 30:
+                want_long[row["index"]] = True
+            else:
+                ret1 = features.get("ret_1")
+                if ret1 is None or ret1 == 0:
+                    continue
+                want_long[row["index"]] = ret1 > 0
     if len(want_long) < MIN_SIGNAL_BARS:
         raise BacktestError(
-            f"Замало свічок із сигналом (ret_5): {len(want_long)}; треба ≥ {MIN_SIGNAL_BARS}.")
+            f"Замало свічок із сигналом ({strategy}): {len(want_long)}; "
+            f"треба ≥ {MIN_SIGNAL_BARS}.")
 
     result = _simulate(opens, closes, want_long, start_index=0,
                        fee_rate=fee_rate, initial_cash=initial_cash)
@@ -196,8 +223,10 @@ def backtest_model_columns(columns: dict, *, horizon: int = 5,
                            retrain_every: int = DEFAULT_RETRAIN_EVERY,
                            fee_rate: float = DEFAULT_FEE_RATE,
                            initial_cash: float = DEFAULT_INITIAL_CASH,
-                           step_ms: int | None = None) -> dict:
-    """Expanding-window logistic walk-forward traded with fees (0.1.91).
+                           step_ms: int | None = None,
+                           model_kind: str = "logistic") -> dict:
+    """Expanding-window model walk-forward traded with fees (0.1.91 logistic,
+    0.1.104 forest choice — same blocks, embargo and simulation core).
 
     Same discipline as the ML evaluators: the first half of labelled
     bars is the initial train part; each following block of
@@ -212,6 +241,9 @@ def backtest_model_columns(columns: dict, *, horizon: int = 5,
     if not isinstance(retrain_every, int) or isinstance(retrain_every, bool) \
             or not 10 <= retrain_every <= 5000:
         raise BacktestError("Період перетренування має бути цілим від 10 до 5000 барів.")
+    if model_kind not in MODEL_KINDS:
+        raise BacktestError(
+            f"Невідома модель бектесту: {model_kind!r}. Доступні: {', '.join(MODEL_KINDS)}.")
 
     opens = _series_numbers(columns, "open")
     closes = _series_numbers(columns, "close")
@@ -236,10 +268,16 @@ def backtest_model_columns(columns: dict, *, horizon: int = 5,
     while cursor < total:
         block_end = min(total, cursor + retrain_every)
         train = labeled[:cursor - horizon]
-        model = train_logistic([(feats, actual) for _i, feats, actual in train])
+        train_rows = [(feats, actual) for _i, feats, actual in train]
+        if model_kind == "forest":
+            model = train_forest(train_rows)
+            predict = forest_predict_proba
+        else:
+            model = train_logistic(train_rows)
+            predict = predict_proba
         retrains += 1
         for index, feats, _actual in labeled[cursor:block_end]:
-            prob = predict_proba(model, feats)
+            prob = predict(model, feats)
             if prob is None:
                 continue
             want_long[index] = prob >= 0.5
@@ -250,10 +288,10 @@ def backtest_model_columns(columns: dict, *, horizon: int = 5,
                        fee_rate=fee_rate, initial_cash=initial_cash)
     return {
         "mode": "backtest",
-        "strategy": MODEL_STRATEGY,
+        "strategy": FOREST_MODEL_STRATEGY if model_kind == "forest" else MODEL_STRATEGY,
         "backtest_version": BACKTEST_VERSION,
         "fee_rate_each_side": fee_rate,
-        "model": "logistic",
+        "model": model_kind,
         "horizon_bars": horizon,
         "retrain_every_bars": retrain_every,
         "retrains": retrains,
@@ -282,11 +320,13 @@ def evaluate_parquet_backtest(parquet_store, symbol: str, interval: str,
 
 
 def evaluate_parquet_backtest_model(parquet_store, symbol: str, interval: str,
-                                    *, horizon: int = 5) -> dict:
+                                    *, horizon: int = 5,
+                                    model_kind: str = "logistic") -> dict:
     """Load one verified Parquet series and run the walk-forward model backtest."""
     columns = _load_parquet_columns(parquet_store, symbol, interval)
     report = backtest_model_columns(
-        columns, horizon=horizon, step_ms=INTERVALS_MS[interval])
+        columns, horizon=horizon, step_ms=INTERVALS_MS[interval],
+        model_kind=model_kind)
     return {
         "symbol": symbol,
         "interval": interval,
