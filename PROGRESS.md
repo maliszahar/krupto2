@@ -23,6 +23,10 @@
 - `npm run typecheck`, `npm run build`, syntax checks; живий backend у sandbox: health 200, без токена 401, ціни без доступу до Binance — чесний DISCONNECTED/UNAVAILABLE.
 - Binance live, Electron binary/runtime, Windows GUI та installer не перевірені.
 
+## 0.1.101 — Єдина APP_VERSION усюди (футер був 0.1.47)
+
+- Футер, сайдбар і діагностика беруть константу `APP_VERSION`; статистику монет підтверджено на Windows (529 монет, ZIL 51.28% / Brier 0.2531).
+
 ## 0.1.100 — Захисні рівні очищаються при зміні монети позиції
 
 - Фікс за скріншотом 0.1.99: BTC-масштабні рівні під підписом LAZIOUSDT більше не лишаються після автосинхронізації монети позиції.

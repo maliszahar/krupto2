@@ -417,6 +417,7 @@ Windows 0.1.70: нота «read ECONNRESET» + selfcheck [error] checksum mismat
 За трьома зауваженнями користувача: версійний ZIP публікується asset-ом GitHub Release (ім’я GitHub Code→Download ZIP незмінюване — пояснено в README_UA); модалка логів показує знімок проблем і перевірок на момент відкриття (тест: refresh у «ok» після відкриття не стирає warn у модалці та діагностиці); на старті автоповтор самоперевірки через 3 с при відсутньому/не-ok першому звіті з перезапуском відліку (тести: не раніше 3 с, при ok зайвого виклику немає). Python 349, Vitest 89, Node 35, build OK.
 
 
+- 0.1.101: single APP_VERSION constant for footer/sidebar/diagnostics (footer was stale 0.1.47); Windows coin-statistics confirmation recorded — Python 424, Vitest 109, Node 35, build OK (sandbox).
 - 0.1.100: protective SL/TP levels cleared when the position coin changes (no BTC-scale levels under a new coin label) — Python 424, Vitest 109, Node 35, build OK (sandbox).
 - 0.1.99: SL/TP −/+ steppers (buy + protective forms) hint instead of silent no-op without a price, base falls back Bid/Ask → last price, coin base auto-completed on blur — Python 424, Vitest 108, Node 35, build OK (sandbox).
 - 0.1.98: wallet incomplete-symbol handling (auto-complete known USDT pair / local hint), SL/TP presets cleared on coin change, execution stale-price detail names cache status/age — Python 424, Vitest 105, Node 35, build OK (sandbox).
