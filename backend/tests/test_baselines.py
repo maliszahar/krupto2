@@ -49,7 +49,7 @@ def test_split_is_chronological_with_embargo():
         == report["labeled_rows"]
     assert report["train_rows"] > 0 and report["test_rows"] > 0
     assert set(report["strategies"]) == {
-        "always_up", "majority", "momentum", "mean_reversion", "rsi_rule", "logistic"}
+        "always_up", "majority", "momentum", "mean_reversion", "rsi_rule", "logistic", "forest"}
 
 
 def test_flat_forward_returns_are_excluded_and_counted():
@@ -142,4 +142,27 @@ def test_logistic_report_includes_calibration_split_and_walk_forward():
     assert cal is not None
     assert sum(b["count"] for b in cal["bins"]) == report["strategies"]["logistic"]["scored"]
     assert all(0 <= f["strategies"]["logistic"]["expected_calibration_error"] <= 1
+               for f in report["folds"])
+
+
+def test_forest_learns_inverted_momentum_sawtooth_with_calibration():
+    """Sawtooth: horizon-5 label = opposite of ret_1 sign. Momentum scores
+    0% here; the forest splits on ret_1 and should learn the inversion."""
+    closes = [100.0 if i % 2 == 0 else 110.0 for i in range(400)]
+    report = evaluate_columns(_columns(closes), horizon=5, step_ms=STEP)
+    forest = report["strategies"]["forest"]
+    assert forest["accuracy_pct"] >= 90.0
+    cal = forest["calibration"]
+    assert cal is not None and 0 <= cal["expected_calibration_error"] <= 1
+    assert sum(b["count"] for b in cal["bins"]) == forest["scored"]
+    assert forest["brier_score"] is not None
+
+
+def test_walk_forward_forest_pooled_calibration():
+    closes = [100.0 + (i % 9) for i in range(600)]
+    report = evaluate_columns(_columns(closes), horizon=5, step_ms=STEP, folds=5)
+    cal = report["strategies"]["forest"]["calibration"]
+    assert cal is not None
+    assert sum(b["count"] for b in cal["bins"]) == report["strategies"]["forest"]["scored"]
+    assert all(0 <= f["strategies"]["forest"]["expected_calibration_error"] <= 1
                for f in report["folds"])

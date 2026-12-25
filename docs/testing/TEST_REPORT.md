@@ -300,3 +300,8 @@ Stage 03 має **TESTED isolated ledger core**, але не інтегрова�
 ## Прогін 2026-12-24 (версія 0.1.57 — калібрування logistic, Linux sandbox сесії розробки)
 
 Stage 08 ML-001 продовження: _calibration() будує reliability-таблицю (10 бінів: count, mean_prob, empirical_rate) та ECE на out-of-sample ймовірностях; _with_probability_metrics додає calibration у split- і pooled walk-forward звіти logistic, пофолдно — ECE. Нота walk-forward UI показує ECE поруч із Brier. Тести: ідеальне калібрування ECE=0, найгірше 0.9, порожньо→None; split/WF інтеграція (counts==scored). Повний Python 325, Vitest 58, Node 35, build OK.
+
+
+## Прогін 2026-12-24 (версія 0.1.58 — random forest, Linux sandbox сесії розробки)
+
+Stage 08 ML-001 друга родина: backend/app/forest.py (детермінований RF, stdlib, сід фіксований) у тому самому оцінювачі — abstain при відсутніх ознаках, ймовірності для Brier/ECE. Тести: test_forest (навчання на сепарабельному сигналі, детермінізм, abstain, constant-деградації), інтеграція в baselines (sawtooth ≥90% де momentum 0%, pooled калібрування). Timing sandbox: WF на 10 000 синтетичних рядків ≈ 18 с. Повний Python 330, Vitest 58, Node 35, build OK.

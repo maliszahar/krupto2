@@ -73,6 +73,11 @@
 - _calibration(prob_pairs, 10 bins): count/mean_prob/empirical_rate + ECE; _fold_pairs повертає prob_pairs; _with_probability_metrics (split + pooled WF) і пофолдний ECE. Нота walk-forward: «Brier …, ECE …».
 - Тести: ідеальне/найгірше калібрування, split+WF інтеграція (сума counts == scored, ECE у [0,1]).
 
+## 0.1.58 — Random forest (ML-001 second family)
+
+- backend/app/forest.py: CART дерева (Gini, крокові кандидати ≤24 на ознаку за квантилями меж), bootstrap, 3 ознаки/спліт, сід 12345; контракт як у logreg (_usable abstain, constant-деградація).
+- baselines: STRATEGIES +forest; _fold_pairs повертає prob_data для logistic+forest; pooled/пофолдні Brier+ECE узагальнено. Sandbox timing WF/10k ≈ 18 с.
+
 ## Важливі обмеження
 
 - Тільки відкриті Spot REST endpoints; event time для ціни/Bid/Ask не підтверджений.

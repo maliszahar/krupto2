@@ -45,9 +45,12 @@ from .history import INTERVALS_MS
 from .logreg import predict as _logreg_predict
 from .logreg import predict_proba as _logreg_proba
 from .logreg import train_logistic
+from .forest import train_forest
+from .forest import predict as _forest_predict
+from .forest import predict_proba as _forest_proba
 from .parquet_store import ParquetError, ParquetStore, pylist_columns
 
-STRATEGIES = ("always_up", "majority", "momentum", "mean_reversion", "rsi_rule", "logistic")
+STRATEGIES = ("always_up", "majority", "momentum", "mean_reversion", "rsi_rule", "logistic", "forest")
 _MIN_LABELED = 60
 _MIN_FOLD_TEST = 10
 _MAX_FOLDS = 12
@@ -108,24 +111,37 @@ def _metrics(pairs: list[tuple[int, int]]) -> dict:
 
 
 def _fold_pairs(train: list, test: list, majority: int):
-    """Score every strategy on one held-out block + logistic probability terms."""
+    """Score every strategy on one held-out block + per-model probability terms.
+
+    Returns (pairs, prob_data) where prob_data maps each probabilistic
+    strategy ("logistic", "forest") to (brier_terms, prob_pairs) for
+    Brier + calibration accounting.
+    """
     pairs: dict[str, list] = {name: [] for name in STRATEGIES}
     model = train_logistic([(feats, actual) for _i, feats, actual in train])
-    brier_terms: list[float] = []
-    prob_pairs: list[tuple[float, int]] = []
+    forest = train_forest([(feats, actual) for _i, feats, actual in train])
+    prob_data: dict[str, tuple[list, list]] = {
+        "logistic": ([], []), "forest": ([], []),
+    }
     for _i, feats, actual in test:
         for name in STRATEGIES:
             if name == "logistic":
                 predicted = _logreg_predict(model, feats)
+            elif name == "forest":
+                predicted = _forest_predict(forest, feats)
             else:
                 predicted = _predict(name, feats, majority)
             if predicted is not None:
                 pairs[name].append((predicted, actual))
-        prob = _logreg_proba(model, feats)
-        if prob is not None:
-            brier_terms.append((prob - (1.0 if actual == 1 else 0.0)) ** 2)
-            prob_pairs.append((prob, actual))
-    return pairs, brier_terms, prob_pairs
+        for name, prob_fn, mdl in (
+            ("logistic", _logreg_proba, model),
+            ("forest", _forest_proba, forest),
+        ):
+            prob = prob_fn(mdl, feats)
+            if prob is not None:
+                prob_data[name][0].append((prob - (1.0 if actual == 1 else 0.0)) ** 2)
+                prob_data[name][1].append((prob, actual))
+    return pairs, prob_data
 
 
 def _calibration(prob_pairs: list, bins: int = 10) -> dict | None:
@@ -241,13 +257,13 @@ def evaluate_columns(columns: dict, *, horizon: int = 5, test_fraction: float = 
         if not train or not test:
             raise BaselineError("Не вдалося сформувати навчальну/тестову частини без перетину в часі.")
         majority = _majority(train)
-        pairs, brier_terms, prob_pairs = _fold_pairs(train, test, majority)
+        pairs, prob_data = _fold_pairs(train, test, majority)
         strategies = {}
         for name in STRATEGIES:
             metrics = _metrics(pairs[name])
             strategies[name] = (
-                _with_probability_metrics(metrics, brier_terms, prob_pairs)
-                if name == "logistic" else metrics
+                _with_probability_metrics(metrics, *prob_data[name])
+                if name in prob_data else metrics
             )
         test_up = sum(1 for _i, _f, a in test if a == 1)
         return {
@@ -282,8 +298,9 @@ def evaluate_columns(columns: dict, *, horizon: int = 5, test_fraction: float = 
     base_size, extra = divmod(remaining, folds)
 
     pooled: dict[str, list] = {name: [] for name in STRATEGIES}
-    pooled_brier: list[float] = []
-    pooled_prob_pairs: list = []
+    pooled_prob_data: dict[str, tuple[list, list]] = {
+        "logistic": ([], []), "forest": ([], []),
+    }
     fold_reports: list[dict] = []
     cursor = initial
     pooled_test_up = 0
@@ -293,16 +310,17 @@ def evaluate_columns(columns: dict, *, horizon: int = 5, test_fraction: float = 
         test = labeled[cursor:cursor + size]
         train = labeled[:cursor - horizon]
         majority = _majority(train)
-        pairs, brier_terms, prob_pairs = _fold_pairs(train, test, majority)
+        pairs, prob_data = _fold_pairs(train, test, majority)
         for name in STRATEGIES:
             pooled[name].extend(pairs[name])
-        pooled_brier.extend(brier_terms)
-        pooled_prob_pairs.extend(prob_pairs)
+        for name in prob_data:
+            pooled_prob_data[name][0].extend(prob_data[name][0])
+            pooled_prob_data[name][1].extend(prob_data[name][1])
         fold_strategies = {}
         for name in STRATEGIES:
             metrics = _metrics(pairs[name])
-            if name == "logistic":
-                metrics = _with_probability_metrics(metrics, brier_terms, prob_pairs)
+            if name in prob_data:
+                metrics = _with_probability_metrics(metrics, *prob_data[name])
             fold_strategies[name] = {
                 "accuracy_pct": metrics["accuracy_pct"],
                 "balanced_accuracy_pct": metrics["balanced_accuracy_pct"],
@@ -310,7 +328,7 @@ def evaluate_columns(columns: dict, *, horizon: int = 5, test_fraction: float = 
                 **({"expected_calibration_error":
                     metrics["calibration"]["expected_calibration_error"]
                     if metrics.get("calibration") else None}
-                   if name == "logistic" else {}),
+                   if name in prob_data else {}),
             }
         test_up = sum(1 for _i, _f, a in test if a == 1)
         pooled_test_up += test_up
@@ -331,8 +349,8 @@ def evaluate_columns(columns: dict, *, horizon: int = 5, test_fraction: float = 
     for name in STRATEGIES:
         metrics = _metrics(pooled[name])
         strategies[name] = (
-            _with_probability_metrics(metrics, pooled_brier, pooled_prob_pairs)
-            if name == "logistic" else metrics
+            _with_probability_metrics(metrics, *pooled_prob_data[name])
+            if name in pooled_prob_data else metrics
         )
     pooled_test_rows = remaining
     return {
