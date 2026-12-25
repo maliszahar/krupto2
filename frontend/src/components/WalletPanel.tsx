@@ -222,6 +222,17 @@ export function WalletPanel({symbols, activeSymbol, onTradeSymbolChange, onOpenC
       setBuyTp('');
     }
   }, [tradeSymbol]);
+  // Те саме для захисного ордера: рівні прив'язані до ціни монети позиції.
+  // Без очищення після автозміни protSymbol на першу позицію (купівля LAZIO)
+  // у полях лишався BTC-масштаб ~49 474 під підписом LAZIOUSDT (0.1.99).
+  const previousProtSymbolRef = useRef(protSymbol);
+  useEffect(() => {
+    if (previousProtSymbolRef.current !== protSymbol) {
+      previousProtSymbolRef.current = protSymbol;
+      setProtSl('');
+      setProtTp('');
+    }
+  }, [protSymbol]);
   const [snapshots, setSnapshots] = useState<WalletSnapshotItem[] | null>(null);
   const [restoreBusy, setRestoreBusy] = useState<string | null>(null);
   const [restoreNote, setRestoreNote] = useState<string | null>(null);

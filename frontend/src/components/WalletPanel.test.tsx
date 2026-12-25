@@ -295,6 +295,33 @@ describe('WalletPanel protective SL/TP (Stage 06 step 2)', () => {
     await act(async () => { stepButton('Зменшити стоп-лос захисного ордера на 0,5%')!.click(); });
     expect(stopInput!.value).toBe('99.9975');
   });
+
+  it('clears protective SL/TP levels when the position coin changes (0.1.100)', async () => {
+    mockedApi.walletStatus.mockResolvedValue({
+      ...statusWithBnbPosition,
+      positions: [
+        ...statusWithBnbPosition.positions,
+        { symbol: 'ETHUSDT', quantity: '1', cost_usdt: '3000', average_cost_usdt: '3000' },
+      ],
+    } as never);
+    await act(async () => { root.render(<WalletPanel />); });
+    const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')!.set!;
+    const stopInput = container.querySelector<HTMLInputElement>('input[aria-label="Ціна стоп-лосу"]');
+    await act(async () => {
+      setter.call(stopInput, '440');
+      stopInput!.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(stopInput!.value).toBe('440');
+
+    const select = container.querySelector<HTMLSelectElement>('select[aria-label="Монета для захисного ордера"]');
+    expect(select).not.toBeNull();
+    const selectSetter = Object.getOwnPropertyDescriptor(window.HTMLSelectElement.prototype, 'value')!.set!;
+    await act(async () => {
+      selectSetter.call(select, 'ETHUSDT');
+      select!.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    expect(stopInput!.value).toBe(''); // рівні попередньої монети не лишаються під новим підписом
+  });
 });
 
 describe('WalletPanel quick stop/take presets (0.1.48)', () => {
