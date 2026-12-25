@@ -133,6 +133,10 @@
 - collectHistory loop: спроба пари до 3 разів (backoff 1с/2с через setTimeout); успіх скидає consecutiveFailed; >=8 поспіль → aborted=true, break; нота «Збірку перервано… докачаються лише відсутні»; повертає {added,failed,aborted}.
 - runAutoPipeline: aborted → throw із вказівкою перезібрати натисканням (успадковується наявна catch-нота «Автоматика зупинилася»). Resume працює через watermark бекенду: готові пари = лише хвіст, відсутні = повне вікно.
 
+## 0.1.68 — Removed duplicated pulsing guide button
+
+- Користувач помітив дві пульсуючі кнопки з однією дією (data-guide-auto + data-guide-now «Зараз головне», чий dataset-крок із 0.1.62 вів у runAutoPipeline). Видалено small-рядок «Зараз головне» та всю guideNextAction-конструкцію; data-guide-now більше не рендериться (тести асертять null).
+
 ## Важливі обмеження
 
 - Тільки відкриті Spot REST endpoints; event time для ціни/Bid/Ask не підтверджений.

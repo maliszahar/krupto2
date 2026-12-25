@@ -661,9 +661,10 @@ describe('App data preparation guide (0.1.54)', () => {
     mockedApi.historyParquetExport.mockResolvedValue({
       interval: '1m', results: [{symbol: 'BTCUSDT', interval: '1m', rows: 1500}], failed: [], skipped: [], source: 'test',
     } as never);
-    const nowButton = guide?.querySelector<HTMLButtonElement>('.data-guide-now')!;
-    expect(nowButton.textContent).toBe('Експорт у Parquet (1m)');
-    await act(async () => { nowButton.click(); });
+    const exportButton = [...guide!.querySelectorAll<HTMLButtonElement>('.data-guide-btn')]
+      .find(button => button.textContent === 'Експортувати')!;
+    expect(exportButton).toBeTruthy();
+    await act(async () => { exportButton.click(); });
     expect(mockedApi.historyParquetExport).toHaveBeenCalledWith('ALL', '1m');
   });
 });
@@ -688,7 +689,7 @@ describe('App data preparation guide stale parquet (0.1.55)', () => {
 
     const guide = container.querySelector('.data-guide')!;
     expect(guide.textContent).toContain('є застарілі');
-    expect(guide.querySelector('.data-guide-now')?.textContent).toBe('Зробити все автоматично');
+    expect(guide.querySelector('.data-guide-now')).toBeNull();
     const baselineBtn = [...guide.querySelectorAll<HTMLButtonElement>('button')]
       .find(button => button.textContent?.includes('Бейзлайн'))!;
     expect(baselineBtn.disabled).toBe(true);
@@ -818,7 +819,7 @@ describe('0.1.62 topbar cleanup, sidebar settings/logs, auto dataset rebuild', (
     await act(async () => { logsButton.click(); });
     const area = container.querySelector<HTMLTextAreaElement>('.logs-text')!;
     expect(area).toBeTruthy();
-    expect(area.value).toContain('Версія: 0.1.67');
+    expect(area.value).toContain('Версія: 0.1.68');
     expect(area.value).toContain('Самоперевірка:');
     const copyButton = [...container.querySelectorAll<HTMLButtonElement>('button')]
       .find(button => button.textContent?.includes('Копіювати діагностику'))!;
@@ -862,7 +863,7 @@ describe('0.1.62 topbar cleanup, sidebar settings/logs, auto dataset rebuild', (
 
     const guide = container.querySelector('.data-guide')!;
     expect(guide.textContent).toContain('INCOMPLETE');
-    expect(guide.querySelector('.data-guide-now')?.textContent).toBe('Зробити все автоматично');
+    expect(guide.querySelector('.data-guide-now')).toBeNull();
     const autoButton = container.querySelector<HTMLButtonElement>('.data-guide-auto')!;
     await act(async () => { autoButton.click(); });
 
