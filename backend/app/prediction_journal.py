@@ -178,6 +178,10 @@ def build_triple_barrier_model_record(report: dict, *, app_version=None) -> dict
         "accuracy_pct": report.get("accuracy_pct"),
         "majority_accuracy_pct": report.get("majority_accuracy_pct"),
         "brier_score": report.get("brier_score"),
+        "forest_scored": report.get("forest_scored"),
+        "forest_correct": report.get("forest_correct"),
+        "forest_accuracy_pct": report.get("forest_accuracy_pct"),
+        "forest_brier_score": report.get("forest_brier_score"),
         "expected_calibration_error": report.get("expected_calibration_error"),
         "counts": copy.deepcopy(report.get("counts")),
     })

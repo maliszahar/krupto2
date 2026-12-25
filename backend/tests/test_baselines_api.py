@@ -335,6 +335,12 @@ def test_triple_barrier_model_run_is_journaled(baselines_client):
     assert body["scored"] > 0
     assert 0 <= body["correct"] <= body["scored"]
     assert body["accuracy_pct"] == round(100.0 * body["correct"] / body["scored"], 2)
+    # 0.1.95: forest на тих самих train/test — парне порівняння моделей.
+    assert body["forest_scored"] > 0
+    assert 0 <= body["forest_correct"] <= body["forest_scored"]
+    assert body["forest_accuracy_pct"] == round(
+        100.0 * body["forest_correct"] / body["forest_scored"], 2)
+    assert body["forest_brier_score"] is not None
     assert body["embargo_rows"] == body["vertical_bars"]
     assert body["excluded_timeout_rows"] + body["excluded_ambiguous_rows"] >= 0
     assert body["journal"]["seq"] == 1
@@ -342,6 +348,8 @@ def test_triple_barrier_model_run_is_journaled(baselines_client):
     assert record["kind"] == "triple_barrier_model"
     assert record["target"] == "TP_FIRST_vs_SL_FIRST"
     assert record["accuracy_pct"] == body["accuracy_pct"]
+    assert record["forest_accuracy_pct"] == body["forest_accuracy_pct"]
+    assert record["forest_scored"] == body["forest_scored"]
 
 
 def test_triple_barrier_model_must_be_bool(baselines_client):

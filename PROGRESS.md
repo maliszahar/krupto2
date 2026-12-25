@@ -23,6 +23,10 @@
 - `npm run typecheck`, `npm run build`, syntax checks; живий backend у sandbox: health 200, без токена 401, ціни без доступу до Binance — чесний DISCONNECTED/UNAVAILABLE.
 - Binance live, Electron binary/runtime, Windows GUI та installer не перевірені.
 
+## 0.1.95 — LABEL-001: forest-порівняння + свіжість сигналу циклу
+
+- Модель міток рахує forest на тих самих рядках (accuracy/Brier у звіті, журналі та ноті). Paper-цикл відхиляє застарілі прогнози за біржовим часом (`skipped_stale`).
+
 ## 0.1.94 — Автономний paper-цикл (PAPER-001 ядро)
 
 - Opt-in фоновий цикл (вимкнено за замовчуванням): watched-серії PRED-002 → купівля/повний продаж паперового гаманця за порогами p(UP) тим самим шляхом виконання, що й ручні угоди; BLOCKED-рішення ризик-гейту дедупляться по свічці.

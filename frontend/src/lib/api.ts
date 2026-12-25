@@ -542,6 +542,10 @@ export type TripleBarrierModelReport = {
   accuracy_pct: number | null;
   majority_accuracy_pct: number | null;
   brier_score: number | null;
+  forest_scored?: number;
+  forest_correct?: number;
+  forest_accuracy_pct?: number | null;
+  forest_brier_score?: number | null;
   expected_calibration_error: number | null;
   journal?: {seq: number; record_id: string};
   journal_error?: string;
@@ -706,7 +710,7 @@ export const api = {
   paperCycleSettings: (settings: PaperCycleSettings) =>
     post<{ settings: PaperCycleSettings; mode: string }>('/api/paper-cycle/settings', settings),
   paperCycleRunOnce: () =>
-    post<{ summary: { enabled: boolean; decisions: number; skipped: number; error?: string }; state: PaperCycleState; mode: string }>(
+    post<{ summary: { enabled: boolean; decisions: number; skipped: number; skipped_stale?: number; error?: string }; state: PaperCycleState; mode: string }>(
       '/api/paper-cycle/run-once', {}),
   historyDatasetBuild: (symbol:string, interval:string) =>
     post<DatasetReport>('/api/history/dataset', {symbol, interval, as_of: null}),

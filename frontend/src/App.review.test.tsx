@@ -848,7 +848,7 @@ describe('0.1.62 topbar cleanup, sidebar settings/logs, auto dataset rebuild', (
     await act(async () => { logsButton.click(); });
     const area = container.querySelector<HTMLTextAreaElement>('.logs-text')!;
     expect(area).toBeTruthy();
-    expect(area.value).toContain('Версія: 0.1.94');
+    expect(area.value).toContain('Версія: 0.1.95');
     expect(area.value).toContain('Самоперевірка:');
     const copyButton = [...container.querySelectorAll<HTMLButtonElement>('button')]
       .find(button => button.textContent?.includes('Копіювати діагностику'))!;
@@ -1505,6 +1505,7 @@ describe('0.1.85 triple-barrier model + guide button hints (LABEL-001 model)', (
       tp_mult: 2.0, sl_mult: 1.0, vertical_bars: 30,
       correct: 40, scored: 80, accuracy_pct: 50.0, majority_accuracy_pct: 55.0,
       brier_score: 0.26, train_rows: 120, embargo_rows: 30,
+      forest_correct: 44, forest_scored: 80, forest_accuracy_pct: 55.0, forest_brier_score: 0.24,
       excluded_timeout_rows: 3, excluded_ambiguous_rows: 2,
       journal: {seq: 7, record_id: 'z'},
     } as never);
@@ -1519,6 +1520,7 @@ describe('0.1.85 triple-barrier model + guide button hints (LABEL-001 model)', (
     expect(mockedApi.historyTripleBarrierModel).toHaveBeenCalledWith('BTCUSDT', '1m');
     expect(container.textContent).toContain('Модель міток BTCUSDT');
     expect(container.textContent).toContain('влучень 40 з 80 (50%)');
+    expect(container.textContent).toContain('forest (дерева) на тих самих рядках: 44 з 80 (55%, Brier 0.24)');
     expect(container.textContent).toContain('таймаут/неоднозначні (5 рядків) у навчання не ввійшли');
     expect(container.textContent).toContain('Запис у журнал прогнозів: №7');
   });

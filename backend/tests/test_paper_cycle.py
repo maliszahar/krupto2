@@ -6,6 +6,7 @@ idempotent journal — here with the price/gate seams stubbed and a REAL
 wallet underneath), and must never re-trade the same bar twice.
 """
 import asyncio
+import time
 from decimal import Decimal
 from types import SimpleNamespace
 
@@ -109,7 +110,7 @@ def test_latest_predictions_picks_newest_per_series(tmp_path):
     assert latest[("ETHUSDT", "1m", 5)]["probability_up"] == 0.2
 
 
-def _cycle_env(monkeypatch, tmp_path, *, enabled=True, gate=None):
+def _cycle_env(monkeypatch, tmp_path, *, enabled=True, gate=None, server_now_ms=900_000):
     ledger = Ledger(tmp_path / "paper.sqlite3")
     wallet = SpotPaperWallet(ledger, tmp_path / "backups")
     wallet.initialize(Decimal("10000"))
@@ -128,6 +129,10 @@ def _cycle_env(monkeypatch, tmp_path, *, enabled=True, gate=None):
         if gate is not None:
             raise gate
 
+    async def fake_server_time(*, timeout_seconds=None):
+        return (server_now_ms, time.monotonic())
+
+    monkeypatch.setattr(main_module.service.client, "_get_server_time_ms", fake_server_time)
     monkeypatch.setattr(main_module, "_get_wallet", lambda: wallet)
     monkeypatch.setattr(main_module, "_get_prediction_log", lambda: predictions)
     monkeypatch.setattr(main_module, "_get_paper_cycle_store", lambda: cycle_store)
@@ -143,7 +148,7 @@ def test_cycle_disabled_is_complete_noop(monkeypatch, tmp_path):
     wallet, predictions, _store = _cycle_env(monkeypatch, tmp_path, enabled=False)
     predictions.append_many([_prediction()])
     summary = asyncio.run(main_module._paper_cycle_once())
-    assert summary == {"enabled": False, "decisions": 0, "skipped": 0}
+    assert summary == {"enabled": False, "decisions": 0, "skipped": 0, "skipped_stale": 0}
     assert not wallet.snapshot().positions
 
 
@@ -237,4 +242,16 @@ def test_paper_cycle_api_settings_status_and_run_once(monkeypatch, tmp_path):
     assert once.status_code == 200, once.text
     assert once.json()["summary"]["enabled"] is True
     assert once.json()["summary"]["decisions"] == 0  # no predictions seeded
+    assert not wallet.snapshot().positions
+
+
+def test_cycle_skips_stale_signal_from_long_ago(monkeypatch, tmp_path):
+    # Бар сигналу відкрився 100 хвилин тому (програма була закрита, історія
+    # не росла): за ПОТОЧНОЮ ціною торгувати за ним не можна.
+    wallet, predictions, _store = _cycle_env(
+        monkeypatch, tmp_path, server_now_ms=600_000 + 100 * 60_000)
+    predictions.append_many([_prediction()])  # p=0.9, bar_open_time_ms=600000
+    summary = asyncio.run(main_module._paper_cycle_once())
+    assert summary["decisions"] == 0
+    assert summary["skipped_stale"] == 1
     assert not wallet.snapshot().positions

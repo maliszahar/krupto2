@@ -163,7 +163,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         await service.client.close()
 
 
-app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.1.94", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.1.95", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
 logger = logging.getLogger(__name__)
 
@@ -1236,7 +1236,7 @@ async def _paper_cycle_once() -> dict:
         settings, state = await asyncio.to_thread(store.get)
     except Exception:
         return {"enabled": False, "decisions": 0, "skipped": 0}
-    summary: dict = {"enabled": settings["enabled"], "decisions": 0, "skipped": 0}
+    summary: dict = {"enabled": settings["enabled"], "decisions": 0, "skipped": 0, "skipped_stale": 0}
     if not settings["enabled"]:
         return summary
     decisions: list[dict] = []
@@ -1253,12 +1253,29 @@ async def _paper_cycle_once() -> dict:
         await asyncio.to_thread(store.record_cycle, [], error=message)
         summary["error"] = message
         return summary
+    # 0.1.95: свіжість сигналу. Прогноз, записаний давно (історія не росла,
+    # програма була закрита), не повинен торгувати за ПОТОЧНОЮ ціною:
+    # бар сигналу має бути серед найновіших закритих для свого горизонту.
+    # Час беремо біржовий (один запит на прохід); недоступний — без гарда.
+    server_now_ms: int | None = None
+    try:
+        fetched_now_ms, _read_at = await service.client._get_server_time_ms()
+        server_now_ms = int(fetched_now_ms)
+    except Exception:
+        server_now_ms = None
     last_by_series = state.get("last_by_series") or {}
     for (symbol, interval, horizon), prediction in sorted(latest.items()):
         probability = float(prediction["probability_up"])
         has_position = any(position.symbol == symbol for position in snapshot.positions)
         action = decide_action(probability, has_position=has_position, settings=settings)
         if action == "HOLD":
+            continue
+        open_time = prediction.get("bar_open_time_ms")
+        step_ms = HISTORY_INTERVALS_MS.get(interval)
+        if step_ms and server_now_ms is not None \
+                and isinstance(open_time, int) and not isinstance(open_time, bool) \
+                and server_now_ms - open_time > step_ms * (horizon * 3 + 3):
+            summary["skipped_stale"] += 1
             continue
         bar_id = _paper_cycle_bar_id(prediction)
         series_key = f"{symbol}|{interval}|{horizon}"

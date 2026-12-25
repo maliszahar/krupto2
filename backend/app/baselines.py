@@ -846,6 +846,21 @@ def evaluate_columns_triple_barrier_model(columns: dict, *, tp_mult=DEFAULT_TP_M
         brier_terms.append((prob - (1.0 if actual == 1 else 0.0)) ** 2)
         prob_pairs.append((prob, actual))
     calibration = _calibration(prob_pairs)
+
+    # 0.1.95 (LABEL-001 strengthening): той самий train/test і target,
+    # але детермінований forest — чесне парне порівняння двох моделей
+    # міток на однакових даних, включно з majority-орієнтиром угорі.
+    forest_model = train_forest([(feats, actual) for _i, feats, actual in train])
+    forest_scored = forest_correct = 0
+    forest_brier_terms: list[float] = []
+    for _i, feats, actual in test:
+        forest_prob = _forest_proba(forest_model, feats)
+        if forest_prob is None:
+            continue
+        forest_scored += 1
+        if (forest_prob >= 0.5) == (actual == 1):
+            forest_correct += 1
+        forest_brier_terms.append((forest_prob - (1.0 if actual == 1 else 0.0)) ** 2)
     return {
         "mode": "triple_barrier_model",
         "strategy": "logistic",
@@ -872,6 +887,10 @@ def evaluate_columns_triple_barrier_model(columns: dict, *, tp_mult=DEFAULT_TP_M
         "accuracy_pct": round(100.0 * correct / scored, 2) if scored else None,
         "majority_accuracy_pct": round(100.0 * majority_correct / scored, 2) if scored else None,
         "brier_score": round(sum(brier_terms) / len(brier_terms), 4) if brier_terms else None,
+        "forest_scored": forest_scored,
+        "forest_correct": forest_correct,
+        "forest_accuracy_pct": round(100.0 * forest_correct / forest_scored, 2) if forest_scored else None,
+        "forest_brier_score": round(sum(forest_brier_terms) / len(forest_brier_terms), 4) if forest_brier_terms else None,
         "expected_calibration_error": (
             calibration["expected_calibration_error"] if calibration else None
         ),

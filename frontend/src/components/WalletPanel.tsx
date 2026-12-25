@@ -88,7 +88,7 @@ function PaperCycleSection() {
       const result = await api.paperCycleRunOnce();
       setStatus(previous => previous ? { ...previous, state: result.state } : previous);
       setNote(result.summary.enabled
-        ? `Цикл виконано зараз: рішень (угод/блокувань) ${result.summary.decisions}, пропусків дубів тієї самої свічки ${result.summary.skipped}.`
+        ? `Цикл виконано зараз: рішень (угод/блокувань) ${result.summary.decisions}, пропусків дубів тієї самої свічки ${result.summary.skipped}${result.summary.skipped_stale?`, застарілих сигналів відхилено: ${result.summary.skipped_stale}`:''}.`
         : 'Цикл вимкнений — угод не виконано. Увімкніть його вище, якщо хочете автопрохід.');
       await load();
     } catch (cause) {
