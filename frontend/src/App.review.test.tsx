@@ -357,6 +357,17 @@ describe('history block on dashboard (Stage 07 step 1)', () => {
     expect(container.textContent).toContain('Завантажено свічок 1m: +50');
   });
 
+  it('shows the thin busy line and ПРАЦЮЄ badge while a background task runs (0.2.24)', async () => {
+    mockedApi.historyBackfill.mockImplementation(() => new Promise(() => {}));
+    await renderApp();
+    expect(container.querySelector('.system-busy-line')).toBeNull();
+    const button = [...container.querySelectorAll<HTMLButtonElement>('button')]
+      .find(item => item.textContent?.includes('Історія основних 5 монет'))!;
+    await act(async () => { button.click(); });
+    expect(container.textContent).toContain('ПРАЦЮЄ');
+    expect(container.querySelector('.system-busy-line')).not.toBeNull();
+  });
+
   it('exports stored history to Parquet for the whole universe on button click (Stage 07 step 2)', async () => {
     await renderApp();
     expect(container.textContent).toContain('Parquet:');
@@ -852,8 +863,8 @@ describe('0.1.62 topbar cleanup, sidebar settings/logs, auto dataset rebuild', (
     await act(async () => { logsButton.click(); });
     const area = container.querySelector<HTMLTextAreaElement>('.logs-text')!;
     expect(area).toBeTruthy();
-    expect(area.value).toContain('Версія: 0.2.23');
-    expect(container.querySelector('footer.footer')?.textContent).toContain('0.2.23'); // футер без застарілої 0.1.47
+    expect(area.value).toContain('Версія: 0.2.24');
+    expect(container.querySelector('footer.footer')?.textContent).toContain('0.2.24'); // футер без застарілої 0.1.47
     expect(area.value).toContain('Самоперевірка:');
     const copyButton = [...container.querySelectorAll<HTMLButtonElement>('button')]
       .find(button => button.textContent?.includes('Копіювати діагностику'))!;
