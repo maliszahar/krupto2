@@ -3308,6 +3308,9 @@ _LIVE_HISTORY_MAX_BARS = 50_000
 _LIVE_CYCLE_BUDGET_SECONDS = 20.0
 _LIVE_CYCLE_MAX_SERIES = 20
 _live_cycle_cursor: dict[str, int] = {"index": 0}
+# RA-21 (0.2.51): останній прохід live-циклу — проглядається в
+# /api/predictions/status, включно з явними лічильниками пропусків.
+_live_cycle_last_summary: dict = {}
 
 
 async def _live_cycle_once() -> dict:
@@ -3321,11 +3324,13 @@ async def _live_cycle_once() -> dict:
     it continues to record manual evaluation runs only. A failing
     series never breaks the cycle or the app.
     """
-    summary = {"series": 0, "resolved": 0, "predicted_new": 0}
+    summary = {"series": 0, "resolved": 0, "predicted_new": 0,
+               "series_total": 0, "skipped": 0, "deferred": 0, "failed": 0}
     log = _get_prediction_log()
     try:
         series_list = await asyncio.to_thread(log.watched_series)
     except Exception:
+        _live_cycle_last_summary.update(summary)
         return summary
     store = _get_history_store()
     # 0.2.46: бюджет проходу + ротація курсора. Раніше цикл щохвилини
@@ -3335,6 +3340,7 @@ async def _live_cycle_once() -> dict:
     # Тепер прохід обмежено часом і кількістю серій; наступний починає з
     # місця зупинки — черга гарантовано дістається кожній серії.
     total = len(series_list)
+    summary["series_total"] = total
     start = _live_cycle_cursor["index"] % total if total else 0
     rotated = series_list[start:] + series_list[:start]
     deadline = time.monotonic() + _LIVE_CYCLE_BUDGET_SECONDS
@@ -3342,14 +3348,21 @@ async def _live_cycle_once() -> dict:
     next_index = 0
     for position, (symbol, interval, horizon) in enumerate(rotated):
         if interval not in HISTORY_INTERVALS_MS:
+            summary["skipped"] += 1
             continue
         if processed >= _LIVE_CYCLE_MAX_SERIES or (
                 processed and time.monotonic() >= deadline):
+            # RA-21: бюджет вичерпано — решта серій явно "відкладено",
+            # наступний прохід продовжить із курсора (ротація 0.2.46).
+            summary["deferred"] = len(rotated) - position
             next_index = (start + position) % total if total else 0
             break
         try:
             count = await asyncio.to_thread(store.candle_count, symbol, interval)
             if not count or count > _LIVE_HISTORY_MAX_BARS:
+                # RA-21: раніше мовчазний пропуск (>50k свічок — тихо);
+                # тепер пропуск лічиться в summary/status.
+                summary["skipped"] += 1
                 continue
             processed += 1
             report = await asyncio.to_thread(
@@ -3360,8 +3373,10 @@ async def _live_cycle_once() -> dict:
             summary["resolved"] += int(report.get("resolved") or 0)
             summary["predicted_new"] += int(report.get("predicted_new") or 0)
         except Exception:
+            summary["failed"] += 1
             continue
     _live_cycle_cursor["index"] = next_index if total else 0
+    _live_cycle_last_summary.update(summary)
     return summary
 
 
@@ -3648,6 +3663,8 @@ async def predictions_status():
     """PRED-001/002: стан журналу прогнозів прогонів і журналу по свічках."""
     status = await asyncio.to_thread(_get_prediction_journal().status)
     status["prediction_log"] = await asyncio.to_thread(_get_prediction_log().status)
+    # RA-21: останній прохід фонового live-циклу з лічильниками пропусків.
+    status["live_cycle"] = dict(_live_cycle_last_summary)
     return status
 
 

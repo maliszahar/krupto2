@@ -586,7 +586,8 @@ def test_background_live_cycle_resolves_and_predicts(baselines_client):
 def test_background_live_cycle_without_series_is_noop(baselines_client):
     _seed_history_only(n=300)
     summary = asyncio.run(main_module._live_cycle_once())
-    assert summary == {"series": 0, "resolved": 0, "predicted_new": 0}
+    assert summary == {"series": 0, "resolved": 0, "predicted_new": 0,
+                       "series_total": 0, "skipped": 0, "deferred": 0, "failed": 0}
 
 
 def test_backtest_run_is_journaled(baselines_client):
@@ -757,9 +758,13 @@ def test_background_live_cycle_budget_rotates_series(baselines_client, monkeypat
     monkeypatch.setitem(main_module._live_cycle_cursor, "index", 0)
 
     first = asyncio.run(main_module._live_cycle_once())
-    assert first == {"series": 1, "resolved": 1, "predicted_new": 2}
+    assert first == {"series": 1, "resolved": 1, "predicted_new": 2,
+                     "series_total": 3, "skipped": 0, "deferred": 2, "failed": 0}
+    assert main_module._live_cycle_last_summary["deferred"] == 2
     second = asyncio.run(main_module._live_cycle_once())
     assert second["series"] == 1
     third = asyncio.run(main_module._live_cycle_once())
     assert third["series"] == 1
+    # Бюджет 1 серія/прохід із 3 watched: решта кожен прохід явно deferred.
+    assert third["deferred"] == 2
     assert processed == ["BTCUSDT", "ETHUSDT", "SOLUSDT"]

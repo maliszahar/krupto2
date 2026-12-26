@@ -460,3 +460,30 @@ def test_parquet_loader_warns_degraded_series_in_report(monkeypatch):
     report = evaluate_parquet(_FakeParquetStore(), "BTCUSDT", "1m")
     assert report["data_quality"]["status"] == "DEGRADED"
     assert report["data_quality"]["missing_steps"] >= 1
+
+
+def test_live_model_trains_on_all_labeled_with_tail_embargo():
+    # RA-21 (0.2.51): live-модель бачить усю історію, а не лише перші 70%:
+    # навчальна частина — усі розмічені мінус хвостове ембарго horizon, а
+    # дата останнього тренувального бару лежить після 70%-межі ряду.
+    from backend.app.baselines import evaluate_columns_live_predictions
+
+    columns = _columns(_trend_closes())
+    report = evaluate_columns_live_predictions(columns, horizon=5, step_ms=STEP)
+    assert report["train_policy"] == "all_labeled_minus_tail_embargo"
+    assert report["train_rows"] == report["labeled_rows"] - 5
+    assert report["embargo_rows"] == 5
+    n = len(columns["open_time_ms"])
+    assert report["model_trained_through_open_time_ms"] > columns["open_time_ms"][int(n * 0.7)]
+
+
+def test_live_signal_follows_freshest_segment_after_trend_inversion():
+    # RA-21 (0.2.51): після розвороту тренду (довгий підйом → круте падіння)
+    # останні live-прогнози відповідають свіжим (низхідним) даним, бо
+    # модель навчалася і на них, а не лише на перших 70% історії.
+    from backend.app.baselines import evaluate_columns_live_predictions
+
+    closes = [100.0 + 0.3 * i for i in range(450)] + [235.0 - 0.9 * i for i in range(150)]
+    report = evaluate_columns_live_predictions(_columns(closes), horizon=5, step_ms=STEP)
+    assert report["predictions"]
+    assert report["predictions"][-1]["predicted_direction"] == "DOWN"

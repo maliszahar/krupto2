@@ -1179,9 +1179,13 @@ def evaluate_columns_live_predictions(columns: dict, *, horizon: int = 5,
                                       step_ms: int | None = None) -> dict:
     """PRED-002 live layer: predict the newest bars whose outcome is not due yet.
 
-    The logistic model trains on the chronological train part only
-    (embargo ``horizon`` before the split point, as in the split
-    evaluator). Live bars are the last ``horizon`` bars of the series:
+    The logistic model trains on ALL labeled bars minus a tail embargo
+    of ``horizon`` bars (RA-21 (0.2.51): training only on the first 70%
+    left the live signal blind to the newest 30% of history for months;
+    the tail embargo stays because those labels look into the live bars'
+    own closes). ``test_fraction`` is accepted for signature compatibility
+    and no longer splits the live training set. Live bars are the last
+    ``horizon`` bars of the series:
     at their close, the ``horizon``-bars-ahead outcome is genuinely
     unknowable, so predictions are stored pending and resolved later
     by the caller once more bars exist. ``known_outcomes`` (bar_open_time_ms →
@@ -1198,8 +1202,9 @@ def evaluate_columns_live_predictions(columns: dict, *, horizon: int = 5,
     built = _build_rows(columns, horizon, step_ms)
     labeled = built["labeled"]
     n = built["n"]
-    split = int(len(labeled) * (1 - test_fraction))
-    train = labeled[:max(0, split - horizon)]
+    # RA-21: тренування на всій історії за ембарго від хвоста (усі
+    # розмічені мінус horizon) — свіжі розмічені дані реально бачаться.
+    train = labeled[:max(0, len(labeled) - horizon)]
     if not train:
         raise BaselineError("Не вдалося сформувати навчальну частину без перетину в часі.")
 
@@ -1231,6 +1236,14 @@ def evaluate_columns_live_predictions(columns: dict, *, horizon: int = 5,
             "correct": None,
             "resolved": False,
         })
+    trained_through = None
+    if train:
+        last_train_index = train[-1][0]
+        if 0 <= last_train_index < len(open_times):
+            try:
+                trained_through = int(open_times[last_train_index])
+            except (TypeError, ValueError):
+                trained_through = None
     explanation = None
     if predictions:
         last = predictions[-1]
@@ -1252,8 +1265,12 @@ def evaluate_columns_live_predictions(columns: dict, *, horizon: int = 5,
         "excluded_flat_rows": built["excluded_flat"],
         "excluded_gap_rows": built["excluded_gap"],
         "train_rows": len(train),
-        "embargo_rows": split - len(train),
+        "embargo_rows": len(labeled) - len(train),
         "live_bars": n - first_live,
+        # RA-21: політика тренування + дата (open time) останнього
+        # тренувального бару — свіжість live-моделі видно в лозі/звіті.
+        "train_policy": "all_labeled_minus_tail_embargo",
+        "model_trained_through_open_time_ms": trained_through,
         "skipped_unusable": skipped,
         "predictions": predictions,
         "known_outcomes": {str(k): v for k, v in built["known_outcomes"].items()},
