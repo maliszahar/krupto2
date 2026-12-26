@@ -134,6 +134,13 @@ export type CoinStatistics = {
   invalid_lines: { predictions?: number; journal?: number };
   generated_at: string;
 };
+// REC-001 (0.2.15): вердикт звірки після відновлення.
+export type RecoveryStatus = {
+  status: string; blocked: boolean;
+  issues: string[]; warnings: string[];
+  checked_at: string;
+  positions_count: number; protective_orders_count: number;
+};
 export type PaperCycleSettings = {
   enabled: boolean;
   buy_probability: number;
@@ -839,6 +846,8 @@ export const api = {
   paperCycleRunOnce: () =>
     post<{ summary: { enabled: boolean; decisions: number; skipped: number; skipped_stale?: number; error?: string }; state: PaperCycleState; mode: string }>(
       '/api/paper-cycle/run-once', {}),
+  recoveryStatus: () => get<RecoveryStatus>('/api/recovery/status'),
+  recoveryReconcile: () => post<RecoveryStatus>('/api/recovery/reconcile', {}),
   historyDatasetBuild: (symbol:string, interval:string) =>
     post<DatasetReport>('/api/history/dataset', {symbol, interval, as_of: null}),
   historyBaselines: (symbol:string, interval:string, horizon=5, folds=0) =>

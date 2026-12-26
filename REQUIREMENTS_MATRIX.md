@@ -86,7 +86,7 @@
 | WHATIF-001 | P2 / 22 | What-if не змінює первісну угоду/статистику | DEFERRED | — |
 | STRESS-001 | P2 / 22 | Комісії/затримки/ліквідність тестуються прозоро | DEFERRED | — |
 | RESEARCH-002 | P2 / 22 | Лабораторія має жорсткі CPU/RAM/VRAM/disk/time caps | DEFERRED | — |
-| REC-001 | P0 / 14,24 | Аварійне відновлення блокує новий вхід до звірки | NOT_STARTED | — |
+| REC-001 | P0 / 14,24 | Аварійне відновлення блокує новий вхід до звірки | TESTED | `backend/app/recovery.py` + гейт у `_execute_buy` (0.2.15): стартова звірка, блок 409 `[RECONCILIATION_REQUIRED]` до чистого вердикту; сирота захисного ордера/цілісність гаманця — блок, пошкоджені рядки журналів — попередження; продажі не гейтяться; `backend/tests/test_recovery.py` |
 | REC-002 | P0 / 24 | Узгоджені backup/restore, SQLite WAL врахований | TESTED | Снепшоти журналу перед/після кожної зміни з ротацією останніх 20 (AUD-09, 0.1.40); `restore_from_snapshot`: перевірка копії (audit+snapshot) → страхувальна копія → заміна → reopen; API GET/POST + allowlist + UI у гаманці; тести roundtrip/tamper. Windows — USER PROVIDED попереду |
 | NOTIFY-001 | P1 / 23 | Сповіщення мають пріоритет/тихий режим/anti-spam | DEFERRED | — |
 | EXPORT-001 | P3 / 23 | CSV/JSON/PDF реальні й симуляційні записи розділені | DEFERRED | — |
@@ -118,5 +118,5 @@
 Підсумок нижче генерується та перевіряється `scripts/check_requirements.py`; не редагуйте його вручну.
 
 <!-- generated-requirements-summary:start -->
-**Згенеровано перевіркою:** 101 унікальних ID. IMPLEMENTED 16; TESTED 37; IN_PROGRESS 18; NOT_STARTED 6; DEFERRED 20; BLOCKED 2; VERIFIED 2.
+**Згенеровано перевіркою:** 101 унікальних ID. IMPLEMENTED 16; TESTED 38; IN_PROGRESS 18; NOT_STARTED 5; DEFERRED 20; BLOCKED 2; VERIFIED 2.
 <!-- generated-requirements-summary:end -->

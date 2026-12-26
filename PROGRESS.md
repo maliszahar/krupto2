@@ -23,6 +23,12 @@
 - `npm run typecheck`, `npm run build`, syntax checks; живий backend у sandbox: health 200, без токена 401, ціни без доступу до Binance — чесний DISCONNECTED/UNAVAILABLE.
 - Binance live, Electron binary/runtime, Windows GUI та installer не перевірені.
 
+## 0.2.15 — REC-001: гейт звірки після відновлення
+
+- Нове ядро `recovery.py::reconcile()` (чисте рішення: wallet_error/сироти → BLOCKED; пошкоджені рядки журналів і недоступне сховище захисних ордерів → warnings). `main.py`: `_run_reconciliation()` збирає факти (снапшот гаманця, символи позицій, `ProtectiveStore.list_orders()`, лічильники invalid_lines), вердикт кешується з прив'язкою-ідентичністю до об'єктів сховищ; звірка при старті (lifespan), `_enforce_recovery_gate()` у `_execute_buy` під `_buy_lock` ПЕРЕД ризик-гейтом (409 `[RECONCILIATION_REQUIRED]`); продажі ніколи не гейтяться. Ендпоінти `GET /api/recovery/status`, `POST /api/recovery/reconcile` (+ Electron allowlist і body-check: лише `{}`).
+- Selfcheck: рядок «Звірка після відновлення» (error при BLOCKED, warn при попередженнях, ok інакше). UI: секція «Звірка після відновлення» у гаманці (✓ узгоджено / ⛔ заблоковано з причинами / ⚠ попередження, кнопка «Звірити зараз»).
+- REC-001 → TESTED. Тести: Python 493, Vitest 122, Node 35, build OK (sandbox).
+
 ## 0.2.14 — LATENCY-001: локальні виміри тривалості запитів без хибного RTT
 
 - `BinancePublicClient._get`: `time.monotonic` навколо HTTP-виклику (finally — міряє і невдалі), мітки за шляхом (ticker/klines/universe/ticker24h/server_time), `fetch_timings()` = {last_ms, avg_ms, samples}; тест-білий список публічних методів розширено явно (+fetch_timings, security-тест).

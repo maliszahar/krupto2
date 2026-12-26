@@ -33,6 +33,7 @@ const ALLOWED_API_ROUTES = [
   /^\/api\/predictions\/experiments$/, // STAT-002 (0.2.12): реєстр експериментів журналу прогонів
   /^\/api\/statistics\/coins$/, // STAT-001 (0.1.93): статистика монет
   /^\/api\/paper-cycle\/status$/, // PAPER-001 (0.1.94): стан автономного paper-циклу
+  /^\/api\/recovery\/status$/, // REC-001 (0.2.15): вердикт звірки після відновлення
 ];
 
 // Дозволені POST лише для віртуального paper-гаманця (Stage 05):
@@ -55,6 +56,7 @@ const ALLOWED_POST_API_ROUTES = [
   /^\/api\/history\/baselines$/,
   /^\/api\/paper-cycle\/settings$/, // PAPER-001 (0.1.94)
   /^\/api\/paper-cycle\/run-once$/,
+  /^\/api\/recovery\/reconcile$/, // REC-001 (0.2.15): повторна звірка (порожнє тіло)
 ];
 
 const RISK_EMERGENCY_ACTIONS = new Set([
@@ -250,6 +252,13 @@ function isAllowedPaperCyclePostBody(route, body) {
     && finiteNumber(body.order_percent);
 }
 
+// Тіло звірки (REC-001, 0.2.15): reconcile — лише порожній об'єкт {}.
+function isAllowedRecoveryPostBody(route, body) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return false;
+  if (route !== '/api/recovery/reconcile') return false;
+  return Object.keys(body).length === 0;
+}
+
 function isAllowedPostApiRoute(route) {
   return isAllowedApiRoute(route, 'POST');
 }
@@ -340,4 +349,4 @@ function restartDelayMs(attemptIndex) {
   return Math.min(16000, 1000 * (2 ** attemptIndex));
 }
 
-module.exports = { isAllowedApiRoute, isAllowedPostApiRoute, isAllowedWalletPostBody, isAllowedRiskPostBody, isAllowedProtectivePostBody, isAllowedHistoryPostBody, isAllowedPaperCyclePostBody, isAllowedNavigation, restartDelayMs, buildDevelopmentCsp, parseUvicornBoundPort, readinessMatchesSpawnedProcess, readinessRequestSignature, readinessResponseProof, verifyBackendReadiness, formatLocalApiError };
+module.exports = { isAllowedApiRoute, isAllowedPostApiRoute, isAllowedWalletPostBody, isAllowedRiskPostBody, isAllowedProtectivePostBody, isAllowedHistoryPostBody, isAllowedPaperCyclePostBody, isAllowedRecoveryPostBody, isAllowedNavigation, restartDelayMs, buildDevelopmentCsp, parseUvicornBoundPort, readinessMatchesSpawnedProcess, readinessRequestSignature, readinessResponseProof, verifyBackendReadiness, formatLocalApiError };

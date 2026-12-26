@@ -62,6 +62,7 @@ from .prediction_journal import (
     build_backtest_record,
     build_triple_barrier_model_record,
 )
+from .recovery import reconcile as _reconcile_stores
 from .prediction_log import (
     MODEL_VERSION as PREDICTION_MODEL_VERSION,
     PREDICTION_LOG_VERSION,
@@ -125,6 +126,9 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     # PAPER-001 (0.1.94): автономний paper-цикл — одна хвилина, лише коли
     # користувач сам увімкнув його в гаманці (за замовчуванням вимкнено).
     paper_task = asyncio.create_task(_paper_cycle_loop())
+    # REC-001 (0.2.15): звірка при старті — після аварійного завершення
+    # нові входи лишаються заблокованими, доки вердикт не чистий.
+    await asyncio.to_thread(_run_reconciliation)
     raw_main_pid = os.getenv("ELECTRON_MAIN_PID")
     if raw_main_pid is not None:
         try:
@@ -164,7 +168,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         await service.client.close()
 
 
-app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.2.14", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.2.15", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
 logger = logging.getLogger(__name__)
 
@@ -603,6 +607,7 @@ async def system_selfcheck():
         history_store=_get_history_store(),
         parquet_store=_get_parquet_store(),
         dataset_store=_get_dataset_store(),
+        recovery_state=await asyncio.to_thread(_recovery_verdict),
         data_dir=default_data_dir(),
     )
 
@@ -1218,6 +1223,98 @@ async def wallet_restore(payload: WalletRestoreRequest):
 
 _buy_lock = asyncio.Lock()
 
+# REC-001 (0.2.15): emergency-recovery reconciliation verdict, cached in
+# memory and recomputed at startup / on demand. While BLOCKED, new buys
+# (manual AND paper-cycle — both go through _execute_buy) are refused
+# with [RECONCILIATION_REQUIRED]; sells/protective exits never are.
+_recovery_state: dict | None = None
+# The cached verdict is tied to the identity of the wallet/protective
+# store objects: swapped stores (tests, data-dir reset) force a fresh
+# reconciliation instead of reusing a stale BLOCKED/OK from other stores.
+_recovery_basis: tuple[object, object] | None = None
+_recovery_lock = threading.Lock()
+
+
+def _run_reconciliation() -> dict:
+    """Collect store facts and recompute the recovery verdict (REC-001)."""
+    global _recovery_state
+    wallet_error: str | None = None
+    position_symbols: set[str] = set()
+    try:
+        snapshot = _get_wallet().snapshot()
+        if snapshot.initialized:
+            position_symbols = {position.symbol for position in snapshot.positions}
+    except Exception as exc:  # integrity audit failures land here (WalletError)
+        wallet_error = f"{type(exc).__name__}: {exc}"[:300]
+    protective_symbols: list[str] = []
+    protective_error: str | None = None
+    try:
+        protective_symbols = [order.symbol for order in _get_protective_store().list_orders()]
+    except Exception as exc:
+        protective_error = f"{type(exc).__name__}: {exc}"[:300]
+    journal_invalid = 0
+    try:
+        journal_invalid = int(_get_prediction_journal().status(limit=0).get("invalid_lines") or 0)
+    except Exception:
+        journal_invalid = 0
+    prediction_log_invalid = 0
+    try:
+        prediction_log_invalid = int(_get_prediction_log().status().get("invalid_lines") or 0)
+    except Exception:
+        prediction_log_invalid = 0
+    state = _reconcile_stores(
+        checked_at=datetime.now(timezone.utc).isoformat(),
+        wallet_error=wallet_error,
+        protective_error=protective_error,
+        position_symbols=position_symbols,
+        protective_symbols=protective_symbols,
+        journal_invalid_lines=journal_invalid,
+        prediction_log_invalid_lines=prediction_log_invalid,
+    )
+    with _recovery_lock:
+        global _recovery_basis
+        _recovery_state = state
+        _recovery_basis = (_get_wallet(), _get_protective_store())
+    return state
+
+
+def _recovery_verdict() -> dict:
+    with _recovery_lock:
+        state, basis = _recovery_state, _recovery_basis
+    if state is not None and basis is not None and basis[0] is _get_wallet() \
+            and basis[1] is _get_protective_store():
+        return state
+    return _run_reconciliation()
+
+
+def _enforce_recovery_gate() -> None:
+    """Block new ENTRIES while reconciliation is BLOCKED (REC-001).
+
+    Synchronous on purpose: the verdict is cached (refreshed at startup
+    and by the reconcile endpoint), so the buy lock never waits on IO
+    beyond the rare first computation.
+    """
+    state = _recovery_verdict()
+    if state.get("blocked"):
+        issues = "; ".join(state.get("issues") or [])
+        raise HTTPException(
+            status_code=409,
+            detail=("[RECONCILIATION_REQUIRED] Нові купівлі заблоковано до звірки "
+                    "після відновлення. Проблеми: " + issues +
+                    " Натисніть «Звірити зараз» у гаманці після усунення причин."))
+
+
+@app.get("/api/recovery/status")
+async def recovery_status():
+    """REC-001 (0.2.15): current reconciliation verdict (cached; computes once)."""
+    return await asyncio.to_thread(_recovery_verdict)
+
+
+@app.post("/api/recovery/reconcile")
+async def recovery_reconcile(payload: dict | None = None):
+    """REC-001: re-run reconciliation now (empty body). Returns fresh verdict."""
+    return await asyncio.to_thread(_run_reconciliation)
+
 
 async def _execute_buy(symbol: str, amount: Decimal, key: str, *,
                        stop_loss: Decimal | None = None,
@@ -1256,6 +1353,9 @@ async def _execute_buy(symbol: str, amount: Decimal, key: str, *,
     # AUD-21: гейт (snapshot → equity → рішення) і виконання — під одним
     # локом, щоб паралельні купівлі не проходили за одним застарілим станом.
     async with _buy_lock:
+        # REC-001 (0.2.15): після аварійного відновлення нові входи чекають
+        # чистої звірки — раніше за ризик-гейт, щоб блок було видно одразу.
+        _enforce_recovery_gate()
         # Stage 06: модуль ризиків може заблокувати НОВИЙ вхід (403).
         # Продажі цим шлюзом не проходять — захисні виходи доступні завжди.
         await _enforce_risk_gate(symbol, amount, key, proposed_risk_usdt=proposed_risk)

@@ -216,7 +216,7 @@ def _dataset_check(dataset_store) -> dict:
 
 
 async def build_selfcheck(*, market_service, wallet, history_store, parquet_store,
-                          data_dir, dataset_store=None) -> dict:
+                          data_dir, dataset_store=None, recovery_state=None) -> dict:
     """Run all checks; the report itself never raises for a failed check."""
     checks: list[dict] = []
 
@@ -234,6 +234,23 @@ async def build_selfcheck(*, market_service, wallet, history_store, parquet_stor
     checks.append(_history_check(history_store))
     checks.append(_parquet_check(parquet_store))
     checks.append(_wallet_check(wallet))
+    if recovery_state is not None:  # REC-001 (0.2.15)
+        if recovery_state.get("blocked"):
+            detail = "; ".join(recovery_state.get("issues") or [])
+            checks.append(_check(
+                "recovery", "Звірка після відновлення", "error",
+                f"Нові купівлі заблоковано до чистої звірки. Проблеми: {detail}"[:300],
+                "У гаманці натисніть «Звірити зараз» після усунення причин; продажі доступні завжди."))
+        elif recovery_state.get("warnings"):
+            detail = "; ".join(recovery_state["warnings"])
+            checks.append(_check(
+                "recovery", "Звірка після відновлення", "warn",
+                f"Нові входи дозволено, але є зауваження: {detail}"[:300],
+                "Перегляньте зауваження у гаманці (розділ «Звірка після відновлення»)."))
+        else:
+            checks.append(_check(
+                "recovery", "Звірка після відновлення", "ok",
+                "Сховища узгоджені, нові входи дозволено."))
     if dataset_store is not None:
         checks.append(_dataset_check(dataset_store))
     checks.append(_disk_check(Path(data_dir)))

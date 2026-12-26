@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertCircle, CheckCircle2, RefreshCw, ShieldCheck, Wallet } from 'lucide-react';
-import { api, fmt, type PaperCycleStatus, type Price, type ProtectiveOrderInfo, type RiskCloseAllResult, type RiskStatus, type WalletSnapshotItem, type WalletStatus } from '../lib/api';
+import { api, fmt, type PaperCycleStatus, type Price, type ProtectiveOrderInfo, type RecoveryStatus, type RiskCloseAllResult, type RiskStatus, type WalletSnapshotItem, type WalletStatus } from '../lib/api';
 import { fmtPrice, freshnessLabel } from '../lib/presentation';
 
 const AMOUNT_PATTERN = /^\d+(\.\d+)?$/;
@@ -41,6 +41,48 @@ function equityBasisText(basis: string): string {
   return '—';
 }
 
+
+// REC-001 (0.2.15): звірка сховищ після відновлення; поки BLOCKED — нові купівлі (ручні й paper-циклу) гейт відхиляє з [RECONCILIATION_REQUIRED]. Продажі не блокуються ніколи.
+function RecoverySection() {
+  const [status, setStatus] = useState<RecoveryStatus | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const load = useCallback(async () => {
+    try {
+      const current = await api.recoveryStatus();
+      if (current) setStatus(current);
+    } catch (cause) {
+      setError(errorText(cause, 'Не вдалося прочитати результат звірки.'));
+    }
+  }, []);
+  useEffect(() => { void load(); }, [load]);
+  const reconcileNow = async () => {
+    setBusy(true); setError(null);
+    try { setStatus(await api.recoveryReconcile()); }
+    catch (cause) { setError(errorText(cause, 'Звірку не вдалося виконати.')); }
+    finally { setBusy(false); }
+  };
+  return (
+    <div className="wallet-backups">
+      <h3>Звірка після відновлення</h3>
+      <p className="wallet-price-hint">
+        При старті програма звіряє гаманець і захисні ордери між собою. Якщо знайдено
+        невідповідність (напр., захисний ордер без позиції або журнал гаманця не пройшов
+        перевірку цілісності), НОВІ купівлі заблоковано до чистої звірки — продажі доступні
+        завжди. Усуньте причину і натисніть «Звірити зараз».
+      </p>
+      {error && <p className="wallet-result">{error}</p>}
+      {status && (status.blocked
+        ? <div className="wallet-result">⛔ Нові купівлі заблоковано (звірка {status.checked_at ? new Date(status.checked_at).toLocaleString('uk-UA') : ''}):
+            <ul>{status.issues.map(issue => <li key={issue}>{issue}</li>)}</ul></div>
+        : <p className="wallet-note">✓ Сховища узгоджені (позицій: {status.positions_count}, захисних ордерів: {status.protective_orders_count}), нові входи дозволено.</p>)}
+      {status?.warnings?.map(warning => <p className="wallet-note" key={warning}>⚠ {warning}</p>)}
+      <button type="button" className="refresh-button" disabled={busy} onClick={() => void reconcileNow()}>
+        <RefreshCw size={14} /> {busy ? 'Звіряємо…' : 'Звірити зараз'}
+      </button>
+    </div>
+  );
+}
 
 function PaperCycleSection() {
   const [status, setStatus] = useState<PaperCycleStatus | null>(null);
@@ -1023,6 +1065,7 @@ export function WalletPanel({symbols, activeSymbol, onTradeSymbolChange, onOpenC
             Баланс і позиції відновлюються з фінансового журналу при кожному запуску; перед
             кожною зміною програма зберігає резервну копію журналу.
           </p>
+          <RecoverySection />
           <PaperCycleSection />
           <div className="wallet-backups">
             <h3>Резервні копії журналу</h3>

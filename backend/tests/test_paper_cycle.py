@@ -140,7 +140,8 @@ def _cycle_env(monkeypatch, tmp_path, *, enabled=True, gate=None, server_now_ms=
     monkeypatch.setattr(main_module, "_enforce_risk_gate", fake_gate)
     monkeypatch.setattr(
         main_module, "_get_protective_store",
-        lambda: SimpleNamespace(remove=lambda symbol: None, upsert=lambda order: None))
+        lambda: SimpleNamespace(remove=lambda symbol: None, upsert=lambda order: None,
+                                list_orders=lambda: ()))
     return wallet, predictions, cycle_store
 
 
