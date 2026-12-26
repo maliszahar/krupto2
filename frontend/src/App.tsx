@@ -7,7 +7,7 @@ import { api, candleSelectionMatches, fmt, type CandleSnapshot, type CoinStatist
 import { fmtPrice, formatReceivedTime, freshnessLabel, freshnessTitle, loadWorkspaceSettings, saveWorkspaceSettings, type WorkspaceSettings } from './lib/presentation';
 
 // Єдина версія інтерфейсу: футер колись лишився на 0.1.47, бо магія чисел не оновлювалася разом із бампами.
-const APP_VERSION = '0.2.30';
+const APP_VERSION = '0.2.31';
 const coins = [
   {symbol:'BTCUSDT', name:'Bitcoin', ticker:'BTC', color:'#f7931a', icon:'₿'},
   {symbol:'ETHUSDT', name:'Ethereum', ticker:'ETH', color:'#8b9eff', icon:'◆'},
@@ -311,7 +311,8 @@ export default function App() {
       else if(result.ok)setDataDirNote(`Готово: дані тепер у папці ${result.target} (${result.files} файлів). Стара папка лишилася резервною копією.`);
       else setDataDirNote('Операцію скасовано.');
     }catch(cause){
-      setDataDirNote(cause instanceof Error&&cause.message?cause.message:'Не вдалося перенести дані.');
+      const raw=cause instanceof Error&&cause.message?cause.message:'Не вдалося перенести дані.';
+      setDataDirNote(raw.replace(/^Error invoking remote method '[^']+':\s*/,''));
     }finally{setDataDirBusy(false);void loadDataDir()}
   };
   const collectDataset=async()=>{setDatasetBusy(true);setHistoryNote(null);try{const histInterval=HISTORY_INTERVALS.includes(interval)?interval:'1m';const data=await api.historyDatasetBuild('ALL',histInterval);const labels:Record<string,string>={OK:'дані цілі',DEGRADED:'є прогалини в даних',INVALID:'є невалідні серії',INCOMPLETE:'зібрано не повністю'};const labelCounts=data.label_counts;const labelPct=data.label_counts_pct;const labelNote=data.total_labeled_rows!=null&&labelCounts?` Міток triple-barrier: розмічено ${data.total_labeled_rows.toLocaleString('en-US')} (спочатку тейк ${(labelCounts.TP_FIRST??0).toLocaleString('en-US')} (${labelPct?.TP_FIRST??'—'}%), спочатку стоп ${(labelCounts.SL_FIRST??0).toLocaleString('en-US')} (${labelPct?.SL_FIRST??'—'}%), час вийшов ${(labelCounts.TIMEOUT??0).toLocaleString('en-US')} (${labelPct?.TIMEOUT??'—'}%), обидві межі в одній свічці ${(labelCounts.AMBIGUOUS??0).toLocaleString('en-US')} (${labelPct?.AMBIGUOUS??'—'}%)).`:'';setHistoryNote(`Датасет ${data.dataset_id} (${histInterval}): ${labels[data.status]??data.status}. Серій ${data.series_count} (цілих: ${data.ok_count}, із прогалинами: ${data.degraded_count}, невалідних: ${data.invalid_count}, помилок: ${data.error_count}), рядків: ${data.total_rows.toLocaleString('en-US')}.${data.total_missing_steps?` Пропущено свічок загалом: ${data.total_missing_steps.toLocaleString('en-US')}.`:''} Повних рядків ознак: ${data.total_feature_rows.toLocaleString('en-US')} (11 ознак; перші 25 свічок кожної серії — прогрів).${labelNote}${data.error_count?` Помилок серій: ${data.error_count}${data.first_errors?.length?` (перші: ${data.first_errors.map(item=>`${item.symbol}: ${item.issue}`).join('; ')})`:''}.`:''}`);void loadDataset()}catch(cause){setHistoryNote(cause instanceof Error&&cause.message?cause.message:'Не вдалося зібрати датасет. Спершу експортуйте історію в Parquet.')}finally{setDatasetBusy(false)}};

@@ -448,11 +448,13 @@ async function migrateDataDir(event, mode) {
     target = picked.filePaths[0];
   }
   target = path.resolve(target);
+  // 0.2.31: обрано саму папку програми — маємо на увазі її підпапку data
+  // (користувач каже «у папці програми», а не «поверх коду програми»).
+  if (sameFsPath(target, info.programDir)) target = info.programDataDir;
   if (sameFsPath(source, target)) return { already: true, current: source };
   if (isPathInside(target, source) || isPathInside(source, target)) {
     throw new Error('Цільова папка вкладена в поточну папку даних (або навпаки) — обери іншу папку.');
   }
-  const targetExisted = fs.existsSync(target);
   if (!(await dataDirIsEmptyOrMissing(target))) {
     throw new Error(`Цільова папка не порожня: ${target}. Обери нову або порожню папку, щоб не змішати дані.`);
   }
@@ -475,9 +477,10 @@ async function migrateDataDir(event, mode) {
     else writeDataDirPointer(target);
   } catch (copyError) {
     logBackend(`Data folder migration copy failed: ${copyError.message}`);
-    if (!targetExisted) {
-      await fs.promises.rm(target, { recursive: true, force: true }).catch(() => {});
-    }
+    // Ціль перед копіюванням була порожньою/відсутньою (перевірка вище),
+    // тож усередині тепер лише наша часткова копія — її прибираємо,
+    // щоб наступна спроба не впиралася в «не порожня».
+    await fs.promises.rm(target, { recursive: true, force: true }).catch(() => {});
     const recovered = await restartBackendNow();
     throw new Error(`Перенесення не вдалося: ${copyError.message}. Дані лишилися в старій папці${recovered ? ', сервер перезапущено зі старими даними' : ', сервер відновиться автоматично'}.`);
   }

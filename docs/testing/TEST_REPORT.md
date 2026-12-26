@@ -1,5 +1,10 @@
 # Звіт перевірки поточного зрізу
 
+## 0.2.31 — підпапка data при виборі папки програми
+
+- Vitest 125 passed; Python 542 passed; Node-security 35 passed (асерт на перенаправлення в data); typecheck/build OK.
+
+
 ## 0.2.30 — перенесення папки даних у папку програми
 
 - Vitest 125 passed (новий тест блоку папки даних у налаштуваннях); Python 542 passed (статус системи віддає data_dir); Node-security 35 passed (вказівник data-folder.txt, env до backend, IPC); typecheck/build OK.

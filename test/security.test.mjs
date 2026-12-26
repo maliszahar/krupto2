@@ -38,6 +38,8 @@ test('candle HTTP operation budget is shorter than Electron IPC timeout', () => 
   assert.match(main, /ipcMain\.handle\('data-dir:migrate'/);
   const preload = fs.readFileSync(new URL('../desktop/preload.cjs', import.meta.url), 'utf8');
   assert.match(preload, /migrateDataDir/);
+  // 0.2.31: саму папку програми перенаправляємо в підпапку data.
+  assert.match(main, /sameFsPath\(target, info\.programDir\)/);
   assert.match(market, /CANDLE_OPERATION_BUDGET_SECONDS = 6\.5/);
   assert.ok(6500 < 8000, 'the backend deadline must leave time for its controlled HTTP error to reach Electron');
 });
