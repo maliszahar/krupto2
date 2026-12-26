@@ -76,7 +76,7 @@ function OrdersSection() {
           {order.side === 'BUY' ? 'Купівля' : 'Продаж'} {order.symbol}
           {order.amount ? ` · ${order.amount}` : ''} — <b>{order.state}</b>
           {order.reject_reason ? ` · причина відмови: ${order.reject_reason}` : ''}
-          {order.filled_quantity ? ` · виконано: ${order.filled_quantity}${order.filled_notional ? ` (${order.filled_notional} USDT)` : ''}` : ''}
+          {order.filled_quantity ? ` · виконано: ${order.filled_quantity}${order.filled_notional ? ` (${fmt(order.filled_notional, 2)} USDT)` : ''}` : ''}
           {order.impact_bps != null && Number(order.impact_bps) !== 0 ? ` · вплив на ціну: ${order.impact_bps} bps` : ''}
           {order.execution_mode === 'book-walk' ? ' · за книгою заявок' : order.execution_mode === 'top-price-fallback' ? ' · за топ-ціною (книга недоступна)' : ''}
           {' · '}{order.history.map(step => step.state).join(' → ')}
@@ -1022,6 +1022,13 @@ export function WalletPanel({symbols, activeSymbol, onTradeSymbolChange, onOpenC
                 </>
               ) : 'Ціну зараз не отримано — виконання стане недоступним, доки Binance не відповість.'}
             </p>
+            {side === 'SELL' && selectedPosition && (
+              <p className="wallet-price-hint">
+                На рахунку зараз: <b>{fmt(selectedPosition.quantity, 8)} {selectedPosition.symbol.replace('USDT', '')}</b>
+                {prices[tradeSymbol]?.price ? <> (≈ {fmt(Number(selectedPosition.quantity) * Number(prices[tradeSymbol].price), 2)} USDT за поточною ціною)</> : null}.
+                У полі «Кількість монети» вказуйте кількість монети, НЕ суму в USDT (наприклад, 0.1, а не 50).
+              </p>
+            )}
             <button type="button" className="wallet-create-btn" onClick={() => void executeTrade()} disabled={tradeBusy}>
               {tradeBusy ? 'Виконуємо…' : side === 'BUY' ? 'Купити віртуально' : 'Продати віртуально'}
             </button>

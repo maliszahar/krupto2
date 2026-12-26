@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import time
 import sys
 import threading
 from contextlib import asynccontextmanager
@@ -163,6 +164,10 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     # PAPER-001 (0.1.94): автономний paper-цикл — одна хвилина, лише коли
     # користувач сам увімкнув його в гаманці (за замовчуванням вимкнено).
     paper_task = asyncio.create_task(_paper_cycle_loop())
+    # 0.2.21: Parquet-експорт оновлюється сам у фоні, коли історія виросла
+    # на >=1000 рядків після останнього експорту (інакше самоперевірка
+    # тривожно червоніє і просить натиснути кнопку вручну).
+    parquet_task = asyncio.create_task(_parquet_auto_refresh_loop())
     # REC-001 (0.2.15): звірка при старті — після аварійного завершення
     # нові входи лишаються заблокованими, доки вердикт не чистий.
     await asyncio.to_thread(_run_reconciliation)
@@ -196,6 +201,11 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
             await protective_task
         except asyncio.CancelledError:
             pass
+        parquet_task.cancel()
+        try:
+            await parquet_task
+        except asyncio.CancelledError:
+            pass
         if watchdog is not None:
             watchdog.cancel()
             try:
@@ -205,7 +215,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         await service.client.close()
 
 
-app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.2.20", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.2.21", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
 logger = logging.getLogger(__name__)
 
@@ -2694,12 +2704,100 @@ class HistoryParquetRequest(BaseModel):
     interval: str
 
 
+
+# --- Parquet auto-refresh (0.2.21) -------------------------------------------
+# Жалоба користувача 2026-12-26: попередження про застарілий Parquet
+# «завжди висить червоним». Тепер фоновий цикл сам переекспортовує лише
+# застарілі серії, щойно історія виросла на >=1000 рядків після останнього
+# експорту (той самий поріг, що в selfcheck _STALE_ROWS_WARN). Експорт іде
+# через _run_heavy (ресурсний гейт + RAM-guard RES-001); блокування або
+# помилка просто відкладають спробу до наступного раунду — цикл ніколи
+# не ламає застосунок і не чіпає торгові шляхи.
+
+_PARQUET_AUTO_STALE_ROWS = 1000
+_PARQUET_AUTO_INTERVAL_S = 60.0
+_PARQUET_AUTO_MIN_ATTEMPT_GAP_S = 120.0
+_parquet_auto_lock = threading.Lock()
+_parquet_auto_state: dict = {
+    "last_attempt_at": 0.0,
+    "last_export_at_ms": None,
+    "last_files": 0,
+    "last_error": None,
+}
+
+
+def _parquet_auto_targets(status: dict) -> dict[str, list[str]]:
+    """interval -> symbols whose Parquet file lags the JSONL history."""
+    targets: dict[str, list[str]] = {}
+    for entry in status.get("entries", []):
+        if entry.get("stale") and int(entry.get("rows_behind", 0) or 0) > 0:
+            targets.setdefault(str(entry["interval"]), []).append(str(entry["symbol"]))
+    return targets
+
+
+def _parquet_auto_due(status: dict | None, *, now_s: float, last_attempt_s: float) -> bool:
+    if not status:
+        return False
+    if int(status.get("stale_rows_behind", 0) or 0) < _PARQUET_AUTO_STALE_ROWS:
+        return False
+    if now_s - last_attempt_s < _PARQUET_AUTO_MIN_ATTEMPT_GAP_S:
+        return False
+    return bool(_parquet_auto_targets(status))
+
+
+async def _maybe_auto_export_parquet() -> int:
+    """Re-export stale Parquet series in background; returns files exported."""
+    store = _get_parquet_store()
+    try:
+        status = store.status()
+    except Exception:
+        return 0
+    with _parquet_auto_lock:
+        last_attempt = float(_parquet_auto_state.get("last_attempt_at", 0.0))
+    if not _parquet_auto_due(status, now_s=time.monotonic(), last_attempt_s=last_attempt):
+        return 0
+    with _parquet_auto_lock:
+        _parquet_auto_state["last_attempt_at"] = time.monotonic()
+    exported = 0
+    errors: list[str] = []
+    for interval, symbols in _parquet_auto_targets(status).items():
+        try:
+            report = await asyncio.to_thread(_run_heavy, store.export_many, symbols, interval)
+            exported += len(report.get("results", []))
+            errors.extend(str(f.get("detail", "")) for f in report.get("failed", []))
+        except Exception as exc:  # RAM-guard 409, IO — наступний раунд спробує ще
+            errors.append(str(exc))
+    with _parquet_auto_lock:
+        _parquet_auto_state["last_error"] = "; ".join(e for e in errors if e)[:300] or None
+        if exported:
+            _parquet_auto_state["last_export_at_ms"] = int(
+                datetime.now(timezone.utc).timestamp() * 1000)
+            _parquet_auto_state["last_files"] = exported
+    return exported
+
+
+async def _parquet_auto_refresh_loop() -> None:
+    while True:
+        await asyncio.sleep(_PARQUET_AUTO_INTERVAL_S)
+        try:
+            await _maybe_auto_export_parquet()
+        except Exception:
+            pass  # фонова зручність ніколи не ламає застосунок
+
+
 @app.get("/api/history/parquet/status")
 async def history_parquet_status():
     try:
-        return _get_parquet_store().status()
+        payload = _get_parquet_store().status()
     except (ParquetError, HistoryError, OSError) as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
+    with _parquet_auto_lock:
+        payload["auto_refresh"] = {
+            "last_export_at_ms": _parquet_auto_state["last_export_at_ms"],
+            "last_files": _parquet_auto_state["last_files"],
+            "last_error": _parquet_auto_state["last_error"],
+        }
+    return payload
 
 
 @app.post("/api/history/parquet")

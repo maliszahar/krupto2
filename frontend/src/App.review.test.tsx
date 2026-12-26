@@ -852,8 +852,8 @@ describe('0.1.62 topbar cleanup, sidebar settings/logs, auto dataset rebuild', (
     await act(async () => { logsButton.click(); });
     const area = container.querySelector<HTMLTextAreaElement>('.logs-text')!;
     expect(area).toBeTruthy();
-    expect(area.value).toContain('Версія: 0.2.20');
-    expect(container.querySelector('footer.footer')?.textContent).toContain('0.2.20'); // футер без застарілої 0.1.47
+    expect(area.value).toContain('Версія: 0.2.21');
+    expect(container.querySelector('footer.footer')?.textContent).toContain('0.2.21'); // футер без застарілої 0.1.47
     expect(area.value).toContain('Самоперевірка:');
     const copyButton = [...container.querySelectorAll<HTMLButtonElement>('button')]
       .find(button => button.textContent?.includes('Копіювати діагностику'))!;
@@ -1440,7 +1440,7 @@ describe('0.1.87 stale Parquet threshold by rows behind flags the guide and pane
     const guide = container.querySelector('.data-guide')!;
     expect(guide.textContent).toContain('! 2 · Експорт у Parquet');
     expect(guide.textContent).toContain('є застарілі — бажано оновити');
-    expect(container.textContent).toContain('застарілих файлів: 3 (відставання ~1,200 рядків, переекспортуйте)');
+    expect(container.textContent).toContain('застарілих файлів: 3 (відставання ~1,200 рядків; оновиться автоматично у фоні)'); // 0.2.21: автооновлення, без ручної кнопки
   });
 });
 

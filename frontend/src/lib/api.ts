@@ -449,6 +449,7 @@ export type HistoryParquetStatus = {
   stale_rows_behind?: number;
   all_checksums_ok: boolean;
   last_error: string | null;
+  auto_refresh?: { last_export_at_ms: number | null; last_files: number; last_error: string | null } | null;
 };
 export type HistoryParquetExportResult = {
   interval: string;
