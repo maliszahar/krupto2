@@ -39,7 +39,10 @@ from pathlib import Path
 
 from .calibration import calibration_correction
 from .prediction_journal import _canonical, _fingerprint
-from .stats_math import adjusted_ci95_pct, wilson_ci95_pct
+from .stats_math import (
+    adjusted_ci95_pct, effective_adjusted_ci95_pct, effective_ci95_pct,
+    wilson_ci95_pct,
+)
 
 PREDICTION_LOG_VERSION = "per-bar-predictions-v2"
 # 0.2.38: стеля кешу розпарсованих записів. На журналі в мільйони записів
@@ -199,16 +202,41 @@ class PredictionLogStore:
     def _agg_entry_symbol() -> dict:
         return {"predictions": 0, "resolved": 0, "scored": 0, "correct": 0, "pending": 0,
                 "brier_sum": 0.0, "log_loss_sum": 0.0, "prob_scored": 0,
-                "return_scored": 0, "return_abs_error_sum": 0.0}
+                "return_scored": 0, "return_abs_error_sum": 0.0, "scored_bars": set()}
+
+    @staticmethod
+    def _bar_key(record: dict) -> str:
+        """Identity of the candle a prediction was made on (RA-03, 0.2.49).
+
+        Every strategy predicts the same candle; pooling their verdicts
+        into one accuracy must price uncertainty by distinct candles
+        (``effective_bars``), not by records — errors of models on one
+        candle are strongly correlated. Legacy records without a bar
+        identity fall back to their own record id, so each still counts
+        as its own bar instead of collapsing into one.
+        """
+        bar_time = record.get("bar_open_time_ms")
+        if isinstance(bar_time, bool) or not isinstance(bar_time, (int, float)):
+            bar_time = record.get("bar_index")
+        if isinstance(bar_time, bool) or not isinstance(bar_time, (int, float)):
+            bar_time = record.get("record_id")
+        if isinstance(bar_time, float) and bar_time.is_integer():
+            bar_time = int(bar_time)
+        return "{}|{}|{}|{}".format(
+            record.get("symbol"), record.get("interval"),
+            record.get("horizon_bars"), bar_time)
 
     @staticmethod
     def _agg_apply_outcome(entry: dict, probability_raw, predicted_return_raw,
-                           actual_return_raw, actual, correct) -> None:
+                           actual_return_raw, actual, correct, bar_key=None) -> None:
         """Mirror of the scored-tail in per_model/per_symbol from-records."""
         entry["resolved"] += 1
         if actual not in ("UP", "DOWN"):
             return  # FLAT: закрито, але не оцінено
         entry["scored"] += 1
+        bars = entry.get("scored_bars")
+        if bars is not None and bar_key is not None:
+            bars.add(bar_key)
         if correct is True:
             entry["correct"] += 1
         if isinstance(probability_raw, (int, float)) and not isinstance(probability_raw, bool):
@@ -249,17 +277,18 @@ class PredictionLogStore:
                 "probability": record.get("predicted_probability_up"),
                 "predicted_return_pct": record.get("predicted_return_pct"),
                 "actual_return_pct": record.get("actual_return_pct"),
+                "bar_key": self._bar_key(record),
             }
         else:
             self._agg_apply_outcome(
                 model_entry, record.get("predicted_probability_up"),
                 record.get("predicted_return_pct"), record.get("actual_return_pct"),
-                actual, record.get("correct"))
+                actual, record.get("correct"), bar_key=self._bar_key(record))
             if symbol_entry is not None:
                 self._agg_apply_outcome(
                     symbol_entry, record.get("predicted_probability_up"),
                     record.get("predicted_return_pct"), record.get("actual_return_pct"),
-                    actual, record.get("correct"))
+                    actual, record.get("correct"), bar_key=self._bar_key(record))
         try:
             probability = float(record.get("predicted_probability_up"))
         except (TypeError, ValueError):
@@ -297,7 +326,8 @@ class PredictionLogStore:
             return False
         model_entry["pending"] -= 1
         self._agg_apply_outcome(model_entry, ess["probability"], ess["predicted_return_pct"],
-                                ess["actual_return_pct"], actual, correct)
+                                ess["actual_return_pct"], actual, correct,
+                                bar_key=ess.get("bar_key"))
         symbol = ess["symbol"]
         if isinstance(symbol, str) and symbol:
             symbol_entry = state["per_symbol"].get(symbol)
@@ -305,7 +335,7 @@ class PredictionLogStore:
                 symbol_entry["pending"] -= 1
                 self._agg_apply_outcome(symbol_entry, ess["probability"],
                                         ess["predicted_return_pct"], ess["actual_return_pct"],
-                                        actual, correct)
+                                        actual, correct, bar_key=ess.get("bar_key"))
         return True
 
     def _finalize_per_model(self) -> dict[str, dict]:
@@ -331,39 +361,48 @@ class PredictionLogStore:
         out: dict[str, dict] = {}
         for symbol, e in self._agg_state["per_symbol"].items():
             scored = e["scored"]
+            # RA-03 (0.2.49): pooled across strategies — the interval is
+            # priced by distinct candles (effective_bars), not records.
+            scored_bars = e["scored_bars"]
             out[symbol] = {
                 "predictions": e["predictions"], "resolved": e["resolved"],
                 "scored": scored, "correct": e["correct"], "pending": e["pending"],
+                "effective_bars": len(scored_bars),
                 "accuracy_pct": round(100.0 * e["correct"] / scored, 2) if scored else None,
                 "brier": round(e["brier_sum"] / e["prob_scored"], 4) if e["prob_scored"] else None,
                 "log_loss": round(e["log_loss_sum"] / e["prob_scored"], 4) if e["prob_scored"] else None,
                 "mae_return_pct": (round(e["return_abs_error_sum"] / e["return_scored"], 4)
                                    if e["return_scored"] else None),
                 "return_scored": e["return_scored"],
-                "accuracy_ci95": wilson_ci95_pct(e["correct"], scored),
+                "accuracy_ci95": (
+                    effective_ci95_pct(e["correct"], scored, len(scored_bars))
+                    if scored_bars else wilson_ci95_pct(e["correct"], scored)),
             }
         return out
 
     def _agg_state_to_payload(self, state: dict, stat_key: tuple[int, int]) -> dict:
         return {
-            "version": 2, "size": stat_key[0], "mtime_ns": stat_key[1],
+            "version": 3, "size": stat_key[0], "mtime_ns": stat_key[1],
             "invalid": state["invalid"],
             "status_count": state["status_count"], "status_pending": state["status_pending"],
             "per_model": {
                 name: {**{k: v for k, v in e.items() if k != "symbols"},
                        "symbols": sorted(e["symbols"])}
                 for name, e in state["per_model"].items()},
-            "per_symbol": state["per_symbol"],
+            "per_symbol": {
+                symbol: {**entry, "scored_bars": sorted(entry["scored_bars"])}
+                for symbol, entry in state["per_symbol"].items()},
             "latest": [[k[0], k[1], k[2], v] for k, v in state["latest"].items()],
             "latest_by_strategy": [[k[0], k[1], k[2], k[3], v] for k, v in state["latest_by_strategy"].items()],
             "pending_index": state["pending_index"],
         }
 
     def _agg_state_from_payload(self, payload: dict) -> dict | None:
-        # 0.2.47: формат сайдкара 2 (додано latest_by_strategy); старий
-        # формат не доганяється на око — _ensure_agg_state перебудує його
+        # 0.2.47: формат сайдкара 2 (додано latest_by_strategy); 0.2.49
+        # (RA-03): версія 3 (scored_bars для effective_bars); старі
+        # формати не доганяються на око — _ensure_agg_state перебудує їх
         # з журналу при наступному читанні.
-        if payload.get("version") != 2:
+        if payload.get("version") != 3:
             return None
         try:
             state = self._agg_empty_state(int(payload["invalid"]))
@@ -386,6 +425,7 @@ class PredictionLogStore:
                     entry[field] = int(e[field])
                 for field in ("brier_sum", "log_loss_sum", "return_abs_error_sum"):
                     entry[field] = float(e[field])
+                entry["scored_bars"] = {str(bar) for bar in e["scored_bars"]}
                 state["per_symbol"][str(symbol)] = entry
             for symbol, interval, horizon, latest_entry in payload["latest"]:
                 state["latest"][(symbol, interval, int(horizon))] = latest_entry
@@ -778,6 +818,7 @@ class PredictionLogStore:
                 "predictions": 0, "resolved": 0, "scored": 0,
                 "correct": 0, "pending": 0, "brier_sum": 0.0, "log_loss_sum": 0.0,
                 "prob_scored": 0, "return_scored": 0, "return_abs_error_sum": 0.0,
+                "scored_bars": set(),
             })
             entry["predictions"] += 1
             resolution = resolutions.get(record["record_id"])
@@ -790,6 +831,7 @@ class PredictionLogStore:
             if actual not in ("UP", "DOWN"):
                 continue  # FLAT: закрито, але не оцінено
             entry["scored"] += 1
+            entry["scored_bars"].add(self._bar_key(record))
             if source.get("correct") is True:
                 entry["correct"] += 1
             # AI4 записів без імовірності: у Brier/log-loss вони не входять
@@ -819,7 +861,13 @@ class PredictionLogStore:
                 round(entry.pop("return_abs_error_sum") / entry["return_scored"], 4)
                 if entry["return_scored"] else None)
             # STAT-003 (0.1.108): точність без довірчого інтервалу — неповна цифра.
-            entry["accuracy_ci95"] = wilson_ci95_pct(entry["correct"], scored)
+            # RA-03 (0.2.49): pooled по стратегіях — ДІ ціниться за
+            # унікальними свічками (effective_bars), не за записами.
+            bars = entry.pop("scored_bars")
+            entry["effective_bars"] = len(bars)
+            entry["accuracy_ci95"] = (
+                effective_ci95_pct(entry["correct"], scored, len(bars))
+                if bars else wilson_ci95_pct(entry["correct"], scored))
         return stats
 
     def per_model_stats(self) -> dict[str, dict]:
@@ -989,6 +1037,7 @@ class PredictionLogStore:
         # Platt correction; STAT-003: distinct scored symbols = test family.
         scored_pairs: list[tuple[float, int]] = []
         scored_symbols: set[str] = set()
+        scored_bars: set[str] = set()  # RA-03: distinct candles behind pooled scored
         indexed_rows: list[tuple[int, dict]] = []
         for position, record in enumerate(records):
             if not self._is_prediction(record):
@@ -1003,6 +1052,7 @@ class PredictionLogStore:
                 totals["resolved"] += 1
                 if actual in ("UP", "DOWN"):
                     totals["scored"] += 1
+                    scored_bars.add(self._bar_key(record))
                     if correct is True:
                         totals["correct"] += 1
                     if isinstance(record.get("symbol"), str):
@@ -1062,11 +1112,20 @@ class PredictionLogStore:
                 "correct": totals["correct"],
                 "accuracy_pct": (round(100.0 * totals["correct"] / scored, 2)
                                  if scored else None),
-                "accuracy_ci95": wilson_ci95_pct(totals["correct"], scored),
+                # RA-03 (0.2.49): pooled totals — intervals priced by
+                # distinct candles (effective_bars), not by records.
+                "effective_bars": len(scored_bars),
+                "accuracy_ci95": (
+                    effective_ci95_pct(totals["correct"], scored, len(scored_bars))
+                    if scored_bars else wilson_ci95_pct(totals["correct"], scored)),
                 # STAT-003 (0.2.11): interval wide enough for the whole
                 # family of scored symbols scanned in this journal.
-                "accuracy_ci95_adjusted": adjusted_ci95_pct(
-                    totals["correct"], scored, len(scored_symbols)),
+                "accuracy_ci95_adjusted": (
+                    effective_adjusted_ci95_pct(
+                        totals["correct"], scored, len(scored_bars),
+                        len(scored_symbols))
+                    if scored_bars else adjusted_ci95_pct(
+                        totals["correct"], scored, len(scored_symbols))),
                 "symbols_scored": len(scored_symbols),
                 "brier": (round(totals["brier_sum"] / totals["prob_scored"], 4)
                           if totals["prob_scored"] else None),

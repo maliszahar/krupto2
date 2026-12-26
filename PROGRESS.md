@@ -4,6 +4,15 @@
 
 
 
+## 0.2.49 — RA-03/RA-04: ефективні бари в pooled-CI і значущість вердикту переваги
+
+- stats_math: винесено `_wilson_interval(p, n, z)`; додано `effective_ci95_pct`/`effective_adjusted_ci95_pct` — інтервал зберігає спостережувану частку, але цінить невизначеність за ефективним n.
+- prediction_log: `_bar_key` (символ|інтервал|горизонт|час відкриття бара; legacy без ідентичності бара — власний record_id); per-symbol агрегат накопичує `scored_bars`, сайдкар → формат v3 (v2 чесно перебудовується); `_finalize_per_symbol` і from-records шлях віддають `effective_bars` + CI за свічками; totals `recent_predictions` — так само (per-model рядки без змін).
+- coin_stats: per-coin і totals інтервали — за `effective_bars` (legacy-статистика без поля лишається на старому знаменнику); у рядку монети й totals публікується `effective_bars`.
+- baselines (RA-04): `_add_advantage_verdicts` вимагає для `ADVANTAGE_CONFIRMED` також `advantage_significant` — Bonferroni-adjusted ДІ Вілсона (сім'я = протестовані імовірнісні моделі) вище за тестову точність majority; додано поля `advantage_significant`, `accuracy_ci95_adjusted`.
+- frontend: типи `effective_bars` (монети/totals/список), `advantage_significant`/`accuracy_ci95_adjusted`; ноти walk-forward називають критерій значущості; сторінка статистики монет показує, на скількох унікальних свічках оцінено прогнози.
+- Тести: Python 594 (4 нові регресійні RA-03/RA-04; повний прогін — 1 флакійний `test_market`, ізольовано зелений), Vitest 127, Node-security 35, typecheck/build OK.
+
 ## 0.2.48 — RA-02: горизонт міток рахується часом, не позиціями масиву
 
 - baselines: `_bad_step_flags`/`_span_has_gap` (патерн `bad_step` із `labels.py`); `_build_labeled` повертає `excluded_gap_rows` і не мітить бари, чиє вікно містить прогалину; `_build_rows` — ті самі виключення для labeled і `known_outcomes` (live не закриває pending через діру); `_actual_return_pct` → `None` через прогалину.

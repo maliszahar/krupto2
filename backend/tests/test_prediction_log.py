@@ -579,3 +579,50 @@ def test_stale_sidecar_is_ignored_and_rebuilt(tmp_path):
     assert fresh.status()["count"] == 1
     payload = json.loads(agg_path.read_text(encoding="utf-8"))
     assert payload["status_count"] == 1
+
+
+# RA-03 (0.2.49): pooled per-symbol/totals intervals must be priced by
+# distinct candles, not by records: 40 bars x 4 strategies, all correct,
+# is scored=160 evidence over 40 independent bars — CI [91.2, 100.0],
+# never the record-priced [97.7, 100.0] (auditor repro).
+def test_pooled_intervals_priced_by_distinct_bars(tmp_path):
+    strategies = ("logistic", "forest", "knn", "multi_1m5m")
+    store = PredictionLogStore(tmp_path)
+    store.append_many([
+        _record(bar_index=i, bar_open_time_ms=600_000 + i * 60_000, strategy=name)
+        for i in range(40) for name in strategies
+    ])
+    per_symbol = store.per_symbol_stats()["BTCUSDT"]
+    assert per_symbol["scored"] == 160
+    assert per_symbol["effective_bars"] == 40
+    assert per_symbol["accuracy_ci95"] == [91.2, 100.0]
+    # per-strategy rows stay honest on their own: 40 bars each.
+    model = store.per_model_stats()["logistic"]
+    assert model["scored"] == 40
+    assert model["accuracy_ci95"] == [91.2, 100.0]
+    totals = store.recent_predictions(limit=3)["totals"]
+    assert totals["scored"] == 160
+    assert totals["effective_bars"] == 40
+    assert totals["accuracy_ci95"] == [91.2, 100.0]
+    assert totals["accuracy_ci95_adjusted"][0] == 91.2  # family of one coin
+    # sidecar v3 round-trip keeps the distinct-bar set across restarts
+    fresh = PredictionLogStore(tmp_path)
+    assert fresh.per_symbol_stats()["BTCUSDT"]["effective_bars"] == 40
+    assert fresh.per_symbol_stats()["BTCUSDT"]["accuracy_ci95"] == [91.2, 100.0]
+
+
+def test_pooled_effective_bars_via_pending_resolution(tmp_path):
+    # RA-03: a candle resolved later through the pending path counts
+    # once, however many strategies predicted on it.
+    strategies = ("logistic", "forest", "knn", "multi_1m5m")
+    store = PredictionLogStore(tmp_path)
+    store.append_many([
+        _pending_record(bar_index=10, bar_open_time_ms=600_000, strategy=name)
+        for name in strategies
+    ])
+    assert store.resolve_pending(symbol="BTCUSDT", interval="1m",
+                                 outcomes={10: "UP"}) == 4
+    per_symbol = store.per_symbol_stats()["BTCUSDT"]
+    assert per_symbol["scored"] == 4
+    assert per_symbol["effective_bars"] == 1
+    assert per_symbol["accuracy_ci95"] == [20.7, 100.0]  # n=1 bar, not n=4 records

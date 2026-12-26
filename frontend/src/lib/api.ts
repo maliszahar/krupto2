@@ -53,6 +53,9 @@ export type CoinStatRow = {
   resolved: number;
   scored: number;
   correct: number;
+  // RA-03 (0.2.49): distinct candles behind pooled scored (all strategies
+  // on the same candles); accuracy_ci95 is priced by these, not records.
+  effective_bars?: number;
   accuracy_pct: number | null;
   accuracy_ci95?: [number, number] | null;
   // STAT-003 completion (0.2.11): Bonferroni-adjusted interval over the
@@ -114,6 +117,7 @@ export type PredictionListReport = {
     correct: number; accuracy_pct: number | null;
     accuracy_ci95?: [number, number] | null;
     accuracy_ci95_adjusted?: [number, number] | null; symbols_scored?: number;
+    effective_bars?: number; // RA-03 (0.2.49): distinct candles behind scored
     brier: number | null;
     log_loss?: number | null;
   };
@@ -127,6 +131,7 @@ export type CoinStatistics = {
     coins_with_data: number; candles: number; parquet_rows: number;
     predictions: number; resolved: number; scored: number; correct: number;
     accuracy_pct: number | null; accuracy_ci95?: [number, number] | null;
+    effective_bars?: number; // RA-03 (0.2.49): distinct candles behind scored
     // STAT-003 completion (0.2.11): multiple-testing family accounting.
     coins_scored?: number; expected_false_positives?: number;
     significant_coins?: number; significant_adjusted_coins?: number;
@@ -544,6 +549,10 @@ export type BaselineStrategyResult = {
   brier_score?: number | null;
   advantage_verdict?: string;
   advantage_margin_pct?: number | null;
+  // RA-04 (0.2.49): CONFIRMED now requires statistical significance —
+  // the Bonferroni-adjusted accuracy interval clears the majority rate.
+  advantage_significant?: boolean;
+  accuracy_ci95_adjusted?: [number, number] | null;
   calibration?: {
     bins_count: number;
     expected_calibration_error: number;

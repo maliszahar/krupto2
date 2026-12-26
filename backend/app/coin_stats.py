@@ -13,7 +13,10 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any
 
-from .stats_math import adjusted_ci95_pct, ci_excludes_pct, wilson_ci95_pct
+from .stats_math import (
+    adjusted_ci95_pct, ci_excludes_pct, effective_adjusted_ci95_pct,
+    effective_ci95_pct, wilson_ci95_pct,
+)
 
 
 def _positive_int(value: Any) -> int:
@@ -72,8 +75,20 @@ def build_coin_statistics(*, history_status: dict, parquet_status: dict,
         predicted = prediction_stats.get(symbol) or {}
         scored_coin = _positive_int(predicted.get("scored"))
         correct_coin = _positive_int(predicted.get("correct"))
-        raw_ci = wilson_ci95_pct(correct_coin, scored_coin)
-        adjusted_ci = adjusted_ci95_pct(correct_coin, scored_coin, family_size)
+        # RA-03 (0.2.49): a coin row pools EVERY strategy's verdicts on
+        # the same candles, so both intervals are priced by distinct
+        # candles (effective_bars from prediction_log), not by records.
+        # Legacy prediction stats without the field keep the old
+        # denominator (effective_bars then mirrors scored).
+        effective_coin = _positive_int(predicted.get("effective_bars"))
+        if effective_coin > 0:
+            raw_ci = effective_ci95_pct(correct_coin, scored_coin, effective_coin)
+            adjusted_ci = effective_adjusted_ci95_pct(
+                correct_coin, scored_coin, effective_coin, family_size)
+        else:
+            effective_coin = scored_coin
+            raw_ci = wilson_ci95_pct(correct_coin, scored_coin)
+            adjusted_ci = adjusted_ci95_pct(correct_coin, scored_coin, family_size)
         # COINSTATS-001 (0.2.13): derived rates with EXPLICIT denominators;
         # a rate without data is None (shown «—»), never a silent 0%.
         candles_coin = candles.get(symbol, 0)
@@ -94,6 +109,9 @@ def build_coin_statistics(*, history_status: dict, parquet_status: dict,
             "resolved": _positive_int(predicted.get("resolved")),
             "scored": scored_coin,
             "correct": correct_coin,
+            # RA-03 (0.2.49): distinct candles behind the pooled scored —
+            # the honest denominator of accuracy_ci95 above.
+            "effective_bars": effective_coin,
             # STAT-003 (0.1.108): 95% ДІ точності по монеті (None без оцінених).
             "accuracy_ci95": raw_ci,
             # STAT-003 completion (0.2.11): Step 08 family-wise interval +
@@ -111,6 +129,7 @@ def build_coin_statistics(*, history_status: dict, parquet_status: dict,
 
     scored = sum(coin["scored"] for coin in coins)
     correct = sum(coin["correct"] for coin in coins)
+    effective_total = sum(coin["effective_bars"] for coin in coins)
     # COINSTATS-001 (0.2.13): totals-level derived metrics — log-loss is the
     # scored-weighted mean of per-coin values (same denominator discipline).
     log_loss_weighted = sum(
@@ -132,7 +151,12 @@ def build_coin_statistics(*, history_status: dict, parquet_status: dict,
         "scored": scored,
         "correct": correct,
         "accuracy_pct": round(100.0 * correct / scored, 2) if scored else None,
-        "accuracy_ci95": wilson_ci95_pct(correct, scored),
+        # RA-03 (0.2.49): pooled totals interval priced by distinct
+        # candles (sum of per-coin effective_bars), not by records.
+        "effective_bars": effective_total,
+        "accuracy_ci95": (
+            effective_ci95_pct(correct, scored, effective_total)
+            if effective_total else wilson_ci95_pct(correct, scored)),
         "log_loss": (round(log_loss_weighted / log_loss_scored, 4)
                      if log_loss_scored else None),
         "parquet_coverage_pct": (

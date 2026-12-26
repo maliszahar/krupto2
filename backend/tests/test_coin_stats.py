@@ -100,6 +100,11 @@ def _prediction(**overrides):
         "app_version": "0.1.93",
     }
     record.update(overrides)
+    # Real candles: distinct bar_index means a distinct open time
+    # (RA-03 keys bar identity by open time first).
+    if "bar_open_time_ms" not in overrides and isinstance(record.get("bar_index"), int) \
+            and not isinstance(record.get("bar_index"), bool):
+        record["bar_open_time_ms"] = 600_000 + record["bar_index"] * 60_000
     return record
 
 
@@ -126,6 +131,7 @@ def test_per_symbol_stats_scores_only_real_outcomes(tmp_path):
     assert btc["correct"] == 1
     assert btc["pending"] == 1
     assert btc["accuracy_pct"] == 50.0
+    assert btc["effective_bars"] == 2  # RA-03: дві scored-свічки нарізно
     assert btc["accuracy_ci95"] == [9.5, 90.5]  # 1/2: майже ніякої впевненості
     # ((0.8-1)^2 + (0.6-0)^2) / 2 = 0.2
     assert btc["brier"] == 0.2
@@ -312,3 +318,24 @@ def test_coin_statistics_derived_metrics_and_unknowns():
     totals = report["totals"]
     assert totals["log_loss"] == 0.65                 # only BTC scored
     assert totals["parquet_coverage_pct"] == 93.3     # 1400 / 1500
+
+
+def test_coin_intervals_priced_by_effective_bars():
+    # RA-03 (0.2.49): 160 pooled records over 40 distinct bars — coin and
+    # totals intervals follow n=40 ([91.2, 100.0]), not n=160 ([97.7, ...]).
+    report = build_coin_statistics(
+        history_status={"entries": []},
+        parquet_status={"entries": []},
+        prediction_stats={
+            "BTCUSDT": {"predictions": 160, "resolved": 160, "scored": 160,
+                        "correct": 160, "effective_bars": 40, "pending": 0,
+                        "accuracy_pct": 100.0, "brier": 0.09},
+        },
+        journal_runs={})
+    coin = report["coins"][0]
+    assert coin["effective_bars"] == 40
+    assert coin["accuracy_ci95"] == [91.2, 100.0]
+    # family of one coin: adjusted == plain interval, still n=40-priced
+    assert coin["accuracy_ci95_adjusted"] == [91.2, 100.0]
+    assert report["totals"]["effective_bars"] == 40
+    assert report["totals"]["accuracy_ci95"] == [91.2, 100.0]

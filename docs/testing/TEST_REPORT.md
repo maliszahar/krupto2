@@ -5,6 +5,12 @@
 
 
 
+## 0.2.49 — чесна статистика монет і значущий вердикт переваги (RA-03/RA-04)
+
+- Python 594 passed (нові регресійні: 40 барів × 4 стратегії, усі правильні → per-symbol `scored=160`, але `effective_bars=40` і `accuracy_ci95=[91.2, 100.0]` — ціна за свічками, не за записами (`[97.7, 100.0]`); те саме в totals списку та `coin_stats`; pending-резолюція на мульти-модельній свічці рахує бар один раз; сайдкар v3 із `scored_bars` переживає рестарт; RA-04: +0.01 п.п. на 30 рядках → `ADVANTAGE_NOT_CONFIRMED`, перевага 95% на 500 → `ADVANTAGE_CONFIRMED`). Повний прогін мав 1 флакійний таймінг-фейл `test_market` (ізольовано проходить; файл змін не стосується). Vitest 127 passed; Node-security 35 passed; typecheck/build OK.
+- RA-03: pooled-рядок монети сумує всі стратегії на тих самих свічках, тож його Wilson/Bonferroni-інтервали (`effective_ci95_pct`/`effective_adjusted_ci95_pct` у `stats_math`) ціняться за `effective_bars` — унікальним свічкам (ключ: символ|інтервал|горизонт|час відкриття бара). Per-strategy рядки арени без змін (кожна модель — свої записи на бар).
+- RA-04: `ADVANTAGE_CONFIRMED` додатково вимагає значущості: Bonferroni-adjusted ДІ Вілсона (сімейство = протестовані імовірнісні моделі) цілком вище за тестову точність majority; поряд із вердиктом — `advantage_significant`, `accuracy_ci95_adjusted`, `scored`.
+
 ## 0.2.48 — мітки напряму не перетинають прогалини свічок (RA-02)
 
 - Python 590 passed (нові: синтетична серія з 60-хвилинною дірою після бара 149 — рівно 5 барів, чиє вікно горизонту перетинає діру, вилучено з міток split/live/per-bar із лічильником `excluded_gap_rows=5`; `known_outcomes` живих прогнозів їх не містить; на суцільній серії лічильник 0, поведінка незмінна); Vitest 127 passed; Node-security 35 passed; typecheck/build OK.

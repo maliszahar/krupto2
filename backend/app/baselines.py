@@ -70,6 +70,7 @@ from .knn import train_knn
 from .ridge import MODEL_VERSION as REGRESSION_MODEL_VERSION
 from .ridge import predict_return_pct, train_ridge
 from .prediction_log import MODEL_VERSION as LOGISTIC_MODEL_VERSION
+from .stats_math import adjusted_ci95_pct
 from .labels import (
     DEFAULT_SL_MULT,
     DEFAULT_TP_MULT,
@@ -572,14 +573,30 @@ def _add_advantage_verdicts(strategies: dict) -> dict:
     """ML-004 (0.1.96): чи бʼє кожна ймовірнісна модель наївні правила?
 
     ``ADVANTAGE_CONFIRMED`` лише коли accuracy моделі СТРОГО вища за
-    accuracy «завжди більшість класу» на тих самих held-out рядках І
-    Brier < 0.25 (кращі ймовірності, ніж сліпа монета 0.5). Інакше —
-    чесне ``ADVANTAGE_NOT_CONFIRMED``: цифри можуть бути непогані, але
-    перевагу на цих даних не доведено. Без підглядання: majority тут —
+    accuracy «завжди більшість класу» на тих самих held-out рядках,
+    Brier < 0.25 (кращі ймовірності, ніж сліпа монета 0.5) І перевага
+    статистично значуща (RA-04, 0.2.49): Bonferroni-adjusted 95% ДІ
+    Вілсона точності моделі цілком вище за тестову точність majority,
+    із сімейством = число протестованих імовірнісних моделей. Без
+    цього +0.01 п.п. на 30 рядках називалося б «підтверджено».
+    Інакше — чесне ``ADVANTAGE_NOT_CONFIRMED``: цифри можуть бути
+    непогані, але перевагу на цих даних не доведено. Разом із вердиктом
+    публікуються ``advantage_significant``, ``accuracy_ci95_adjusted``
+    і завжди присутні ``scored``/``correct`` метрик моделі — обсяг
+    вибірки видно поряд із твердженням. Без підглядання: majority тут —
     train-більшість, порахована на тестових рядках як бейзлайн.
     """
     majority = strategies.get("majority") or {}
     majority_accuracy = majority.get("accuracy_pct")
+
+    def _scored_of(name: str) -> int:
+        entry = strategies.get(name)
+        value = entry.get("scored") if isinstance(entry, dict) else None
+        return (value if isinstance(value, int) and not isinstance(value, bool)
+                and value > 0 else 0)
+
+    family_size = max(
+        1, sum(1 for name in ("logistic", "forest") if _scored_of(name) > 0))
     for name in ("logistic", "forest"):
         metrics = strategies.get(name)
         if not isinstance(metrics, dict):
@@ -588,11 +605,23 @@ def _add_advantage_verdicts(strategies: dict) -> dict:
         brier = metrics.get("brier_score")
         margin = (round(accuracy - majority_accuracy, 2)
                   if accuracy is not None and majority_accuracy is not None else None)
+        correct = metrics.get("correct")
+        scored = metrics.get("scored")
+        adjusted_ci = None
+        if (isinstance(correct, int) and not isinstance(correct, bool)
+                and isinstance(scored, int) and not isinstance(scored, bool)
+                and scored > 0):
+            adjusted_ci = adjusted_ci95_pct(correct, scored, family_size)
+        significant = bool(adjusted_ci is not None
+                           and majority_accuracy is not None
+                           and adjusted_ci[0] > majority_accuracy)
         confirmed = bool(margin is not None and margin > 0
-                         and brier is not None and brier < 0.25)
+                         and brier is not None and brier < 0.25 and significant)
         metrics["advantage_verdict"] = (
             "ADVANTAGE_CONFIRMED" if confirmed else "ADVANTAGE_NOT_CONFIRMED")
         metrics["advantage_margin_pct"] = margin
+        metrics["advantage_significant"] = significant
+        metrics["accuracy_ci95_adjusted"] = adjusted_ci
     return strategies
 
 

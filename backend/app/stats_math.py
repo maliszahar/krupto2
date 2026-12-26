@@ -22,12 +22,10 @@ ALPHA = 0.05
 _NORMAL = NormalDist()
 
 
-def wilson_ci_pct(correct: int, scored: int, z: float) -> list[float] | None:
-    """Wilson score interval for ``correct/scored`` at critical value ``z``."""
-    if scored <= 0:
+def _wilson_interval(p: float, n: float, z: float) -> list[float] | None:
+    """Wilson score interval for proportion ``p`` over ``n`` trials, in %."""
+    if n <= 0:
         return None
-    n = float(scored)
-    p = correct / n
     denom = 1.0 + z * z / n
     center = (p + z * z / (2.0 * n)) / denom
     half = z * math.sqrt(
@@ -35,6 +33,13 @@ def wilson_ci_pct(correct: int, scored: int, z: float) -> list[float] | None:
     low = max(0.0, center - half) * 100.0
     high = min(1.0, center + half) * 100.0
     return [round(low, 1), round(high, 1)]
+
+
+def wilson_ci_pct(correct: int, scored: int, z: float) -> list[float] | None:
+    """Wilson score interval for ``correct/scored`` at critical value ``z``."""
+    if scored <= 0:
+        return None
+    return _wilson_interval(correct / scored, float(scored), z)
 
 
 def wilson_ci95_pct(correct: int, scored: int) -> list[float] | None:
@@ -65,6 +70,33 @@ def adjusted_ci95_pct(correct: int, scored: int,
     if scored <= 0:
         return None
     return wilson_ci_pct(correct, scored, bonferroni_z(family_size))
+
+
+def effective_ci95_pct(correct: int, scored: int, effective_n: int,
+                       z: float = _Z_95) -> list[float] | None:
+    """95% Wilson interval priced at the EFFECTIVE sample size (RA-03).
+
+    Pooled per-coin accuracy sums every strategy's verdict on the same
+    candles: 160 scored records can be 40 bars x 4 models whose errors
+    are strongly correlated, so the honest denominator is the number of
+    distinct bars, not the number of records. The interval keeps the
+    observed rate ``correct/scored`` but prices its uncertainty at
+    ``effective_n`` trials. ``effective_n`` above ``scored`` collapses
+    to the plain interval; non-positive inputs stay ``None``.
+    """
+    if scored <= 0 or effective_n <= 0:
+        return None
+    n_eff = min(float(effective_n), float(scored))
+    return _wilson_interval(correct / scored, n_eff, z)
+
+
+def effective_adjusted_ci95_pct(correct: int, scored: int, effective_n: int,
+                                family_size: int) -> list[float] | None:
+    """Bonferroni-adjusted interval at the effective sample size (RA-03)."""
+    if scored <= 0 or effective_n <= 0:
+        return None
+    return effective_ci95_pct(correct, scored, effective_n,
+                              bonferroni_z(family_size))
 
 
 def ci_excludes_pct(interval: list[float] | None, pct: float = 50.0) -> bool:

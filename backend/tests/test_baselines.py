@@ -395,3 +395,29 @@ def test_live_and_per_bar_reports_count_gap_rows():
     per_bar = evaluate_columns_per_bar(
         _columns_with_hole(closes), horizon=5, step_ms=STEP)
     assert per_bar["excluded_gap_rows"] == 5
+
+
+def test_advantage_verdict_requires_significance():
+    # RA-04 (0.2.49): +0.01 п.п. на 30 рядках — шум, не підтвердження;
+    # велика перевага на великій вибірці — підтвердження (відтворення аудитора).
+    from backend.app.baselines import _add_advantage_verdicts
+
+    strategies = {
+        "majority": {"accuracy_pct": 50.0, "scored": 500, "correct": 250},
+        "logistic": {"accuracy_pct": 50.01, "correct": 15, "scored": 30,
+                     "brier_score": 0.2499},
+        "forest": {"accuracy_pct": 95.0, "correct": 475, "scored": 500,
+                   "brier_score": 0.2},
+    }
+    _add_advantage_verdicts(strategies)
+    logistic = strategies["logistic"]
+    assert logistic["advantage_margin_pct"] == 0.01
+    assert logistic["advantage_significant"] is False
+    assert logistic["advantage_verdict"] == "ADVANTAGE_NOT_CONFIRMED"
+    # обсяг вибірки й інтервал публічні поряд із вердиктом
+    assert logistic["scored"] == 30
+    assert logistic["accuracy_ci95_adjusted"] is not None
+    assert logistic["accuracy_ci95_adjusted"][0] < 50.0
+    forest = strategies["forest"]
+    assert forest["advantage_significant"] is True
+    assert forest["advantage_verdict"] == "ADVANTAGE_CONFIRMED"
