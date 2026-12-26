@@ -13,7 +13,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any
 
-from .stats_math import wilson_ci95_pct
+from .stats_math import adjusted_ci95_pct, ci_excludes_pct, wilson_ci95_pct
 
 
 def _positive_int(value: Any) -> int:
@@ -53,6 +53,13 @@ def build_coin_statistics(*, history_status: dict, parquet_status: dict,
     journal_runs = journal_runs or {}
     last_backtests = last_backtests or {}
 
+    # STAT-003 completion (0.2.11): the multiple-testing family is every
+    # coin with at least one scored forecast — scanning N coins at 95%
+    # EXPECTS ~N*0.05 false "significant" coins under a coin-flip null.
+    family_size = sum(
+        1 for predicted in prediction_stats.values()
+        if isinstance(predicted, dict) and _positive_int(predicted.get("scored")) > 0)
+
     symbols = set(candles) | set(parquet_rows) | set(prediction_stats) | {
         symbol for symbol, runs in journal_runs.items()
         if isinstance(symbol, str) and symbol and _positive_int(runs) > 0
@@ -65,6 +72,8 @@ def build_coin_statistics(*, history_status: dict, parquet_status: dict,
         predicted = prediction_stats.get(symbol) or {}
         scored_coin = _positive_int(predicted.get("scored"))
         correct_coin = _positive_int(predicted.get("correct"))
+        raw_ci = wilson_ci95_pct(correct_coin, scored_coin)
+        adjusted_ci = adjusted_ci95_pct(correct_coin, scored_coin, family_size)
         coins.append({
             "symbol": symbol,
             "candles": candles.get(symbol, 0),
@@ -74,7 +83,12 @@ def build_coin_statistics(*, history_status: dict, parquet_status: dict,
             "scored": scored_coin,
             "correct": correct_coin,
             # STAT-003 (0.1.108): 95% ДІ точності по монеті (None без оцінених).
-            "accuracy_ci95": wilson_ci95_pct(correct_coin, scored_coin),
+            "accuracy_ci95": raw_ci,
+            # STAT-003 completion (0.2.11): Step 08 family-wise interval +
+            # whether either interval clears 50% (the coin-flip line).
+            "accuracy_ci95_adjusted": adjusted_ci,
+            "significant": ci_excludes_pct(raw_ci),
+            "significant_adjusted": ci_excludes_pct(adjusted_ci),
             "accuracy_pct": predicted.get("accuracy_pct"),
             "brier": predicted.get("brier"),
             "pending": _positive_int(predicted.get("pending")),
@@ -95,6 +109,14 @@ def build_coin_statistics(*, history_status: dict, parquet_status: dict,
         "correct": correct,
         "accuracy_pct": round(100.0 * correct / scored, 2) if scored else None,
         "accuracy_ci95": wilson_ci95_pct(correct, scored),
+        # STAT-003 completion (0.2.11): how many coins were scanned, how
+        # many false positives pure luck expects among them, and how
+        # many coins are still significant after the family correction.
+        "coins_scored": family_size,
+        "expected_false_positives": round(family_size * 0.05, 1),
+        "significant_coins": sum(1 for coin in coins if coin["significant"]),
+        "significant_adjusted_coins": sum(
+            1 for coin in coins if coin["significant_adjusted"]),
         "pending": sum(coin["pending"] for coin in coins),
         "journal_runs": sum(coin["journal_runs"] for coin in coins),
     }

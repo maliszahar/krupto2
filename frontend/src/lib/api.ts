@@ -55,6 +55,11 @@ export type CoinStatRow = {
   correct: number;
   accuracy_pct: number | null;
   accuracy_ci95?: [number, number] | null;
+  // STAT-003 completion (0.2.11): Bonferroni-adjusted interval over the
+  // whole scored-coin family + whether each interval clears 50%.
+  accuracy_ci95_adjusted?: [number, number] | null;
+  significant?: boolean;
+  significant_adjusted?: boolean;
   brier: number | null;
   pending: number;
   journal_runs: number;
@@ -87,15 +92,27 @@ export type ReliabilityBin = {
   bin: number; low_pct: number; high_pct: number; count: number;
   predicted_pct: number | null; actual_pct: number | null;
 };
+// CAL-001 completion (0.2.11): split-half Platt correction report.
+export type CalibrationCorrection = {
+  method: string; fit_rows: number; eval_rows: number;
+  eval_log_loss_raw: number | null; eval_log_loss_calibrated: number | null;
+  eval_brier_raw: number | null; eval_brier_calibrated: number | null;
+  eval_ece_raw: number | null; eval_ece_calibrated: number | null;
+  platt_a: number | null; platt_b: number | null;
+  suggested_a: number | null; suggested_b: number | null;
+};
 export type PredictionListReport = {
   predictions: PredictionListItem[];
   totals: {
     count: number; pending: number; resolved: number; scored: number;
     correct: number; accuracy_pct: number | null;
-    accuracy_ci95?: [number, number] | null; brier: number | null;
+    accuracy_ci95?: [number, number] | null;
+    accuracy_ci95_adjusted?: [number, number] | null; symbols_scored?: number;
+    brier: number | null;
     log_loss?: number | null;
   };
   reliability?: ReliabilityBin[];
+  calibration_correction?: CalibrationCorrection | null;
   invalid_lines: number;
 };
 export type CoinStatistics = {
@@ -104,6 +121,9 @@ export type CoinStatistics = {
     coins_with_data: number; candles: number; parquet_rows: number;
     predictions: number; resolved: number; scored: number; correct: number;
     accuracy_pct: number | null; accuracy_ci95?: [number, number] | null;
+    // STAT-003 completion (0.2.11): multiple-testing family accounting.
+    coins_scored?: number; expected_false_positives?: number;
+    significant_coins?: number; significant_adjusted_coins?: number;
     pending: number; journal_runs: number;
   };
   invalid_lines: { predictions?: number; journal?: number };
@@ -445,6 +465,7 @@ export type BaselineStrategyResult = {
     expected_calibration_error: number;
     bins: {bin_low: number; bin_high: number; count: number; mean_prob: number; empirical_rate: number}[];
   } | null;
+  calibration_correction?: CalibrationCorrection | null; // CAL-001 (0.2.11)
 };
 export type BaselineFold = {
   fold: number;

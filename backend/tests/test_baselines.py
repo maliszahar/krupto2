@@ -41,6 +41,27 @@ def test_sawtooth_mean_reversion_beats_momentum():
     assert report["strategies"]["mean_reversion"]["balanced_accuracy_pct"] == 100.0
 
 
+def test_walk_forward_calibration_correction_present_on_two_class_data():
+    # CAL-001 completion (0.2.11): sawtooth gives both classes out-of-sample;
+    # each probabilistic strategy must carry a split-half Platt report whose
+    # eval metrics are real numbers, and the journal summary must flatten it.
+    from backend.app.prediction_journal import _strategy_summary
+    closes = [100.0 if i % 2 == 0 else 110.0 for i in range(400)]
+    report = evaluate_columns(_columns(closes), horizon=5, step_ms=STEP, folds=3)
+    for name in ("logistic", "forest"):
+        correction = report["strategies"][name].get("calibration_correction")
+        assert correction is not None, name
+        assert correction["method"] == "platt_split_half"
+        assert correction["fit_rows"] > 0 and correction["eval_rows"] > 0
+        assert correction["eval_log_loss_raw"] is not None
+        assert correction["eval_log_loss_calibrated"] is not None
+        summary = _strategy_summary(report["strategies"][name])
+        assert summary["calibration_platt_a"] == correction["platt_a"]
+        assert summary["calibration_eval_log_loss_raw"] == correction["eval_log_loss_raw"]
+        assert summary["calibration_eval_log_loss_calibrated"] == \
+            correction["eval_log_loss_calibrated"]
+
+
 def test_split_is_chronological_with_embargo():
     closes = [100.0 + (i % 9) for i in range(400)]
     report = evaluate_columns(_columns(closes), horizon=5, test_fraction=0.3, step_ms=STEP)

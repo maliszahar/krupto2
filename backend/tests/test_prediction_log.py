@@ -330,3 +330,37 @@ def test_watched_series_are_distinct_series_from_predictions(tmp_path):
     store.resolve_pending(symbol="ETHUSDT", interval="1m", outcomes={1: "UP"})
     watched = store.watched_series()
     assert watched == [("BTCUSDT", "1m", 5), ("BTCUSDT", "5m", 15), ("ETHUSDT", "1m", 5)]
+
+
+def test_recent_predictions_calibration_correction_and_family(tmp_path):
+    # CAL-001 completion (0.2.11) + STAT-003: 80 scored pairs, model says
+    # 90% up while reality rises 80% — the split-half Platt report must
+    # show a real second-half log-loss improvement; family of one coin
+    # keeps the adjusted interval equal to the plain one.
+    store = PredictionLogStore(tmp_path)
+    store.append_many([
+        _pending_record(bar_index=i, predicted_probability_up=0.9)
+        for i in range(80)])
+    outcomes = {i: ("DOWN" if i % 5 == 0 else "UP") for i in range(80)}
+    assert store.resolve_pending(
+        symbol="BTCUSDT", interval="1m", outcomes=outcomes) == 80
+
+    report = store.recent_predictions(limit=5)
+    correction = report["calibration_correction"]
+    assert correction is not None
+    assert correction["fit_rows"] == 40 and correction["eval_rows"] == 40
+    assert correction["eval_log_loss_calibrated"] < correction["eval_log_loss_raw"]
+    totals = report["totals"]
+    assert totals["symbols_scored"] == 1
+    assert totals["accuracy_ci95_adjusted"] == totals["accuracy_ci95"]
+
+
+def test_recent_predictions_no_correction_below_evidence_floor(tmp_path):
+    store = PredictionLogStore(tmp_path)
+    store.append_many([_pending_record(bar_index=i) for i in range(10)])
+    assert store.resolve_pending(
+        symbol="BTCUSDT", interval="1m",
+        outcomes={i: "UP" for i in range(10)}) == 10
+    report = store.recent_predictions(limit=5)
+    assert report["calibration_correction"] is None
+    assert report["totals"]["symbols_scored"] == 1

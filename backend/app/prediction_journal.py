@@ -55,6 +55,12 @@ def _strategy_summary(metrics: dict) -> dict:
     calibration = metrics.get("calibration")
     if calibration and calibration.get("expected_calibration_error") is not None:
         summary["expected_calibration_error"] = calibration["expected_calibration_error"]
+    correction = metrics.get("calibration_correction")  # CAL-001 (0.2.11)
+    if isinstance(correction, dict):
+        summary["calibration_platt_a"] = correction.get("platt_a")
+        summary["calibration_platt_b"] = correction.get("platt_b")
+        summary["calibration_eval_log_loss_raw"] = correction.get("eval_log_loss_raw")
+        summary["calibration_eval_log_loss_calibrated"] = correction.get("eval_log_loss_calibrated")
     return summary
 
 
@@ -137,6 +143,8 @@ def build_per_bar_record(report: dict, *, app_version=None) -> dict:
         "accuracy_pct": report.get("accuracy_pct"),
         "brier_score": report.get("brier_score"),
         "expected_calibration_error": report.get("expected_calibration_error"),
+        # CAL-001 completion (0.2.11): split-half Platt report (AI1 pairs).
+        "calibration_correction": copy.deepcopy(report.get("calibration_correction")),
         "predictions_recorded": report.get("predictions_recorded", 0),
     })
     return record

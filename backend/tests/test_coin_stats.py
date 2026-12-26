@@ -10,7 +10,9 @@ import pytest
 from httpx import ASGITransport, AsyncClient
 
 from backend.app.coin_stats import build_coin_statistics
-from backend.app.stats_math import wilson_ci95_pct
+from backend.app.stats_math import (
+    adjusted_ci95_pct, bonferroni_z, ci_excludes_pct, wilson_ci95_pct,
+)
 
 
 def test_wilson_ci95_known_values():
@@ -22,6 +24,58 @@ def test_wilson_ci95_known_values():
     assert wilson_ci95_pct(99, 99) == [96.3, 100.0]
     assert wilson_ci95_pct(0, 0) is None
     assert wilson_ci95_pct(5, -1) is None
+
+
+def test_bonferroni_z_and_adjusted_interval_known_values():
+    # STAT-003 completion (0.2.11): family-wise pricing of coin scanning.
+    assert bonferroni_z(1) == 1.96
+    assert bonferroni_z(0) == 1.96
+    assert bonferroni_z(529) == pytest.approx(3.896, abs=0.01)
+    # Family of one: adjusted == plain 95% interval.
+    assert adjusted_ci95_pct(213, 258, 1) == wilson_ci95_pct(213, 258)
+    # LAZIO 213/258 survives even a 529-coin family correction…
+    lazio_adjusted = adjusted_ci95_pct(213, 258, 529)
+    assert lazio_adjusted is not None and lazio_adjusted[0] > 50.0
+    assert ci_excludes_pct(lazio_adjusted) is True
+    # …while ZIL 243/458 does not clear 50% even uncorrected, and the
+    # corrected interval is strictly wider than the plain one.
+    zil_plain = wilson_ci95_pct(243, 458)
+    zil_adjusted = adjusted_ci95_pct(243, 458, 529)
+    assert ci_excludes_pct(zil_plain) is False
+    assert zil_adjusted[0] < zil_plain[0] and zil_adjusted[1] > zil_plain[1]
+    assert adjusted_ci95_pct(0, 0, 529) is None
+    assert ci_excludes_pct(None) is False
+
+
+def test_coin_statistics_family_accounting():
+    report = build_coin_statistics(
+        history_status={"entries": []},
+        parquet_status={"entries": []},
+        prediction_stats={
+            "LAZIOUSDT": {"predictions": 258, "resolved": 258, "scored": 258,
+                          "correct": 213, "pending": 0,
+                          "accuracy_pct": 82.56, "brier": 0.14},
+            "ZILUSDT": {"predictions": 458, "resolved": 458, "scored": 458,
+                        "correct": 243, "pending": 0,
+                        "accuracy_pct": 53.06, "brier": 0.2505},
+            "NEWUSDT": {"predictions": 3, "resolved": 0, "scored": 0,
+                        "correct": 0, "pending": 3,
+                        "accuracy_pct": None, "brier": None},
+        },
+        journal_runs={},
+    )
+    totals = report["totals"]
+    # Two coins actually scored -> family of 2, luck expects 0.1 false hits.
+    assert totals["coins_scored"] == 2
+    assert totals["expected_false_positives"] == 0.1
+    by_symbol = {coin["symbol"]: coin for coin in report["coins"]}
+    lazio, zil, new = by_symbol["LAZIOUSDT"], by_symbol["ZILUSDT"], by_symbol["NEWUSDT"]
+    assert lazio["significant"] is True and lazio["significant_adjusted"] is True
+    assert zil["significant"] is False and zil["significant_adjusted"] is False
+    assert new["accuracy_ci95"] is None and new["accuracy_ci95_adjusted"] is None
+    assert new["significant"] is False and new["significant_adjusted"] is False
+    assert totals["significant_coins"] == 1
+    assert totals["significant_adjusted_coins"] == 1
 from backend.app.history import HistoryStore
 from backend.app.main import app
 from backend.app.parquet_store import ParquetStore

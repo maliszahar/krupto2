@@ -35,8 +35,9 @@ import threading
 from datetime import datetime, timezone
 from pathlib import Path
 
+from .calibration import calibration_correction
 from .prediction_journal import _canonical, _fingerprint
-from .stats_math import wilson_ci95_pct
+from .stats_math import adjusted_ci95_pct, wilson_ci95_pct
 
 PREDICTION_LOG_VERSION = "per-bar-predictions-v2"
 MODEL_VERSION = "logistic-stdlib-v1"
@@ -437,6 +438,10 @@ class PredictionLogStore:
         # CAL-001 (0.1.109): reliability bins over SCORED predictions only —
         # what the model said vs how often price really rose, out of sample.
         bins = [{"count": 0, "predicted_sum": 0.0, "up_count": 0} for _ in range(10)]
+        # CAL-001 (0.2.11): chronological scored pairs for the split-half
+        # Platt correction; STAT-003: distinct scored symbols = test family.
+        scored_pairs: list[tuple[float, int]] = []
+        scored_symbols: set[str] = set()
         indexed_rows: list[tuple[int, dict]] = []
         for position, record in enumerate(records):
             if not self._is_prediction(record):
@@ -454,6 +459,9 @@ class PredictionLogStore:
                     if correct is True:
                         totals["correct"] += 1
                     probability = float(record.get("predicted_probability_up") or 0.0)
+                    scored_pairs.append((probability, 1 if actual == "UP" else 0))
+                    if isinstance(record.get("symbol"), str):
+                        scored_symbols.add(record["symbol"])
                     totals["brier_sum"] += (
                         probability - (1.0 if actual == "UP" else 0.0)) ** 2
                     clipped = min(max(probability, 1e-15), 1.0 - 1e-15)
@@ -503,6 +511,11 @@ class PredictionLogStore:
                 "accuracy_pct": (round(100.0 * totals["correct"] / scored, 2)
                                  if scored else None),
                 "accuracy_ci95": wilson_ci95_pct(totals["correct"], scored),
+                # STAT-003 (0.2.11): interval wide enough for the whole
+                # family of scored symbols scanned in this journal.
+                "accuracy_ci95_adjusted": adjusted_ci95_pct(
+                    totals["correct"], scored, len(scored_symbols)),
+                "symbols_scored": len(scored_symbols),
                 "brier": round(totals["brier_sum"] / scored, 4) if scored else None,
                 "log_loss": (round(totals["log_loss_sum"] / scored, 4)
                              if scored else None),
@@ -520,6 +533,9 @@ class PredictionLogStore:
                 }
                 for index, bucket in enumerate(bins)
             ],
+            # CAL-001 completion (0.2.11): honest split-half Platt report
+            # over ALL scored journal pairs (None until >=60 scored).
+            "calibration_correction": calibration_correction(scored_pairs),
             "invalid_lines": invalid,
         }
 

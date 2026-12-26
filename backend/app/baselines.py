@@ -51,6 +51,7 @@ from __future__ import annotations
 import math
 from datetime import datetime
 
+from .calibration import calibration_correction
 from .dataset import EXPECTED_COLUMNS
 from .features import FEATURE_NAMES, FeatureError, compute_features
 from .history import INTERVALS_MS
@@ -464,6 +465,12 @@ def evaluate_columns(columns: dict, *, horizon: int = 5, test_fraction: float = 
             _with_probability_metrics(metrics, *pooled_prob_data[name])
             if name in pooled_prob_data else metrics
         )
+    # CAL-001 completion (0.2.11): honest split-half Platt correction over
+    # the pooled out-of-sample probabilities of each probabilistic model.
+    for name in pooled_prob_data:
+        correction = calibration_correction(pooled_prob_data[name][1])
+        if correction is not None:
+            strategies[name]["calibration_correction"] = correction
     pooled_test_rows = remaining
     return {
         "mode": "walk_forward",
@@ -527,6 +534,12 @@ def _strategy_summary(metrics: dict) -> dict:
     calibration = metrics.get("calibration")
     if calibration:
         summary["expected_calibration_error"] = calibration["expected_calibration_error"]
+    correction = metrics.get("calibration_correction")  # CAL-001 (0.2.11)
+    if correction:
+        summary["calibration_platt_a"] = correction["platt_a"]
+        summary["calibration_platt_b"] = correction["platt_b"]
+        summary["calibration_eval_log_loss_raw"] = correction["eval_log_loss_raw"]
+        summary["calibration_eval_log_loss_calibrated"] = correction["eval_log_loss_calibrated"]
     return summary
 
 
@@ -698,6 +711,9 @@ def evaluate_columns_per_bar(columns: dict, *, horizon: int = 5, test_fraction: 
         "expected_calibration_error": (
             calibration["expected_calibration_error"] if calibration else None
         ),
+        # CAL-001 completion (0.2.11): split-half Platt correction over the
+        # AI1 test probabilities (recorded arena rows stay raw).
+        "calibration_correction": calibration_correction(prob_pairs),
         "predictions": predictions,
     }
 

@@ -118,6 +118,11 @@ def test_baselines_walk_forward_via_api(baselines_client):
     assert body["strategies"]["logistic"]["scored"] > 0
     assert body["strategies"]["logistic"]["brier_score"] is not None
     assert body["regime_breakdown"]["trend"]["up"]["always_up"]["accuracy_pct"] == 100.0
+    # CAL-001 completion (0.2.11): this seed is all-UP in the test part
+    # (single class) — the honest outcome is NO correction, not a number.
+    # Presence on two-class data is covered in test_baselines.py.
+    assert body["strategies"]["logistic"].get("calibration_correction") is None
+    assert body["strategies"]["forest"].get("calibration_correction") is None
 
 
 def test_baselines_bad_folds_rejected(baselines_client):

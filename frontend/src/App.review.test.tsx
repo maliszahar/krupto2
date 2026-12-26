@@ -851,8 +851,8 @@ describe('0.1.62 topbar cleanup, sidebar settings/logs, auto dataset rebuild', (
     await act(async () => { logsButton.click(); });
     const area = container.querySelector<HTMLTextAreaElement>('.logs-text')!;
     expect(area).toBeTruthy();
-    expect(area.value).toContain('Версія: 0.1.111');
-    expect(container.querySelector('footer.footer')?.textContent).toContain('0.1.111'); // футер без застарілої 0.1.47
+    expect(area.value).toContain('Версія: 0.2.11');
+    expect(container.querySelector('footer.footer')?.textContent).toContain('0.2.11'); // футер без застарілої 0.1.47
     expect(area.value).toContain('Самоперевірка:');
     const copyButton = [...container.querySelectorAll<HTMLButtonElement>('button')]
       .find(button => button.textContent?.includes('Копіювати діагностику'))!;
@@ -1889,6 +1889,30 @@ describe('0.1.106 forecasts page (PRED-002 list)', () => {
     expect(container.textContent).toContain('○ очікує');
     expect(container.textContent).not.toContain('✓ влучив');
     expect(container.textContent).not.toContain('✗ промах');
+  });
+
+  it('shows the Platt correction line and Bonferroni-adjusted interval (0.2.11)', async () => {
+    localStorage.setItem('crypto-ai-scalper.workspace.v1', JSON.stringify({
+      symbol: 'BTCUSDT', interval: '1m', sidebarOpen: true, page: 'Прогнози',
+    }));
+    mockedApi.predictionsList.mockResolvedValue({
+      ...listReport,
+      totals: {...listReport.totals, accuracy_ci95_adjusted: [74.1, 85.2], symbols_scored: 2},
+      calibration_correction: {
+        method: 'platt_split_half', fit_rows: 398, eval_rows: 398,
+        eval_log_loss_raw: 0.5123, eval_log_loss_calibrated: 0.4981,
+        eval_brier_raw: 0.144, eval_brier_calibrated: 0.1401,
+        eval_ece_raw: 0.09, eval_ece_calibrated: 0.05,
+        platt_a: 0.72, platt_b: -0.11, suggested_a: 0.7, suggested_b: -0.1,
+      },
+    } as never);
+    await renderApp();
+    // STAT-003 completion: family-adjusted interval in the summary line.
+    expect(container.textContent).toContain('з поправкою за 2 монет(у): 74.1–85.2%');
+    // CAL-001 completion: honest split-half correction line under the bins.
+    expect(container.textContent).toContain('Калібрувальне виправлення (Platt');
+    expect(container.textContent).toContain('log-loss 0.5123 → 0.4981');
+    expect(container.textContent).toContain('a=0.7, b=-0.1');
   });
 
   it('shows the model arena with leader verdict (0.1.110)', async () => {

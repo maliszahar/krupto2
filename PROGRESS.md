@@ -23,6 +23,13 @@
 - `npm run typecheck`, `npm run build`, syntax checks; живий backend у sandbox: health 200, без токена 401, ціни без доступу до Binance — чесний DISCONNECTED/UNAVAILABLE.
 - Binance live, Electron binary/runtime, Windows GUI та installer не перевірені.
 
+## 0.2.11 — STAT-003 + CAL-001 завершено (нова схема версій без «сотні»)
+
+- **STAT-003 → TESTED:** multiple-testing облік — сімейство = монети зі scored-прогнозами; `stats_math.bonferroni_z`/`adjusted_ci95_pct` (stdlib `NormalDist`); `coin_stats` додає per-coin `accuracy_ci95_adjusted` + прапорці `significant`/`significant_adjusted` та totals `coins_scored`/`expected_false_positives`/`significant_coins`/`significant_adjusted_coins`; `prediction_log.recent_predictions` totals — `accuracy_ci95_adjusted` + `symbols_scored`. UI: сегмент поправки у підсумках сторінок «Статистика монет» і «Прогнози», скоригований ДІ в підказці комірки монети. Контрольні: z(529)≈3.896; LAZIO 213/258 проходить поправку, ZIL 243/458 — ні.
+- **CAL-001 → TESTED:** новий `backend/app/calibration.py` — Platt scaling (детерм. GD з тотожності, L2 до a=1), `calibration_correction` split-half (fit перша половина → оцінка другої: log-loss/Brier/ECE raw→calibrated; `suggested_*` за всіма парами окремо); приймає actual ±1 і 0/1, вироджені входи → None. Підключено: walk-forward pooled (logistic+forest), per-bar звіт (AI1), flat-поля в journal summaries + per-bar запис, `recent_predictions` (журнальний), UI-рядок на «Прогнози» та сегмент у ноті Walk-forward. Записи арени лишаються сирими.
+- Версія: 0.1.111 → **0.2.11** за новою схемою користувача (без «сотні»: після 0.2.99 → 0.3.0).
+- Тести: Python 479, Vitest 121, Node 35, build OK (sandbox).
+
 ## 0.1.111 — BACKTEST-003: необов'язкові стоп/тейк бар'єри в бектесті (консервативна неоднозначність)
 
 - `_simulate` приймає опційні `stop_loss_pct`/`take_profit_pct` (% від ціни входу, валідація `(0, 50]`, нечисло → чесна помилка): усередині кожної відкритої позиції перевіряються high/low **тієї самої** свічки (жодної майбутньої інформації); дотик лише однієї межі — вихід за нею (геп крізь межу виконується гірше, за відкриттям); дотик **обох** меж в одній свічці — неоднозначно (з OHLC порядок невідомий), тож консервативно стоп першим + лічильник `ambiguous_exits`; усі виходи за бар'єрами — `barrier_exits`. Без бар'єрів результат байт-у-байт як раніше (регресія доводить).
