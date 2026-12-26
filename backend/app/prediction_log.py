@@ -129,6 +129,26 @@ def _shape_valid(record: dict) -> bool:
     return _prediction_shape_valid(record)
 
 
+def prediction_dedup_key(record: dict) -> tuple:
+    """Dedup identity of a prediction record (RA-10, 0.2.50).
+
+    Primary identity is the candle's ``bar_open_time_ms``: history can
+    later be gap-filled inside a series (backfill), which shifts every
+    positional ``bar_index`` after the hole, while open times stay
+    attached to their candles. Records without a usable open time fall
+    back to ``("idx", bar_index)`` so legacy journals still dedupe
+    against themselves — never against time-keyed records.
+    """
+    open_time = record.get("bar_open_time_ms")
+    if isinstance(open_time, bool) or not isinstance(open_time, (int, float)):
+        bar_id: tuple | int = ("idx", record.get("bar_index"))
+    elif isinstance(open_time, float) and open_time.is_integer():
+        bar_id = int(open_time)
+    else:
+        bar_id = open_time
+    return (bar_id, record.get("horizon_bars"), record.get("strategy"))
+
+
 class PredictionLogStore:
     """Append-only JSONL per-bar prediction log under ``<data_dir>/prediction_journal/``."""
 
@@ -576,8 +596,7 @@ class PredictionLogStore:
             if record.get("kind") != "resolution":
                 keys_cache.setdefault(
                     (record.get("symbol"), record.get("interval")), set()).add(
-                    (record.get("bar_index"), record.get("horizon_bars"),
-                     record.get("strategy")))
+                    prediction_dedup_key(record))
         if self._file_stat_key() == stat_key:
             self._cache_stat = stat_key
             self._cache_invalid = invalid
@@ -619,8 +638,7 @@ class PredictionLogStore:
                         continue
                     self._keys_cache.setdefault(
                         (stored.get("symbol"), stored.get("interval")), set()).add(
-                        (stored.get("bar_index"), stored.get("horizon_bars"),
-                         stored.get("strategy")))
+                        prediction_dedup_key(stored))
             if self._records_cache is not None:
                 if len(self._records_cache) + len(stored_records) <= _RECORDS_CACHE_MAX:
                     self._records_cache.extend(stored_records)
@@ -706,7 +724,12 @@ class PredictionLogStore:
         return resolved
 
     def prediction_keys(self, symbol: str, interval: str) -> set[tuple]:
-        """Existing (bar_index, horizon_bars, strategy) keys for one series — dedup for live runs."""
+        """Existing (bar identity, horizon_bars, strategy) keys for one series.
+
+        Bar identity is ``bar_open_time_ms`` (RA-10, 0.2.50) so gap-fill
+        backfills cannot shift dedup onto other candles; legacy records
+        without an open time key by ``("idx", bar_index)``.
+        """
         with self._lock:
             if (self._keys_cache is None or not self._cache_valid
                     or self._cache_stat != self._file_stat_key()):
@@ -718,7 +741,8 @@ class PredictionLogStore:
                         app_version=None) -> int:
         """Append resolution records for pending predictions whose outcome is now known.
 
-        ``outcomes`` maps bar_index → "UP"/"DOWN"/"FLAT". Returns how many
+        ``outcomes`` maps bar_open_time_ms → "UP"/"DOWN"/"FLAT" (legacy
+        records without an open time match by bar_index). Returns how many
         predictions were resolved by this call. Original prediction records
         are never touched.
         """
@@ -740,7 +764,14 @@ class PredictionLogStore:
                     continue
                 if record["record_id"] in resolved_ids:
                     continue
-                outcome = outcomes.get(record["bar_index"])
+                # RA-10 (0.2.50): матчинг за часом свічки — позиційний
+                # bar_index зсувається gap-fill'ом історії, а час відкриття
+                # лишається при своїй свічці. Legacy без часу — bar_index.
+                open_time = record.get("bar_open_time_ms")
+                if _is_int(open_time):
+                    outcome = outcomes.get(open_time)
+                else:
+                    outcome = outcomes.get(record["bar_index"])
                 if outcome not in ("UP", "DOWN", "FLAT"):
                     continue
                 bodies.append({
@@ -752,6 +783,7 @@ class PredictionLogStore:
                     "strategy": record.get("strategy"),
                     "model_version": record.get("model_version"),
                     "bar_index": record["bar_index"],
+                    "bar_open_time_ms": record.get("bar_open_time_ms"),
                     "prediction_record_id": record["record_id"],
                     "actual_direction": outcome,
                     "correct": None if outcome == "FLAT"

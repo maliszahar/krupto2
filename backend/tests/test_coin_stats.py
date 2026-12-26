@@ -120,7 +120,7 @@ def test_per_symbol_stats_scores_only_real_outcomes(tmp_path):
                     actual_direction=None, correct=None),  # pending forever
     ])
     resolved = store.resolve_pending(
-        symbol="BTCUSDT", interval="1m", outcomes={3: "FLAT"})
+        symbol="BTCUSDT", interval="1m", outcomes={780_000: "FLAT"})
     assert resolved == 1
 
     stats = store.per_symbol_stats()

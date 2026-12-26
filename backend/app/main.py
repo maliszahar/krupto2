@@ -106,6 +106,7 @@ from .prediction_log import (
     PREDICTION_LOG_VERSION,
     PredictionLogError,
     PredictionLogStore,
+    prediction_dedup_key,
 )
 from .dataset import DatasetError, DatasetStore
 from .parquet_store import ParquetError, ParquetStore
@@ -3111,7 +3112,7 @@ def _append_bar_records(report: dict, symbol: str, interval: str) -> int:
     existing_keys = log.prediction_keys(symbol, interval)
     new_records = [
         r for r in bar_records
-        if (r.get("bar_index"), r.get("horizon_bars"), r.get("strategy")) not in existing_keys
+        if prediction_dedup_key(r) not in existing_keys
     ]
     try:
         recorded = log.append_many(new_records)
@@ -3153,7 +3154,7 @@ async def _apply_live_predictions(report: dict, symbol: str, interval: str) -> N
     existing_keys = await asyncio.to_thread(log.prediction_keys, symbol, interval)
     new_records = [
         r for r in bar_records
-        if (r.get("bar_index"), r.get("horizon_bars"), r.get("strategy")) not in existing_keys
+        if prediction_dedup_key(r) not in existing_keys
     ]
     try:
         report["predictions_recorded"] = await asyncio.to_thread(

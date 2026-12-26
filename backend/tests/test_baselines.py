@@ -390,7 +390,9 @@ def test_live_and_per_bar_reports_count_gap_rows():
     live = evaluate_columns_live_predictions(
         _columns_with_hole(closes), horizon=5, step_ms=STEP)
     assert live["excluded_gap_rows"] == 5
-    assert all(str(i) not in live["known_outcomes"] for i in range(145, 150))
+    # RA-10: ключі known_outcomes — часи відкриття свічок, не позиції.
+    assert all(str(BASE + i * STEP) not in live["known_outcomes"] for i in range(145, 150))
+    assert str(BASE + 100 * STEP) in live["known_outcomes"]
 
     per_bar = evaluate_columns_per_bar(
         _columns_with_hole(closes), horizon=5, step_ms=STEP)

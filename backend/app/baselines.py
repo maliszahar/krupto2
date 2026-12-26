@@ -69,7 +69,7 @@ from .knn import predict_proba as _knn_proba
 from .knn import train_knn
 from .ridge import MODEL_VERSION as REGRESSION_MODEL_VERSION
 from .ridge import predict_return_pct, train_ridge
-from .prediction_log import MODEL_VERSION as LOGISTIC_MODEL_VERSION
+from .prediction_log import MODEL_VERSION as LOGISTIC_MODEL_VERSION, prediction_dedup_key
 from .stats_math import adjusted_ci95_pct
 from .labels import (
     DEFAULT_SL_MULT,
@@ -846,15 +846,30 @@ def evaluate_columns_per_bar(columns: dict, *, horizon: int = 5, test_fraction: 
         expected = [index for index, feats, _actual in test
                     if _usable_features(feats) is not None]
         strategies = ("logistic", "forest", "knn", "regression")
+        open_times = columns.get("open_time_ms") or []
+
+        def _already_recorded(bar_index: int, strategy_name: str) -> bool:
+            # RA-10 (0.2.50): ключі журналу ключуються часом свічки
+            # (prediction_dedup_key); позиція — лише legacy-fallback.
+            recent_open = None
+            if 0 <= bar_index < len(open_times):
+                try:
+                    recent_open = int(open_times[bar_index])
+                except (TypeError, ValueError):
+                    recent_open = None
+            return prediction_dedup_key({
+                "bar_open_time_ms": recent_open, "bar_index": bar_index,
+                "horizon_bars": horizon, "strategy": strategy_name}) in existing_keys
+
         complete = bool(expected) and all(
-            (index, horizon, strategy) in existing_keys
+            _already_recorded(index, strategy)
             for index in expected for strategy in strategies)
         if complete and multi_active:
             expected_multi = [index for index, _f, _a in test
                               if index in multi_map
                               and _usable_features(
                                   multi_map[index], MULTI_FEATURE_NAMES) is not None]
-            complete = all((index, horizon, MULTI_STRATEGY) in existing_keys
+            complete = all(_already_recorded(index, MULTI_STRATEGY)
                            for index in expected_multi)
         if complete:
             return {
@@ -1078,6 +1093,7 @@ def _build_rows(columns: dict, horizon: int, step_ms: int | None) -> dict:
     excluded_flat = 0
     excluded_gap = 0
     known_outcomes: dict[int, str] = {}
+    open_times = columns.get("open_time_ms") or []
     for index in range(n):
         if index + horizon >= n:
             break
@@ -1087,11 +1103,20 @@ def _build_rows(columns: dict, horizon: int, step_ms: int | None) -> dict:
             excluded_gap += 1
             continue
         forward = closes[index + horizon] / closes[index] - 1.0
+        # RA-10 (0.2.50): ключ результату — час відкриття свічки (резолюція
+        # pending не зсувається gap-fill'ом); без часу в колонках —
+        # legacy-ключ за позицією.
+        outcome_key: int = index
+        if 0 <= index < len(open_times):
+            try:
+                outcome_key = int(open_times[index])
+            except (TypeError, ValueError):
+                outcome_key = index
         if forward == 0:
             excluded_flat += 1
-            known_outcomes[index] = "FLAT"
+            known_outcomes[outcome_key] = "FLAT"
         else:
-            known_outcomes[index] = "UP" if forward > 0 else "DOWN"
+            known_outcomes[outcome_key] = "UP" if forward > 0 else "DOWN"
     for row in feature_rows:
         i = row["index"]
         if i + horizon >= n:
@@ -1159,8 +1184,9 @@ def evaluate_columns_live_predictions(columns: dict, *, horizon: int = 5,
     evaluator). Live bars are the last ``horizon`` bars of the series:
     at their close, the ``horizon``-bars-ahead outcome is genuinely
     unknowable, so predictions are stored pending and resolved later
-    by the caller once more bars exist. ``known_outcomes`` (bar_index →
-    UP/DOWN/FLAT) lets the caller close older pending predictions;
+    by the caller once more bars exist. ``known_outcomes`` (bar_open_time_ms →
+    UP/DOWN/FLAT; без часу в колонках — legacy bar_index) lets the caller
+    close older pending predictions;
     both ``predictions`` and ``known_outcomes`` are internal transport
     stripped before the API response.
     """

@@ -25,6 +25,12 @@ def _record(**overrides):
         "app_version": "0.1.83",
     }
     record.update(overrides)
+    # RA-10 (0.2.50): різні bar_index — різні свічки; час відкриття
+    # виводиться з індексу (1m-крок), якщо тест не задав явний.
+    if "bar_open_time_ms" not in overrides \
+            and isinstance(record.get("bar_index"), int) \
+            and not isinstance(record.get("bar_index"), bool):
+        record["bar_open_time_ms"] = 600_000 + record["bar_index"] * 60_000
     return record
 
 
@@ -149,13 +155,13 @@ def test_keys_cache_sees_external_append_and_tamper(tmp_path):
     # отже наступне читання повне, а сміттєвий рядок блокує дописування.
     store = PredictionLogStore(tmp_path)
     store.append_many([_record(bar_index=10)])
-    assert (10, 5, "logistic") in store.prediction_keys("BTCUSDT", "1m")
+    assert (1_200_000, 5, "logistic") in store.prediction_keys("BTCUSDT", "1m")  # RA-10
     other = PredictionLogStore(tmp_path)
     other.append_many([_record(bar_index=11)])
-    assert (11, 5, "logistic") in store.prediction_keys("BTCUSDT", "1m")
+    assert (1_260_000, 5, "logistic") in store.prediction_keys("BTCUSDT", "1m")
     # Наш власний швидкий append після кешу працює і одразу видимий у ключах.
     assert store.append_many([_record(bar_index=12)]) == 1
-    assert (12, 5, "logistic") in store.prediction_keys("BTCUSDT", "1m")
+    assert (1_320_000, 5, "logistic") in store.prediction_keys("BTCUSDT", "1m")
     with store.path.open("a", encoding="utf-8") as handle:
         handle.write("{сміття\n")
     with pytest.raises(PredictionLogError):
@@ -230,12 +236,12 @@ def test_pending_prediction_and_resolution(tmp_path):
     assert store.append_many([_pending_record(bar_index=295), _pending_record(bar_index=296)]) == 2
     assert store.status() == {"count": 2, "pending": 2, "invalid_lines": 0}
     resolved = store.resolve_pending(symbol="BTCUSDT", interval="1m",
-                                     outcomes={295: "UP", 296: "DOWN"}, app_version="0.1.84")
+                                     outcomes={18_300_000: "UP", 18_360_000: "DOWN"}, app_version="0.1.84")
     assert resolved == 2
     assert store.status() == {"count": 2, "pending": 0, "invalid_lines": 0}
     # повторне закриття нічого не дописує
     assert store.resolve_pending(symbol="BTCUSDT", interval="1m",
-                                 outcomes={295: "UP"}, app_version="0.1.84") == 0
+                                 outcomes={18_300_000: "UP"}, app_version="0.1.84") == 0
     lines = store.path.read_text(encoding="utf-8").splitlines()
     assert len(lines) == 4  # 2 прогнози + 2 resolution
     resolution = json.loads(lines[2])
@@ -248,7 +254,7 @@ def test_flat_resolution_has_no_correct_value(tmp_path):
     store = PredictionLogStore(tmp_path)
     store.append_many([_pending_record(bar_index=10)])
     assert store.resolve_pending(symbol="BTCUSDT", interval="1m",
-                                 outcomes={10: "FLAT"}) == 1
+                                 outcomes={1_200_000: "FLAT"}) == 1
     assert store.status()["pending"] == 0
     resolution = json.loads(store.path.read_text(encoding="utf-8").splitlines()[1])
     assert resolution["actual_direction"] == "FLAT"
@@ -259,9 +265,9 @@ def test_resolution_for_other_series_is_ignored(tmp_path):
     store = PredictionLogStore(tmp_path)
     store.append_many([_pending_record(bar_index=10)])
     assert store.resolve_pending(symbol="ETHUSDT", interval="1m",
-                                 outcomes={10: "UP"}) == 0
+                                 outcomes={1_200_000: "UP"}) == 0
     assert store.resolve_pending(symbol="BTCUSDT", interval="1m",
-                                 outcomes={11: "UP"}) == 0
+                                 outcomes={1_260_000: "UP"}) == 0
     assert store.status()["pending"] == 1
 
 
@@ -269,7 +275,7 @@ def test_prediction_keys_dedup_source(tmp_path):
     store = PredictionLogStore(tmp_path)
     store.append_many([_pending_record(bar_index=10)])
     keys = store.prediction_keys("BTCUSDT", "1m")
-    assert (10, 5, "logistic") in keys
+    assert (1_200_000, 5, "logistic") in keys
     assert store.prediction_keys("ETHUSDT", "1m") == set()
 
 
@@ -285,7 +291,7 @@ def test_recent_predictions_merges_resolutions_and_totals(tmp_path):
                         predicted_direction="DOWN"),  # still pending
     ])
     assert store.resolve_pending(symbol="BTCUSDT", interval="1m",
-                                 outcomes={11: "DOWN"}) == 1
+                                 outcomes={660_000: "DOWN"}) == 1
 
     report = store.recent_predictions(limit=2)
     rows = report["predictions"]
@@ -457,7 +463,7 @@ def test_watched_series_are_distinct_series_from_predictions(tmp_path):
     store.append_many([_record(bar_index=1), _record(bar_index=2)])
     store.append_many([_record(bar_index=3, interval="5m", horizon_bars=15)])
     store.append_many([_pending_record(symbol="ETHUSDT", bar_index=1)])
-    store.resolve_pending(symbol="ETHUSDT", interval="1m", outcomes={1: "UP"})
+    store.resolve_pending(symbol="ETHUSDT", interval="1m", outcomes={660_000: "UP"})
     watched = store.watched_series()
     assert watched == [("BTCUSDT", "1m", 5), ("BTCUSDT", "5m", 15), ("ETHUSDT", "1m", 5)]
 
@@ -471,7 +477,7 @@ def test_recent_predictions_calibration_correction_and_family(tmp_path):
     store.append_many([
         _pending_record(bar_index=i, predicted_probability_up=0.9)
         for i in range(80)])
-    outcomes = {i: ("DOWN" if i % 5 == 0 else "UP") for i in range(80)}
+    outcomes = {600_000 + i * 60_000: ("DOWN" if i % 5 == 0 else "UP") for i in range(80)}
     assert store.resolve_pending(
         symbol="BTCUSDT", interval="1m", outcomes=outcomes) == 80
 
@@ -490,7 +496,7 @@ def test_recent_predictions_no_correction_below_evidence_floor(tmp_path):
     store.append_many([_pending_record(bar_index=i) for i in range(10)])
     assert store.resolve_pending(
         symbol="BTCUSDT", interval="1m",
-        outcomes={i: "UP" for i in range(10)}) == 10
+        outcomes={600_000 + i * 60_000: "UP" for i in range(10)}) == 10
     report = store.recent_predictions(limit=5)
     assert report["calibration_correction"] is None
     assert report["totals"]["symbols_scored"] == 1
@@ -521,7 +527,7 @@ def test_agg_sidecar_survives_restart_without_rereading(tmp_path, monkeypatch):
         _record(bar_index=11, actual_direction=None, correct=None),
         _record(bar_index=12, symbol="ETHUSDT", actual_direction=None, correct=None),
     ])
-    store.resolve_pending(symbol="BTCUSDT", interval="1m", outcomes={10: "UP"})
+    store.resolve_pending(symbol="BTCUSDT", interval="1m", outcomes={1_200_000: "UP"})
     before = (store.status(), store.per_model_stats(), store.per_symbol_stats(),
               store.latest_predictions())
     # Імітуємо протікання >2 с троттлінгу (або graceful flush перед рестартом).
@@ -621,8 +627,30 @@ def test_pooled_effective_bars_via_pending_resolution(tmp_path):
         for name in strategies
     ])
     assert store.resolve_pending(symbol="BTCUSDT", interval="1m",
-                                 outcomes={10: "UP"}) == 4
+                                 outcomes={600_000: "UP"}) == 4
     per_symbol = store.per_symbol_stats()["BTCUSDT"]
     assert per_symbol["scored"] == 4
     assert per_symbol["effective_bars"] == 1
     assert per_symbol["accuracy_ci95"] == [20.7, 100.0]  # n=1 bar, not n=4 records
+
+
+def test_resolution_survives_gap_fill_index_shift(tmp_path):
+    # RA-10 (0.2.50): pending-прогноз на свічці з часом T; потім історія
+    # "доліковує" прогалину ПЕРЕД нею — позиційний bar_index зсувається,
+    # а резолюція за bar_open_time_ms причеплюється до правильної свічки.
+    # Старий ключ за індексом більше не матчиться (міграція свідома).
+    store = PredictionLogStore(tmp_path)
+    store.append_many([_pending_record(bar_index=10, bar_open_time_ms=1_200_000)])
+    assert store.resolve_pending(symbol="BTCUSDT", interval="1m",
+                                 outcomes={10: "UP"}) == 0
+    assert store.resolve_pending(symbol="BTCUSDT", interval="1m",
+                                 outcomes={1_200_000: "UP"}) == 1
+    stats = store.per_symbol_stats()["BTCUSDT"]
+    assert stats["scored"] == 1 and stats["correct"] == 1
+    # dedup-ключ теж часовий: той самий бар під іншим позиційним номером —
+    # та сама ідентичність (gap-fill не породжує дубль).
+    from backend.app.prediction_log import prediction_dedup_key
+    shifted = _pending_record(bar_index=42, bar_open_time_ms=1_200_000)
+    assert prediction_dedup_key(shifted) == prediction_dedup_key(
+        _pending_record(bar_index=10, bar_open_time_ms=1_200_000))
+    assert store.prediction_keys("BTCUSDT", "1m") == {(1_200_000, 5, "logistic")}
