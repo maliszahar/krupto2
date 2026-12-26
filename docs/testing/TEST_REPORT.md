@@ -1,5 +1,10 @@
 # Звіт перевірки поточного зрізу
 
+## 0.2.32 — лікування помилкових серій датасету
+
+- Python 543 passed (новий тест: самоперевірка називає інтервал і монету ERROR-серії); Vitest 125 passed (автоматика не зламалася на новому порядку статусів); Node-security 35 passed; typecheck/build OK.
+
+
 ## 0.2.31 — підпапка data при виборі папки програми
 
 - Vitest 125 passed; Python 542 passed; Node-security 35 passed (асерт на перенаправлення в data); typecheck/build OK.

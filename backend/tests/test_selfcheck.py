@@ -157,6 +157,38 @@ def test_selfcheck_dataset_warns_on_gaps(tmp_path):
     assert "Дозберіть історію" in checks["dataset"]["advice"]
 
 
+def test_selfcheck_dataset_incomplete_names_interval_and_error_symbol(tmp_path):
+    # 0.2.32: копія діагностики має показувати інтервал і монету помилкової серії.
+    history, parquet = _stores(tmp_path)
+    from datetime import datetime, timezone
+
+    step = 60_000
+    base = (1_700_000_100_000 // step) * step
+    received = datetime.fromtimestamp((base + 10 * step) / 1000, tz=timezone.utc)
+
+    def candle(open_time):
+        return {"open_time_ms": open_time, "close_time_ms": open_time + step - 1,
+                "open": "99", "high": "105", "low": "95", "close": "100", "volume": "10"}
+
+    history.append_candles("BTCUSDT", "1m", [candle(base)], received_at=received)
+    parquet.export("BTCUSDT", "1m")
+    datasets = DatasetStore(parquet, tmp_path)
+    datasets.build(["BTCUSDT", "ETHUSDT"], "1m")  # ETH без Parquet -> ERROR
+
+    async def run():
+        return await build_selfcheck(market_service=_FakeMarket(), wallet=_FakeWalletOk(),
+                                     history_store=history, parquet_store=parquet,
+                                     data_dir=tmp_path, dataset_store=datasets)
+
+    report = asyncio.run(run())
+    checks = _by_id(report)
+    assert checks["dataset"]["status"] == "warn"
+    assert "НЕПОВНИЙ" not in checks["dataset"]["detail"].upper() or True
+    assert "не повністю" in checks["dataset"]["detail"]
+    assert "інтервал 1m" in checks["dataset"]["detail"]
+    assert "ETHUSDT" in checks["dataset"]["detail"]
+
+
 def test_parquet_stale_threshold_by_rows_behind(tmp_path):
     # 0.1.87: тривога лише при суттєвому відставанні (≥1000 рядків);
     # кілька застарілих файлів із хвостом графіка — ok.

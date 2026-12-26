@@ -7,7 +7,7 @@ import { api, candleSelectionMatches, fmt, type CandleSnapshot, type CoinStatist
 import { fmtPrice, formatReceivedTime, freshnessLabel, freshnessTitle, loadWorkspaceSettings, saveWorkspaceSettings, type WorkspaceSettings } from './lib/presentation';
 
 // Єдина версія інтерфейсу: футер колись лишився на 0.1.47, бо магія чисел не оновлювалася разом із бампами.
-const APP_VERSION = '0.2.31';
+const APP_VERSION = '0.2.32';
 const coins = [
   {symbol:'BTCUSDT', name:'Bitcoin', ticker:'BTC', color:'#f7931a', icon:'₿'},
   {symbol:'ETHUSDT', name:'Ethereum', ticker:'ETH', color:'#8b9eff', icon:'◆'},
@@ -606,15 +606,19 @@ export default function App() {
         let pEntries:{rows:number;rows_behind?:number}[]=[];
         try{const ps=await api.historyParquetStatus();setParquet(ps);pEntries=ps.entries.filter(entry=>entry.interval===iv);}catch{/* статус недоступний — експортуємо, як раніше */}
         const staleRows=pEntries.reduce((sum,entry)=>sum+(entry.rows_behind??0),0);
-        if(!pEntries.some(entry=>entry.rows>0)||staleRows>=1000||(isSelected&&(collected||guideParquetStale))){
+        // 0.2.32: датасет цього інтервалу з помилковими серіями — експорт
+        // примусово (інакше помилка Parquet лишається назавжди: для
+        // невибраних інтервалів експорт ішов лише за stale>=1000).
+        let dEntry:{interval:string;error_count?:number;status?:string}|null=null;
+        try{const ds=await api.historyDatasetStatus();setDataset(ds);dEntry=ds.datasets.find(item=>item.interval===iv)??null;}catch{/* статус недоступний — вирішуємо без нього */}
+        const datasetHasErrors=(dEntry?.error_count??0)>0||dEntry?.status==='INCOMPLETE'||dEntry?.status==='INVALID';
+        if(!pEntries.some(entry=>entry.rows>0)||staleRows>=1000||datasetHasErrors||(isSelected&&(collected||guideParquetStale))){
           setHistoryNote(`Автоматика · інтервал ${iv}: експортую історію в Parquet…`);
           const exportedRes=await api.historyParquetExport('ALL',iv);
           exported=true;
           void loadParquet();
           if(!exportedRes.results.length)throw new Error(`Parquet не створився для інтервалу ${iv}: немає зібраних свічок або експорт завершився без файлів`);
         }
-        let dEntry:{interval:string}|null=null;
-        try{const ds=await api.historyDatasetStatus();setDataset(ds);dEntry=ds.datasets.find(item=>item.interval===iv)??null;}catch{/* як раніше — будуємо */}
         if(!dEntry||collected||exported){
           setHistoryNote(`Автоматика · інтервал ${iv}: збираю датасет…`);
           const built=await api.historyDatasetBuild('ALL',iv);
