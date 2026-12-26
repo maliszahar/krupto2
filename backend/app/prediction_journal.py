@@ -145,6 +145,8 @@ def build_per_bar_record(report: dict, *, app_version=None) -> dict:
         "expected_calibration_error": report.get("expected_calibration_error"),
         # CAL-001 completion (0.2.11): split-half Platt report (AI1 pairs).
         "calibration_correction": copy.deepcopy(report.get("calibration_correction")),
+        # AI4 (0.2.34): підсумок відстані — у журнал прогонів поруч із записом.
+        "regression": copy.deepcopy(report.get("regression")),
         "predictions_recorded": report.get("predictions_recorded", 0),
     })
     return record

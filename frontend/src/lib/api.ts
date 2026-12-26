@@ -85,6 +85,8 @@ export type PredictionListItem = {
   bar_open_time_ms: number | null;
   predicted_direction: string | null;
   predicted_probability_up: number | null;
+  predicted_return_pct?: number | null;
+  actual_return_pct?: number | null;
   actual_direction: string | null;
   correct: boolean | null;
   resolved: boolean;
@@ -642,6 +644,8 @@ export type PerBarPredictionsReport = {
   predictions_recorded?: number;
   models?: string[];
   recorded_by_model?: Record<string, number>;
+  regression?: {scored: number; correct: number; accuracy_pct: number | null;
+               mae_return_pct: number | null; bias_pct: number | null; correlation: number | null};
   prediction_log_error?: string;
   journal?: {seq: number; record_id: string};
   journal_error?: string;
@@ -655,6 +659,8 @@ export type ModelArenaRow = {
   accuracy_ci95?: [number, number] | null;
   brier: number | null;
   log_loss?: number | null;
+  mae_return_pct?: number | null;
+  return_scored?: number;
 };
 export type ModelArenaReport = {
   models: ModelArenaRow[];

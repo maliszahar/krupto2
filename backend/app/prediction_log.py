@@ -57,15 +57,37 @@ def _prediction_shape_valid(record: dict) -> bool:
             return False
     if not _is_int(record.get("bar_index")) or record["bar_index"] < 0:
         return False
+    if record.get("predicted_direction") not in ("UP", "DOWN"):
+        return False
+    actual = record.get("actual_direction")
+    correct = record.get("correct")
+
+    def _finite_number(value) -> bool:
+        return (isinstance(value, (int, float)) and not isinstance(value, bool)
+                and math.isfinite(float(value)))
+
+    if record.get("strategy") == "regression":
+        # AI4 (0.2.34): відсоток ходу замість імовірності — чесно і без неї.
+        if record.get("predicted_probability_up") is not None:
+            return False
+        predicted_return = record.get("predicted_return_pct")
+        if not _finite_number(predicted_return):
+            return False
+        if (float(predicted_return) >= 0) != (record["predicted_direction"] == "UP"):
+            return False
+        actual_return = record.get("actual_return_pct")
+        if actual is None and correct is None:
+            return actual_return is None  # pending (resolved later)
+        if actual in ("UP", "DOWN") and isinstance(correct, bool):
+            if not _finite_number(actual_return) or float(actual_return) == 0.0:
+                return False
+            return (float(actual_return) > 0) == (actual == "UP")
+        return False
     probability = record.get("predicted_probability_up")
     if isinstance(probability, bool) or not isinstance(probability, (int, float)):
         return False
     if not 0.0 <= float(probability) <= 1.0:
         return False
-    if record.get("predicted_direction") not in ("UP", "DOWN"):
-        return False
-    actual = record.get("actual_direction")
-    correct = record.get("correct")
     if actual is None and correct is None:
         return True  # pending live prediction (resolved later)
     if actual in ("UP", "DOWN") and isinstance(correct, bool):
@@ -307,6 +329,7 @@ class PredictionLogStore:
             entry = stats.setdefault(symbol, {
                 "predictions": 0, "resolved": 0, "scored": 0,
                 "correct": 0, "pending": 0, "brier_sum": 0.0, "log_loss_sum": 0.0,
+                "prob_scored": 0, "return_scored": 0, "return_abs_error_sum": 0.0,
             })
             entry["predictions"] += 1
             resolution = resolutions.get(record["record_id"])
@@ -321,17 +344,32 @@ class PredictionLogStore:
             entry["scored"] += 1
             if source.get("correct") is True:
                 entry["correct"] += 1
-            probability = float(record.get("predicted_probability_up") or 0.0)
-            entry["brier_sum"] += (probability - (1.0 if actual == "UP" else 0.0)) ** 2
-            # COINSTATS-001 (0.2.13): per-coin log-loss, same clipping as totals.
-            clipped = min(max(probability, 1e-15), 1.0 - 1e-15)
-            entry["log_loss_sum"] += -(
-                math.log(clipped) if actual == "UP" else math.log(1.0 - clipped))
+            # AI4 записів без імовірності: у Brier/log-loss вони не входять
+            # (знаменник — лише ймовірнісні прогнози), помилка відстані — окремо.
+            raw_probability = record.get("predicted_probability_up")
+            if isinstance(raw_probability, (int, float)) and not isinstance(raw_probability, bool):
+                probability = float(raw_probability)
+                entry["prob_scored"] += 1
+                entry["brier_sum"] += (probability - (1.0 if actual == "UP" else 0.0)) ** 2
+                # COINSTATS-001 (0.2.13): per-coin log-loss, same clipping as totals.
+                clipped = min(max(probability, 1e-15), 1.0 - 1e-15)
+                entry["log_loss_sum"] += -(
+                    math.log(clipped) if actual == "UP" else math.log(1.0 - clipped))
+            raw_predicted_return = record.get("predicted_return_pct")
+            raw_actual_return = record.get("actual_return_pct")
+            if (isinstance(raw_predicted_return, (int, float)) and not isinstance(raw_predicted_return, bool)
+                    and isinstance(raw_actual_return, (int, float)) and not isinstance(raw_actual_return, bool)):
+                entry["return_scored"] += 1
+                entry["return_abs_error_sum"] += abs(float(raw_predicted_return) - float(raw_actual_return))
         for entry in stats.values():
             scored = entry["scored"]
             entry["accuracy_pct"] = round(100.0 * entry["correct"] / scored, 2) if scored else None
-            entry["brier"] = round(entry.pop("brier_sum") / scored, 4) if scored else None
-            entry["log_loss"] = round(entry.pop("log_loss_sum") / scored, 4) if scored else None
+            prob_scored = entry.pop("prob_scored")
+            entry["brier"] = round(entry.pop("brier_sum") / prob_scored, 4) if prob_scored else None
+            entry["log_loss"] = round(entry.pop("log_loss_sum") / prob_scored, 4) if prob_scored else None
+            entry["mae_return_pct"] = (
+                round(entry.pop("return_abs_error_sum") / entry["return_scored"], 4)
+                if entry["return_scored"] else None)
             # STAT-003 (0.1.108): точність без довірчого інтервалу — неповна цифра.
             entry["accuracy_ci95"] = wilson_ci95_pct(entry["correct"], scored)
         return stats
@@ -341,7 +379,7 @@ class PredictionLogStore:
 
         Same honesty rules as ``per_symbol_stats`` (FLAT resolves but does
         not score), grouped by the model that made the forecast across
-        ALL recorded coins — «хто краще вгадує» among AI1/AI2/AI3.
+        ALL recorded coins — «хто краще вгадує» among AI1–AI4 (AI4: відсоток ходу).
         """
         with self._lock:
             records, _invalid = self._read_records()
@@ -360,6 +398,7 @@ class PredictionLogStore:
                 "predictions": 0, "resolved": 0, "scored": 0,
                 "correct": 0, "pending": 0, "brier_sum": 0.0,
                 "log_loss_sum": 0.0, "symbols": set(), "model_version": None,
+                "prob_scored": 0, "return_scored": 0, "return_abs_error_sum": 0.0,
             })
             entry["predictions"] += 1
             entry["model_version"] = record.get("model_version")
@@ -378,17 +417,30 @@ class PredictionLogStore:
             entry["scored"] += 1
             if source.get("correct") is True:
                 entry["correct"] += 1
-            probability = float(record.get("predicted_probability_up") or 0.0)
-            entry["brier_sum"] += (probability - (1.0 if actual == "UP" else 0.0)) ** 2
-            clipped = min(max(probability, 1e-15), 1.0 - 1e-15)
-            entry["log_loss_sum"] += -(
-                math.log(clipped) if actual == "UP" else math.log(1.0 - clipped))
+            raw_probability = record.get("predicted_probability_up")
+            if isinstance(raw_probability, (int, float)) and not isinstance(raw_probability, bool):
+                probability = float(raw_probability)
+                entry["prob_scored"] += 1
+                entry["brier_sum"] += (probability - (1.0 if actual == "UP" else 0.0)) ** 2
+                clipped = min(max(probability, 1e-15), 1.0 - 1e-15)
+                entry["log_loss_sum"] += -(
+                    math.log(clipped) if actual == "UP" else math.log(1.0 - clipped))
+            raw_predicted_return = record.get("predicted_return_pct")
+            raw_actual_return = record.get("actual_return_pct")
+            if (isinstance(raw_predicted_return, (int, float)) and not isinstance(raw_predicted_return, bool)
+                    and isinstance(raw_actual_return, (int, float)) and not isinstance(raw_actual_return, bool)):
+                entry["return_scored"] += 1
+                entry["return_abs_error_sum"] += abs(float(raw_predicted_return) - float(raw_actual_return))
         for entry in stats.values():
             scored = entry["scored"]
             entry["accuracy_pct"] = round(100.0 * entry["correct"] / scored, 2) if scored else None
             entry["accuracy_ci95"] = wilson_ci95_pct(entry["correct"], scored)
-            entry["brier"] = round(entry.pop("brier_sum") / scored, 4) if scored else None
-            entry["log_loss"] = round(entry.pop("log_loss_sum") / scored, 4) if scored else None
+            prob_scored = entry.pop("prob_scored")
+            entry["brier"] = round(entry.pop("brier_sum") / prob_scored, 4) if prob_scored else None
+            entry["log_loss"] = round(entry.pop("log_loss_sum") / prob_scored, 4) if prob_scored else None
+            entry["mae_return_pct"] = (
+                round(entry.pop("return_abs_error_sum") / entry["return_scored"], 4)
+                if entry["return_scored"] else None)
             entry["coins"] = len(entry.pop("symbols"))
         return stats
 
@@ -439,7 +491,7 @@ class PredictionLogStore:
             if record.get("kind") == "resolution":
                 resolutions[record["prediction_record_id"]] = record
         totals = {"count": 0, "pending": 0, "resolved": 0, "scored": 0,
-                  "correct": 0, "brier_sum": 0.0, "log_loss_sum": 0.0}
+                  "correct": 0, "brier_sum": 0.0, "log_loss_sum": 0.0, "prob_scored": 0}
         # CAL-001 (0.1.109): reliability bins over SCORED predictions only —
         # what the model said vs how often price really rose, out of sample.
         bins = [{"count": 0, "predicted_sum": 0.0, "up_count": 0} for _ in range(10)]
@@ -463,21 +515,24 @@ class PredictionLogStore:
                     totals["scored"] += 1
                     if correct is True:
                         totals["correct"] += 1
-                    probability = float(record.get("predicted_probability_up") or 0.0)
-                    scored_pairs.append((probability, 1 if actual == "UP" else 0))
                     if isinstance(record.get("symbol"), str):
                         scored_symbols.add(record["symbol"])
-                    totals["brier_sum"] += (
-                        probability - (1.0 if actual == "UP" else 0.0)) ** 2
-                    clipped = min(max(probability, 1e-15), 1.0 - 1e-15)
-                    totals["log_loss_sum"] += -(
-                        math.log(clipped) if actual == "UP"
-                        else math.log(1.0 - clipped))
-                    bin_index = min(9, max(0, int(probability * 10)))
-                    bins[bin_index]["count"] += 1
-                    bins[bin_index]["predicted_sum"] += probability
-                    if actual == "UP":
-                        bins[bin_index]["up_count"] += 1
+                    raw_probability = record.get("predicted_probability_up")
+                    if isinstance(raw_probability, (int, float)) and not isinstance(raw_probability, bool):
+                        probability = float(raw_probability)
+                        totals["prob_scored"] += 1
+                        scored_pairs.append((probability, 1 if actual == "UP" else 0))
+                        totals["brier_sum"] += (
+                            probability - (1.0 if actual == "UP" else 0.0)) ** 2
+                        clipped = min(max(probability, 1e-15), 1.0 - 1e-15)
+                        totals["log_loss_sum"] += -(
+                            math.log(clipped) if actual == "UP"
+                            else math.log(1.0 - clipped))
+                        bin_index = min(9, max(0, int(probability * 10)))
+                        bins[bin_index]["count"] += 1
+                        bins[bin_index]["predicted_sum"] += probability
+                        if actual == "UP":
+                            bins[bin_index]["up_count"] += 1
             else:
                 totals["pending"] += 1
             indexed_rows.append((position, {
@@ -489,6 +544,8 @@ class PredictionLogStore:
                 "bar_open_time_ms": record.get("bar_open_time_ms"),
                 "predicted_direction": record.get("predicted_direction"),
                 "predicted_probability_up": record.get("predicted_probability_up"),
+                "predicted_return_pct": record.get("predicted_return_pct"),
+                "actual_return_pct": record.get("actual_return_pct"),
                 "actual_direction": actual,
                 "correct": correct,
                 "resolved": resolved,
@@ -521,9 +578,10 @@ class PredictionLogStore:
                 "accuracy_ci95_adjusted": adjusted_ci95_pct(
                     totals["correct"], scored, len(scored_symbols)),
                 "symbols_scored": len(scored_symbols),
-                "brier": round(totals["brier_sum"] / scored, 4) if scored else None,
-                "log_loss": (round(totals["log_loss_sum"] / scored, 4)
-                             if scored else None),
+                "brier": (round(totals["brier_sum"] / totals["prob_scored"], 4)
+                          if totals["prob_scored"] else None),
+                "log_loss": (round(totals["log_loss_sum"] / totals["prob_scored"], 4)
+                             if totals["prob_scored"] else None),
             },
             "reliability": [
                 {

@@ -1,5 +1,10 @@
 # Звіт перевірки поточного зрізу
 
+## 0.2.34 — AI4 регресія відстані
+
+- Python 559 passed (нові: ridge вчиться знаковому % ходу, відмова на пропусках, fallback на середнє; запис AI4 у журналі та його валідація; MAE арени; Brier монет/підсумків не розріджується записами без імовірності); Vitest 125 passed (арена з рядком AI4); Node-security 35 passed; typecheck/build OK.
+
+
 ## 0.2.33 — SKIPPED-серії датасету
 
 - Python 545 passed (нові: відсутній Parquet у ALL = SKIPPED без INCOMPLETE; самоперевірка показує виключену монету як ok; INCOMPLETE-тест переведено на справжнє пошкодження); Vitest 125 passed; Node-security 35 passed; typecheck/build OK.

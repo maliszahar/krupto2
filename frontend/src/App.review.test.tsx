@@ -898,8 +898,8 @@ describe('0.1.62 topbar cleanup, sidebar settings/logs, auto dataset rebuild', (
     await act(async () => { logsButton.click(); });
     const area = container.querySelector<HTMLTextAreaElement>('.logs-text')!;
     expect(area).toBeTruthy();
-    expect(area.value).toContain('Версія: 0.2.33');
-    expect(container.querySelector('footer.footer')?.textContent).toContain('0.2.33'); // футер без застарілої 0.1.47
+    expect(area.value).toContain('Версія: 0.2.34');
+    expect(container.querySelector('footer.footer')?.textContent).toContain('0.2.34'); // футер без застарілої 0.1.47
     expect(area.value).toContain('Самоперевірка:');
     const copyButton = [...container.querySelectorAll<HTMLButtonElement>('button')]
       .find(button => button.textContent?.includes('Копіювати діагностику'))!;
@@ -2051,6 +2051,10 @@ describe('0.1.106 forecasts page (PRED-002 list)', () => {
         {strategy: 'knn', model_version: 'knn-stdlib-v1', predictions: 258,
          resolved: 258, scored: 258, correct: 140, pending: 0, coins: 1,
          accuracy_pct: 54.26, accuracy_ci95: [48.1, 60.2], brier: 0.26, log_loss: 0.71},
+        {strategy: 'regression', model_version: 'ridge-return-stdlib-v1', predictions: 258,
+         resolved: 258, scored: 258, correct: 150, pending: 0, coins: 1,
+         accuracy_pct: 58.14, accuracy_ci95: [52.0, 64.0], brier: null, log_loss: null,
+         mae_return_pct: 0.42, return_scored: 258},
       ],
     } as never);
     await renderApp();
@@ -2058,6 +2062,9 @@ describe('0.1.106 forecasts page (PRED-002 list)', () => {
     expect(container.textContent).toContain('Арена моделей — хто краще вгадує');
     expect(container.textContent).toContain('AI2 · Forest (дерева)');
     expect(container.textContent).toContain('AI3 · k-NN (сусіди)');
+    expect(container.textContent).toContain('AI4 · Відстань (% ходу)');
+    expect(container.textContent).toContain('ПОМИЛКА ВІДСТАНІ');
+    expect(container.textContent).toContain('0.42%');
     expect(container.textContent).toContain('★ найточніша');
     expect(container.textContent).toContain('Попереду AI2 · Forest (дерева)');
     expect(container.textContent).toContain('85.27% (80.4–89.2%)');

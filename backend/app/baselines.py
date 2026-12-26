@@ -65,6 +65,8 @@ from .forest import predict_proba as _forest_proba
 from .knn import MODEL_VERSION as KNN_MODEL_VERSION
 from .knn import predict_proba as _knn_proba
 from .knn import train_knn
+from .ridge import MODEL_VERSION as REGRESSION_MODEL_VERSION
+from .ridge import predict_return_pct, train_ridge
 from .prediction_log import MODEL_VERSION as LOGISTIC_MODEL_VERSION
 from .labels import (
     DEFAULT_SL_MULT,
@@ -284,6 +286,31 @@ def _calibration(prob_pairs: list, bins: int = 10) -> dict | None:
         "bins_count": len(rows),
         "expected_calibration_error": round(ece, 4),
         "bins": rows,
+    }
+
+
+def _regression_summary(pairs: list[tuple[float, float]], correct: int) -> dict:
+    """AI4 distance accounting over (predicted %, actual %) pairs (0.2.34)."""
+    if not pairs:
+        return {"scored": 0, "correct": 0, "accuracy_pct": None,
+                "mae_return_pct": None, "bias_pct": None, "correlation": None}
+    scored = len(pairs)
+    mae = sum(abs(p - a) for p, a in pairs) / scored
+    bias = sum(p - a for p, a in pairs) / scored
+    mean_p = sum(p for p, _a in pairs) / scored
+    mean_a = sum(a for _p, a in pairs) / scored
+    numerator = sum((p - mean_p) * (a - mean_a) for p, a in pairs)
+    denominator = math.sqrt(
+        sum((p - mean_p) ** 2 for p, _a in pairs)
+        * sum((a - mean_a) ** 2 for _p, a in pairs))
+    correlation = round(numerator / denominator, 4) if denominator > 0 else None
+    return {
+        "scored": scored,
+        "correct": correct,
+        "accuracy_pct": round(100.0 * correct / scored, 2),
+        "mae_return_pct": round(mae, 4),
+        "bias_pct": round(bias, 4),
+        "correlation": correlation,
     }
 
 
@@ -619,6 +646,9 @@ def evaluate_columns_per_bar(columns: dict, *, horizon: int = 5, test_fraction: 
     AI-арена (0.1.110): the same train/test bars are judged by AI1
     logistic, AI2 forest and AI3 k-NN; the report summary stays AI1's,
     but every model gets its own log records (strategy-tagged).
+    AI4 (0.2.34): ridge regression on the same rows answers the other
+    question — the expected signed move in percent over the horizon —
+    with its own record (predicted/actual return %, no probability).
 
     Same chronological discipline as the single-split evaluator: the
     model trains only on the train part (embargo ``horizon`` before the
@@ -647,6 +677,31 @@ def evaluate_columns_per_bar(columns: dict, *, horizon: int = 5, test_fraction: 
         ("forest", FOREST_MODEL_VERSION, _forest_proba, train_forest(train_rows)),
         ("knn", KNN_MODEL_VERSION, _knn_proba, train_knn(train_rows)),
     )
+    # AI4 (0.2.34): той самий тренувальний шматок, ціль — не знак, а
+    # відсоток ходу за горизонт. Закриття беремо з тих самих колонок.
+    raw_closes = columns.get("close") or []
+    closes: list[float] = []
+    closes_ok = True
+    for value in raw_closes:
+        try:
+            closes.append(float(value))
+        except (TypeError, ValueError):
+            closes_ok = False
+            break
+
+    def _actual_return_pct(bar_index: int) -> float | None:
+        if (not closes_ok or bar_index < 0 or bar_index + horizon >= len(closes)
+                or closes[bar_index] <= 0):
+            return None
+        return (closes[bar_index + horizon] / closes[bar_index] - 1.0) * 100.0
+
+    regression_train_rows = [
+        (feats, pct) for _i, feats, _a in train
+        if (pct := _actual_return_pct(_i)) is not None
+    ]
+    regression_model = train_ridge(regression_train_rows)
+    regression_pairs: list[tuple[float, float]] = []
+    regression_correct = 0
     open_times = columns.get("open_time_ms") or []
     predictions: list[dict] = []
     correct = 0
@@ -654,6 +709,7 @@ def evaluate_columns_per_bar(columns: dict, *, horizon: int = 5, test_fraction: 
     prob_pairs: list[tuple[float, int]] = []
     skipped = 0
     recorded_by_model: dict[str, int] = {name: 0 for name, _v, _f, _m in specs}
+    recorded_by_model["regression"] = 0
     for index, feats, actual in test:
         open_time = None
         if 0 <= index < len(open_times):
@@ -686,13 +742,37 @@ def evaluate_columns_per_bar(columns: dict, *, horizon: int = 5, test_fraction: 
                 "actual_direction": "UP" if actual == 1 else "DOWN",
                 "correct": is_correct,
             })
+        # AI4: очікуваний рух у % (зі знаком). Напрям — знак прогнозу;
+        # ймовірності тут немає і вона не вигадується.
+        predicted_pct = predict_return_pct(regression_model, feats)
+        actual_pct = _actual_return_pct(index)
+        if predicted_pct is not None and actual_pct is not None:
+            regression_up = predicted_pct >= 0
+            regression_is_correct = regression_up == (actual == 1)
+            if regression_is_correct:
+                regression_correct += 1
+            regression_pairs.append((predicted_pct, actual_pct))
+            recorded_by_model["regression"] += 1
+            predictions.append({
+                "strategy": "regression",
+                "model_version": REGRESSION_MODEL_VERSION,
+                "bar_index": index,
+                "bar_open_time_ms": open_time,
+                "predicted_probability_up": None,
+                "predicted_direction": "UP" if regression_up else "DOWN",
+                "predicted_return_pct": round(predicted_pct, 6),
+                "actual_direction": "UP" if actual == 1 else "DOWN",
+                "actual_return_pct": round(actual_pct, 6),
+                "correct": regression_is_correct,
+            })
     calibration = _calibration(prob_pairs)
-    # Підсумок звіту — за AI1 (logistic); predictions арени ширші втричі.
+    # Підсумок звіту — за AI1 (logistic); записи арени ширші на AI4.
     scored = len(prob_pairs)
     return {
         "mode": "per_bar_predictions",
         "strategy": "logistic",
-        "models": [name for name, _v, _f, _m in specs],
+        "models": [name for name, _v, _f, _m in specs] + ["regression"],
+        "regression": _regression_summary(regression_pairs, regression_correct),
         "recorded_by_model": recorded_by_model,
         "horizon_bars": horizon,
         "rows_total": n,

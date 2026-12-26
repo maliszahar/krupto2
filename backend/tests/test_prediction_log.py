@@ -67,6 +67,83 @@ def test_malformed_records_are_rejected(tmp_path, overrides):
     assert not store.path.exists()
 
 
+def _regression_record(**overrides):
+    record = _record(strategy="regression", model_version="ridge-return-stdlib-v1",
+                     predicted_probability_up=None, predicted_direction="UP",
+                     actual_direction="UP", correct=True,
+                     predicted_return_pct=0.8, actual_return_pct=1.2)
+    record.update(overrides)
+    return record
+
+
+def test_regression_record_shape_is_accepted(tmp_path):
+    # AI4 (0.2.34): відсоток ходу замість імовірності — валідний запис журналу.
+    store = PredictionLogStore(tmp_path)
+    stored = store.append_many([_regression_record(bar_index=1)])
+    assert stored == 1
+    assert store.status() == {"count": 1, "pending": 0, "invalid_lines": 0}
+
+
+@pytest.mark.parametrize("overrides", [
+    {"predicted_probability_up": 0.7},                    # AI4 імовірності не має
+    {"predicted_return_pct": None},                       # відсоток обов'язковий
+    {"predicted_return_pct": -0.8},                       # мінус суперечить UP
+    {"predicted_direction": "DOWN"},                      # плюс суперечить DOWN
+    {"actual_return_pct": None},                          # вирішений запис: факт потрібен
+    {"actual_return_pct": -1.2},                          # факт суперечить UP
+    {"actual_direction": None, "correct": None},          # pending без actual_return нижче окремо
+])
+def test_malformed_regression_records_are_rejected(tmp_path, overrides):
+    store = PredictionLogStore(tmp_path)
+    record = _regression_record(**overrides)
+    if overrides.get("actual_direction") is None and "actual_return_pct" not in overrides:
+        record["actual_return_pct"] = 1.2  # pending не може нести факт
+    with pytest.raises(PredictionLogError):
+        store.append_many([record])
+    assert not store.path.exists()
+
+
+def test_regression_pending_record_is_accepted(tmp_path):
+    store = PredictionLogStore(tmp_path)
+    pending = _regression_record(actual_direction=None, correct=None,
+                                 actual_return_pct=None)
+    # None-поле факту прибираємо так, як це робить live-шлях у майбутньому:
+    # запис прийнятний і з відсутнім ключем.
+    assert store.append_many([pending]) == 1
+
+
+def test_regression_stats_mae_and_brier_not_diluted(tmp_path):
+    # AI4 не має імовірності: Brier монети/моделі рахується ЛИШЕ за
+    # ймовірнісними записами AI1–AI3, а помилка відстані — окремий MAE %.
+    store = PredictionLogStore(tmp_path)
+    store.append_many([
+        _record(bar_index=1, predicted_probability_up=0.7,
+                actual_direction="UP", correct=True),
+        _regression_record(bar_index=2, predicted_return_pct=0.8, actual_return_pct=1.2),
+        _regression_record(bar_index=3, predicted_direction="DOWN",
+                           predicted_return_pct=-0.5, actual_direction="UP",
+                           actual_return_pct=0.5, correct=False),
+    ])
+    per_model = store.per_model_stats()["regression"]
+    assert per_model["scored"] == 2
+    assert per_model["correct"] == 1
+    assert per_model["accuracy_pct"] == 50.0
+    assert per_model["brier"] is None
+    assert per_model["log_loss"] is None
+    assert per_model["mae_return_pct"] == 0.7  # (|0.8-1.2| + |-0.5-0.5|) / 2
+    per_symbol = store.per_symbol_stats()["BTCUSDT"]
+    assert per_symbol["scored"] == 3
+    assert per_symbol["brier"] == 0.09  # лише AI1 (0.7 проти UP), без AI4-нуля
+    assert per_symbol["mae_return_pct"] == 0.7
+    recent = store.recent_predictions(limit=10)
+    assert recent["totals"]["scored"] == 3
+    assert recent["totals"]["brier"] == 0.09
+    regression_rows = [r for r in recent["predictions"] if r["strategy"] == "regression"]
+    assert len(regression_rows) == 2
+    assert regression_rows[0]["predicted_return_pct"] == -0.5
+    assert regression_rows[0]["actual_return_pct"] == 0.5
+
+
 def test_tampered_line_is_detected_and_blocks_append(tmp_path):
     store = PredictionLogStore(tmp_path)
     store.append_many([_record()])
