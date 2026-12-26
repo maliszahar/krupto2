@@ -105,9 +105,10 @@ def _history_check(history_store) -> dict:
     limit = history_store.disk_limit_bytes
     if limit and status["total_bytes"] / limit > 0.9:
         pct = round(status["total_bytes"] / limit * 100)
+        limit_mb = limit / 1024 / 1024
         return _check("history", "Історія свічок", "warn",
-                      f"Історія ціла ({status['total_candles']} свічок, {mb:.1f} МБ), але займає {pct}% від ліміту диска.",
-                      "Місце закінчується: нові добори можуть відхилятися. Звільніть місце на диску.")
+                      f"Історія ціла ({status['total_candles']} свічок, {mb:.1f} МБ), але займає {pct}% від внутрішнього ліміту історії програми ({limit_mb:.0f} МБ). Це НЕ ліміт вашого диска.",
+                      "Місце на диску тут ні до чого: ліміт — запобіжник програми від надмірного розбухання історії. Нові добори понад нього можуть відхилятися; якщо бачите це знову — надішліть скріншот розробнику, ліміт підніметься.")
     return _check("history", "Історія свічок", "ok",
                   f"Історія ціла: {status['total_candles']:,} свічок, {mb:.1f} МБ.")
 

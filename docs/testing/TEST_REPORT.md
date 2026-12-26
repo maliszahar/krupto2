@@ -1,5 +1,10 @@
 # Звіт перевірки поточного зрізу
 
+## 0.2.27 — ліміт історії 8 ГБ + чесний текст попередження
+
+- Python 541 passed (тести історії/Parquet із явними малими лімітами не зачеплені); Vitest 124 passed; Node-security 35 passed; typecheck/build OK.
+
+
 ## 0.2.26 — підпис інтервалу 3m
 
 - Vitest 124 passed; Python 541 passed; Node-security 35 passed; typecheck/build OK.

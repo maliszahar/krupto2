@@ -7,7 +7,7 @@ import { api, candleSelectionMatches, fmt, type CandleSnapshot, type CoinStatist
 import { fmtPrice, formatReceivedTime, freshnessLabel, freshnessTitle, loadWorkspaceSettings, saveWorkspaceSettings, type WorkspaceSettings } from './lib/presentation';
 
 // Єдина версія інтерфейсу: футер колись лишився на 0.1.47, бо магія чисел не оновлювалася разом із бампами.
-const APP_VERSION = '0.2.26';
+const APP_VERSION = '0.2.27';
 const coins = [
   {symbol:'BTCUSDT', name:'Bitcoin', ticker:'BTC', color:'#f7931a', icon:'₿'},
   {symbol:'ETHUSDT', name:'Ethereum', ticker:'ETH', color:'#8b9eff', icon:'◆'},
@@ -37,8 +37,8 @@ const menuItems = [
     ['Стан системи',Cpu,'Стан комп’ютера та підключення Binance, історія, Parquet, датасет і самоперевірка.'],
   ]},
 ] as const;
-const intervals = ['1m','3m','5m','15m','1h','4h','1d']; // 0.2.25: додано 3m (запит користувача)
-const intervalLabels:Record<string,string> = {'1m':'1хв','3m':'3хв','5m':'5хв','15m':'15хв','1h':'1год','4h':'4год','1d':'1д'};
+const intervals = ['1m','3m','5m','15m','1h']; // 0.2.25: додано 3m; 0.2.27: прибрано 4h/1d (запит користувача)
+const intervalLabels:Record<string,string> = {'1m':'1хв','3m':'3хв','5m':'5хв','15m':'15хв','1h':'1год'};
 type Connection = 'loading'|'connected'|'degraded'|'disconnected';
 
 function money(value:string|undefined, digits=2) { return value ? `${fmt(value,digits)} USDT` : '—'; }
@@ -66,7 +66,7 @@ export default function App() {
     menuItems.flatMap(section=>section.items.map(item=>item[0])),
   ));
   const [activeSymbol,setActiveSymbol]=useState(savedSettings?.symbol ?? 'BTCUSDT');
-  const [interval,setIntervalValue]=useState(savedSettings?.interval ?? '1m');
+  const [interval,setIntervalValue]=useState(savedSettings?.interval && intervals.includes(savedSettings.interval) ? savedSettings.interval : '1m'); // 0.2.27: старий вибір 4h/1d не лишає висячого інтервалу
   const [prices,setPrices]=useState<Record<string,Price>>({});
   const [candleResult,setCandleResult]=useState<{symbol:string;interval:string;data:CandleSnapshot;receivedAt:Date}|null>(null);
   const [candleError,setCandleError]=useState<{key:string;message:string}|null>(null);
