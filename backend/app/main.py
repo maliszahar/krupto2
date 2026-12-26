@@ -114,6 +114,7 @@ from .dataset import DatasetError, DatasetStore
 from .parquet_store import ParquetError, ParquetStore
 from .selfcheck import build_selfcheck
 from .storage import perform_cleanup, storage_report
+from .notifications import STORE as _notification_store
 from .limit_orders import (CANCELLED as LIMIT_CANCELLED, FILLED as LIMIT_FILLED,
                            PLACED as LIMIT_PLACED, REJECTED as LIMIT_REJECTED,
                            LimitOrderError, LimitOrderStore, limit_order_payload,
@@ -231,7 +232,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         await service.client.close()
 
 
-app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.5.0", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.6.0", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
 logger = logging.getLogger(__name__)
 
@@ -474,7 +475,48 @@ def _wallet_payload(snapshot: SpotWalletSnapshot) -> dict:
     }
 
 
+def _notify(level: str, category: str, title: str, detail: str = "", *,
+            dedup_key: str | None = None, dedup_window_s: float = 60.0) -> None:
+    """NOTIFY-001 (0.6.0): записати сповіщення; ніколи не ламає торгові шляхи."""
+    try:
+        _notification_store.emit(level, category, title, detail,
+                                 dedup_key=dedup_key, dedup_window_s=dedup_window_s)
+    except Exception:
+        pass
+
+
+def _notify_trade(result: PaperTradeResult) -> None:
+    """Успішне виконання → success-сповіщення (усі шляхи йдуть через _trade_payload)."""
+    key = result.idempotency_key or ""
+    if key.startswith("limit-"):
+        category = "limit"
+    elif key.startswith("protective-"):
+        category = "protective"
+    elif key.startswith("paper-cycle:"):
+        category = "cycle"
+    else:
+        category = "trade"
+    word = "Куплено" if result.side == "BUY" else "Продано"
+    _notify("success", category, f"{word} {result.symbol}",
+            f"{format(result.quantity, 'f')} за {format(result.price, 'f')} USDT "
+            f"· комісія {format(result.fee_usdt, 'f')} USDT",
+            dedup_key=key or None, dedup_window_s=120.0)
+
+
+def _notify_execution_error(key: str, exc: BaseException) -> None:
+    """Ручне виконання впало → error-сповіщення; цикл звітує сам (його ключі пропускаємо)."""
+    if key.startswith("paper-cycle:"):
+        return
+    if isinstance(exc, HTTPException) and exc.status_code == 422:
+        return  # помилка форми — інтерфейс покаже її без звуку
+    detail = str(getattr(exc, "detail", "") or exc)[:300]
+    _notify("error", "trade", "Угоду не виконано", detail,
+            dedup_key=f"exec-error:{key}", dedup_window_s=120.0)
+
+
 def _trade_payload(result: PaperTradeResult) -> dict:
+    if not result.replayed:
+        _notify_trade(result)
     return {
         "side": result.side,
         "symbol": result.symbol,
@@ -965,6 +1007,22 @@ async def system_selfcheck():
                 _environment_paths(default_data_dir()))}),
         data_dir=default_data_dir(),
     )
+
+
+@app.get("/api/notifications")
+async def notifications_list(after_id: int = 0, limit: int = 50):
+    """NOTIFY-001 (0.6.0): кільце сповіщень для polling інтерфейсу (тостів/звуку)."""
+    return _notification_store.list_after(after_id, max(1, min(limit, 200)))
+
+
+@app.post("/api/notifications/test")
+async def notifications_test():
+    """NOTIFY-001: тестове сповіщення для перевірки каналу та звуку в UI."""
+    item = _notification_store.emit(
+        "info", "system", "Тестове сповіщення",
+        "Так виглядатимуть сповіщення програми (розділ «Налаштування» → «Сповіщення»).",
+        dedup_key=f"test-{uuid4().hex}")
+    return item
 
 
 @app.get("/api/system/storage")
@@ -2268,6 +2326,7 @@ async def _execute_buy(symbol: str, amount: Decimal, key: str, *,
         return result_payload
     except Exception as exc:
         _order_transition(order, OrderState.REJECTED, _reject_reason(exc))
+        _notify_execution_error(key, exc)  # NOTIFY-001 (0.6.0)
         raise
 
 
@@ -2330,6 +2389,7 @@ async def _execute_sell(symbol: str, quantity: Decimal, key: str) -> dict:
         return payload
     except Exception as exc:
         _order_transition(order, OrderState.REJECTED, _reject_reason(exc))
+        _notify_execution_error(key, exc)  # NOTIFY-001 (0.6.0)
         raise
 
 
@@ -2551,6 +2611,13 @@ async def _paper_cycle_once() -> dict:
             decision["action"] = "ERROR"
             decision["reason_code"] = "EXECUTION_ERROR"
             decision["detail"] = str(exc)[:300]
+        if decision["action"] in ("BLOCKED", "ERROR"):
+            # NOTIFY-001 (0.6.0): цикл голосно каже про блокування; dedup за
+            # символом+причиною (10 хв) — без щомилинного спаму звуком.
+            _notify("warn" if decision["action"] == "BLOCKED" else "error", "cycle",
+                    f"Цикл: {decision['action']} {symbol}", decision["detail"],
+                    dedup_key=f"cycle-block:{symbol}:{decision['reason_code']}",
+                    dedup_window_s=600.0)
         entry["reason_code"] = decision["reason_code"]
         entry["action"] = decision["action"]
         funnel_entries.append(entry)
@@ -3116,6 +3183,9 @@ async def _evaluate_limit_orders_locked() -> dict:
                     failed.append({"id": order.id, "symbol": order.symbol,
                                    "detail": "Виконання відхилено, але стан ордера не збережено."})
                     continue
+                _notify("warn", "limit", f"Лімітний ордер відхилено: {order.symbol}",
+                        str(exc.detail), dedup_key=f"limit-rejected:{order.id}",
+                        dedup_window_s=300.0)
                 rejected.append({"order": limit_order_payload(updated), "detail": str(exc.detail)})
             continue
         except (WalletError, OSError) as exc:

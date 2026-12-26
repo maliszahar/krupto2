@@ -52,6 +52,8 @@ vi.mock('./lib/api', async importOriginal => {
       walletLimitOrderCreate: vi.fn(),
       walletLimitOrderCancel: vi.fn(),
       walletLimitOrdersEvaluate: vi.fn(),
+      notifications: vi.fn(),
+      notificationsTest: vi.fn(),
       protectiveStatus: vi.fn(),
     },
   };
@@ -178,6 +180,8 @@ beforeEach(() => {
   });
   mockedApi.walletLimitOrders.mockResolvedValue({ orders: [], mode: 'PAPER_ONLY' } as never);
   mockedApi.walletLimitOrdersEvaluate.mockResolvedValue({ executed: [], failed: [], rejected: [], mode: 'PAPER_ONLY' } as never);
+  mockedApi.notifications.mockResolvedValue({ items: [], latest_id: 0 } as never);
+  mockedApi.notificationsTest.mockResolvedValue({ id: 1, ts: '2026-12-24T10:00:00+00:00', level: 'info', category: 'system', title: 'Тестове сповіщення', detail: '' } as never);
   mockedApi.systemStorage.mockResolvedValue({
     budget_bytes: 8589934592, used_bytes: 2097152, budget_used_pct: 0.0,
     free_bytes: 100000000000, min_free_bytes: 1073741824, reserve_ok: true,
@@ -966,8 +970,8 @@ describe('0.1.62 topbar cleanup, sidebar settings/logs, auto dataset rebuild', (
     await act(async () => { logsButton.click(); });
     const area = container.querySelector<HTMLTextAreaElement>('.logs-text')!;
     expect(area).toBeTruthy();
-    expect(area.value).toContain('Версія: 0.5.0');
-    expect(container.querySelector('footer.footer')?.textContent).toContain('0.5.0'); // футер без застарілої 0.1.47
+    expect(area.value).toContain('Версія: 0.6.0');
+    expect(container.querySelector('footer.footer')?.textContent).toContain('0.6.0'); // футер без застарілої 0.1.47
     expect(area.value).toContain('Самоперевірка:');
     const copyButton = [...container.querySelectorAll<HTMLButtonElement>('button')]
       .find(button => button.textContent?.includes('Копіювати діагностику'))!;
@@ -2292,5 +2296,48 @@ describe('STOR-001 storage control (disk budget, reserve, guarded cleanup)', () 
     await act(async () => { button.click(); });
     expect(mockedApi.systemStorageCleanup).toHaveBeenCalledWith({apply: true, include_unpinned_parquet: false});
     expect(container.textContent).toContain('Прибрано файлів: 1 · звільнено 512 Б');
+  });
+});
+
+
+describe('NOTIFY-001 settings + toasts (sound notifications)', () => {
+  const notifyItem = {
+    id: 7, ts: '2026-12-24T10:00:00+00:00', level: 'success', category: 'trade',
+    title: 'Куплено BTCUSDT', detail: '0.01 за 100000 USDT · комісія 0.1 USDT',
+  };
+
+  it('shows a toast from the immediate poll and dismisses it', async () => {
+    mockedApi.notifications.mockResolvedValue({ items: [notifyItem], latest_id: 7 } as never);
+    await renderApp();
+    expect(container.textContent).toContain('Куплено BTCUSDT');
+    expect(container.textContent).toContain('комісія 0.1 USDT');
+    const close = [...container.querySelectorAll<HTMLButtonElement>('button')]
+      .find(button => button.getAttribute('aria-label') === 'Закрити сповіщення');
+    expect(close).toBeTruthy();
+    await act(async () => { close!.click(); });
+    expect(container.textContent).not.toContain('Куплено BTCUSDT');
+  });
+
+  it('persists enable/sound toggles in settings (localStorage)', async () => {
+    localStorage.setItem('crypto-ai-scalper.notifications.v1', JSON.stringify({enabled: true, sound: true, minLevel: 'all'}));
+    await renderApp();
+    const navButton = [...container.querySelectorAll<HTMLButtonElement>('button')]
+      .find(button => button.className.includes('nav-item') && button.textContent?.includes('Налаштування'))!;
+    await act(async () => { navButton.click(); });
+    expect(container.textContent).toContain('Показувати сповіщення про угоди та події');
+    const labelWith = (text: string) => [...container.querySelectorAll('label')]
+      .find(label => label.textContent?.includes(text))!;
+    const soundInput = labelWith('Звук сповіщень').querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+    expect(soundInput.checked).toBe(true);
+    await act(async () => { soundInput.click(); });
+    const savedAfterSound = JSON.parse(localStorage.getItem('crypto-ai-scalper.notifications.v1') ?? '{}');
+    expect(savedAfterSound.sound).toBe(false);
+    expect(savedAfterSound.enabled).toBe(true);
+
+    const enabledInput = labelWith('Показувати сповіщення').querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+    await act(async () => { enabledInput.click(); });
+    const savedAfterDisable = JSON.parse(localStorage.getItem('crypto-ai-scalper.notifications.v1') ?? '{}');
+    expect(savedAfterDisable.enabled).toBe(false);
+    expect(soundInput.disabled).toBe(true);
   });
 });

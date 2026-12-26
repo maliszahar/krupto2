@@ -962,6 +962,11 @@ async function post<T>(path: string, body: unknown): Promise<T> {
   if (!contentType.includes('application/json')) throw new Error('Локальний сервер даних недоступний. Запустіть програму через START.bat.');
   return await response.json() as T;
 }
+// NOTIFY-001 (0.6.0): сповіщення програми (тосты + звук на фронтенді).
+export type NotificationItem = {
+  id: number; ts: string; level: string; category: string; title: string; detail: string;
+};
+export type NotificationsReport = { items: NotificationItem[]; latest_id: number };
 // 0.5.0: лімітні ордери гаманця (стояння → maker-виконання за лімітною ціною).
 export type LimitOrder = {
   id: string; symbol: string; side: string; limit_price: string;
@@ -1020,6 +1025,8 @@ export const api = {
   walletLimitOrderCancel: (orderId: string) =>
     post<LimitOrder>(`/api/wallet/limit-orders/${orderId}/cancel`, {}),
   walletLimitOrdersEvaluate: () => post<LimitOrderEvaluation>('/api/wallet/limit-orders/evaluate', {}),
+  notifications: (afterId: number) => get<NotificationsReport>(`/api/notifications?after_id=${afterId}`),
+  notificationsTest: () => post<NotificationItem>('/api/notifications/test', {}),
   riskStatus: () => get<RiskStatus>('/api/risk/status'),
   riskSettings: (riskPerTradePct:string, dailyLossLimitPct:string, maxDrawdownPct:string, maxPositions:number, minQuoteVolume24h:string, correlationThreshold:string, maxCorrelatedPositions:number) =>
     post<RiskStatus>('/api/risk/settings', {risk_per_trade_pct: riskPerTradePct, daily_loss_limit_pct: dailyLossLimitPct, max_drawdown_pct: maxDrawdownPct, max_positions: maxPositions, min_quote_volume_24h: minQuoteVolume24h, correlation_threshold: correlationThreshold, max_correlated_positions: maxCorrelatedPositions}),

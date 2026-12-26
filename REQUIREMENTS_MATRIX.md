@@ -17,7 +17,7 @@
 | DATA-001 | P0 / 02 | Показати received-with-unknown-event-time/stale/unavailable | TESTED | API/UI відокремлюють локальний receive time від невідомого event time; live integration UNVERIFIED |
 | DATA-002 | P0 / 02 | UTC timestamps і Kyiv display | IMPLEMENTED | API ISO UTC; UI Kyiv clock |
 | SYS-003 | P0 / 01 | Показувати системні ресурси без вигаданого GPU | IMPLEMENTED | psutil CPU/RAM/диск; `nvidia-smi` GPU + VRAM використано/усього (МБ і %) у панелі системи та шапці (0.1.79); без NVIDIA — чесне «Не перевірено» |
-| TEST-001 | P0 / 01–03 | API, security, market і ledger tests | TESTED | Linux sandbox (0.5.0): backend/tests 640 passed; Vitest 130 + Node 35 passed; typecheck/build passed; див. docs/testing/TEST_REPORT.md |
+| TEST-001 | P0 / 01–03 | API, security, market і ledger tests | TESTED | Linux sandbox (0.6.0): backend/tests 646 passed; Vitest 132 + Node 35 passed; typecheck/build passed; див. docs/testing/TEST_REPORT.md |
 | WIN-001 | P0 / 01 | Подвійне натискання SETUP/START/DIAGNOSTICS на Windows | IMPLEMENTED | scripts/*.bat; фізично на Windows не перевірено |
 | LEDGER-001 | P0 / 03 | Double-entry Decimal ledger з exact balances і rebuild | TESTED | Fraction-oracle regressions cover signed balances under precision 8/28; 27 ledger tests pass; Windows target UNVERIFIED |
 | FEE-001 | P0 / 04 | Spot/Futures maker/taker і BNB | IN_PROGRESS | Fee Engine підключено до paper Market угод гаманця (0.1.17, комісія в USDT за умовними §17 параметрами); Golden Cases 01–09 проходять; оплата в BNB, Futures/funding і перевірені тарифи відсутні |
@@ -88,7 +88,7 @@
 | RESEARCH-002 | P2 / 22 | Лабораторія має жорсткі CPU/RAM/VRAM/disk/time caps | DEFERRED | — |
 | REC-001 | P0 / 14,24 | Аварійне відновлення блокує новий вхід до звірки | TESTED | `backend/app/recovery.py` + гейт у `_execute_buy` (0.2.15): стартова звірка, блок 409 `[RECONCILIATION_REQUIRED]` до чистого вердикту; сирота захисного ордера/цілісність гаманця — блок, пошкоджені рядки журналів — попередження; продажі не гейтяться; `backend/tests/test_recovery.py` |
 | REC-002 | P0 / 24 | Узгоджені backup/restore, SQLite WAL врахований | TESTED | Снепшоти журналу перед/після кожної зміни з ротацією останніх 20 (AUD-09, 0.1.40); `restore_from_snapshot`: перевірка копії (audit+snapshot) → страхувальна копія → заміна → reopen; API GET/POST + allowlist + UI у гаманці; тести roundtrip/tamper. Windows — USER PROVIDED попереду |
-| NOTIFY-001 | P1 / 23 | Сповіщення мають пріоритет/тихий режим/anti-spam | DEFERRED | — |
+| NOTIFY-001 | P1 / 23 | Сповіщення мають пріоритет/тихий режим/anti-spam | TESTED | `backend/app/notifications.py` (0.6.0): RAM-кільце 200 подій, рівні info/success/warn/error, серверний anti-spam (дедуп за ключем у вікні); емісія з `_trade_payload` (усі виконання, replay мовчить), помилок виконань, BLOCKED-рішень циклу й відхилень лімітів; GET /api/notifications polling + POST /test; UI: тости, WebAudio-звук за рівнем, налаштування enabled/sound/minLevel у «Налаштування» (тихий режим); `backend/tests/test_notifications.py` |
 | EXPORT-001 | P3 / 23 | CSV/JSON/PDF реальні й симуляційні записи розділені | DEFERRED | — |
 | FINACCT-001 | P3 / 23 | Ручний реальний облік не змішується з paper PnL | DEFERRED | — |
 | DOC-002 | P0 / усі | Наступна сесія продовжує за state/next task, не з нуля | IMPLEMENTED | Наявні handoff файли |
@@ -118,5 +118,5 @@
 Підсумок нижче генерується та перевіряється `scripts/check_requirements.py`; не редагуйте його вручну.
 
 <!-- generated-requirements-summary:start -->
-**Згенеровано перевіркою:** 101 унікальних ID. IMPLEMENTED 16; TESTED 46; IN_PROGRESS 17; NOT_STARTED 0; DEFERRED 18; BLOCKED 2; VERIFIED 2.
+**Згенеровано перевіркою:** 101 унікальних ID. IMPLEMENTED 16; TESTED 47; IN_PROGRESS 17; NOT_STARTED 0; DEFERRED 17; BLOCKED 2; VERIFIED 2.
 <!-- generated-requirements-summary:end -->

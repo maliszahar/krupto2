@@ -3,11 +3,11 @@ import { Activity, AlertCircle, BookOpen, Check, CircleHelp, Cpu, Crosshair, Ext
 import { MarketChart } from './components/MarketChart';
 import { WalletPanel } from './components/WalletPanel';
 import { TradeHistoryPanel } from './components/TradeHistoryPanel';
-import { api, candleSelectionMatches, fmt, type CandleSnapshot, type CoinStatistics, type HistoryDatasetStatus, type HistoryParquetStatus, type HistoryStatus, type Price, type PredictionJournalStatus, type ModelArenaReport, type ExperimentRegistryReport, type ResourceProfileInfo, type InstrumentInfo, type InstrumentRegistryStatus, type PredictionListReport, type ProtectiveOrderInfo, type ScannerPeriod, type ScannerReport, type UniverseTicker, type WalletStatus, type SelfCheckItem, type SelfCheckReport, type StorageReport, type SystemStatus, type Universe } from './lib/api';
+import { api, candleSelectionMatches, fmt, type CandleSnapshot, type CoinStatistics, type HistoryDatasetStatus, type HistoryParquetStatus, type HistoryStatus, type Price, type PredictionJournalStatus, type ModelArenaReport, type ExperimentRegistryReport, type ResourceProfileInfo, type InstrumentInfo, type InstrumentRegistryStatus, type PredictionListReport, type ProtectiveOrderInfo, type ScannerPeriod, type ScannerReport, type UniverseTicker, type WalletStatus, type SelfCheckItem, type SelfCheckReport, type NotificationItem, type StorageReport, type SystemStatus, type Universe } from './lib/api';
 import { fmtPrice, formatReceivedTime, freshnessLabel, freshnessTitle, loadWorkspaceSettings, saveWorkspaceSettings, type WorkspaceSettings } from './lib/presentation';
 
 // Єдина версія інтерфейсу: футер колись лишився на 0.1.47, бо магія чисел не оновлювалася разом із бампами.
-const APP_VERSION = '0.5.0';
+const APP_VERSION = '0.6.0';
 const coins = [
   {symbol:'BTCUSDT', name:'Bitcoin', ticker:'BTC', color:'#f7931a', icon:'₿'},
   {symbol:'ETHUSDT', name:'Ethereum', ticker:'ETH', color:'#8b9eff', icon:'◆'},
@@ -56,6 +56,60 @@ function fmtBytes(bytes:number|null|undefined) {
   if(bytes>=1024**3)return `${(bytes/1024**3).toFixed(1)} ГБ`;
   if(bytes>=1024**2)return `${(bytes/1024**2).toFixed(1)} МБ`;
   return `${bytes} Б`;
+}
+// NOTIFY-001 (0.6.0): налаштування сповіщень — localStorage, як keep-awake.
+type NotificationSettings = { enabled: boolean; sound: boolean; minLevel: 'all' | 'important' };
+const NOTIFY_SETTINGS_KEY = 'crypto-ai-scalper.notifications.v1';
+function loadNotificationSettings(): NotificationSettings {
+  const fallback: NotificationSettings = {enabled: true, sound: true, minLevel: 'all'};
+  try {
+    const raw = JSON.parse(localStorage.getItem(NOTIFY_SETTINGS_KEY) ?? 'null') as Partial<NotificationSettings> | null;
+    if (!raw) return fallback;
+    return {
+      enabled: raw.enabled !== false,
+      sound: raw.sound !== false,
+      minLevel: raw.minLevel === 'important' ? 'important' : 'all',
+    };
+  } catch { return fallback; }
+}
+let notifyAudioCtx: AudioContext | null = null;
+function playNotificationSound(level: string) {
+  try {
+    const Ctor = window.AudioContext
+      || (window as unknown as {webkitAudioContext?: typeof AudioContext}).webkitAudioContext;
+    if (!Ctor) return;
+    if (!notifyAudioCtx) notifyAudioCtx = new Ctor();
+    const ctx = notifyAudioCtx;
+    if (ctx.state === 'suspended') void ctx.resume();
+    const tones = level === 'error' ? [220, 174] : level === 'warn' ? [330] : level === 'success' ? [523, 784] : [440];
+    let at = ctx.currentTime;
+    for (const freq of tones) {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.value = freq;
+      gain.gain.setValueAtTime(0.0001, at);
+      gain.gain.exponentialRampToValueAtTime(0.12, at + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, at + 0.22);
+      osc.connect(gain).connect(ctx.destination);
+      osc.start(at);
+      osc.stop(at + 0.25);
+      at += 0.18;
+    }
+  } catch { /* звук — допоміжний канал: недоступний AudioContext нічого не ламає */ }
+}
+function NotifyToast({item, onClose}: {item: NotificationItem; onClose: (id: number) => void}) {
+  useEffect(() => {
+    const timer = window.setTimeout(() => onClose(item.id), item.level === 'error' ? 20000 : 9000);
+    return () => window.clearTimeout(timer);
+  }, [item.id, item.level, onClose]);
+  return (
+    <div className={`notify-toast ${item.level}`} role="status">
+      <span className="notify-dot" aria-hidden="true"/>
+      <div className="notify-body"><b>{item.title}</b>{item.detail && <small>{item.detail}</small>}</div>
+      <button type="button" className="notify-close" aria-label="Закрити сповіщення" onClick={() => onClose(item.id)}>×</button>
+    </div>
+  );
 }
 function KyivClock() {
   const [now,setNow]=useState(new Date());
@@ -118,6 +172,9 @@ export default function App() {
   const [selfcheckBusy,setSelfcheckBusy]=useState(false);
   const [selfcheckCountdown,setSelfcheckCountdown]=useState(30);
   const [keepAwake,setKeepAwake]=useState(()=>{try{return localStorage.getItem('crypto-ai-scalper.keep-awake.v1')==='1'}catch{return false}});
+  const [notifySettings,setNotifySettings]=useState<NotificationSettings>(loadNotificationSettings);
+  const [toasts,setToasts]=useState<NotificationItem[]>([]);
+  const [notifyTestNote,setNotifyTestNote]=useState('');
   const [historyNote,setHistoryNote]=useState<string|null>(null);
   const [historyFailed,setHistoryFailed]=useState<string[]>([]);
   const [historyProgress,setHistoryProgress]=useState<{done:number;total:number;interval:string}|null>(null); // 0.2.29: інтервал у підписі прогону
@@ -322,6 +379,50 @@ export default function App() {
   const collectParquet=async()=>{setParquetBusy(true);setHistoryNote(null);try{const histInterval=HISTORY_INTERVALS.includes(interval)?interval:'1m';const data=await api.historyParquetExport('ALL',histInterval);const rows=data.results.reduce((sum,item)=>sum+item.rows,0);setHistoryNote(`Експортовано в Parquet (${histInterval}): ${data.results.length} файлів, ${rows.toLocaleString('en-US')} рядків.${data.skipped.length?` Пропущено без свічок: ${data.skipped.length}.`:''}${data.failed.length?` Не вдалося (${data.failed.length}): ${data.failed.slice(0,8).map(item=>item.symbol).join(', ')}${data.failed.length>8?'…':''}.`:''}`);void loadParquet()}catch(cause){setHistoryNote(cause instanceof Error&&cause.message?cause.message:'Не вдалося експортувати в Parquet. Потрібно один раз запустити SETUP.bat (встановлює pyarrow) і перезапустити програму.')}finally{setParquetBusy(false)}};
   const applyKeepAwake=(enabled:boolean)=>{try{localStorage.setItem('crypto-ai-scalper.keep-awake.v1',enabled?'1':'0')}catch{};window.marketApi?.setKeepAwake?.(enabled)?.catch(()=>{})};
   useEffect(()=>{if(keepAwake)applyKeepAwake(true)},[]); // blocker не переживає перезапуск програми
+  // NOTIFY-001 (0.6.0): polling сповіщень кожні 5 с; курсор рухається завжди
+  // (вимкнені сповіщення не накопичують беклог на ввімкнення), показ/звук —
+  // лише за налаштуваннями (enabled, minLevel, sound).
+  const notifySettingsRef=useRef(notifySettings);
+  useEffect(()=>{notifySettingsRef.current=notifySettings},[notifySettings]);
+  const notifyLastIdRef=useRef(0);
+  const showNotifications=(items: NotificationItem[])=>{
+    const settings=notifySettingsRef.current;
+    if(!settings.enabled)return;
+    const fresh=items.filter(item=>settings.minLevel==='all'||item.level==='warn'||item.level==='error');
+    if(fresh.length===0)return;
+    setToasts(prev=>[...prev,...fresh].slice(-5));
+    if(settings.sound)for(const item of fresh.slice(-3))playNotificationSound(item.level);
+  };
+  const closeToast=useCallback((id:number)=>setToasts(prev=>prev.filter(item=>item.id!==id)),[]);
+  useEffect(()=>{
+    let cancelled=false;
+    const poll=async()=>{
+      try{
+        const report=await api.notifications(notifyLastIdRef.current);
+        if(cancelled)return;
+        notifyLastIdRef.current=report.latest_id;
+        showNotifications(report.items);
+      }catch{/* наступний poll повторить */}
+    };
+    void poll();
+    const timer=window.setInterval(()=>void poll(),5000);
+    return ()=>{cancelled=true;window.clearInterval(timer)};
+  },[]);
+  const updateNotifySettings=(patch: Partial<NotificationSettings>)=>{
+    setNotifySettings(prev=>{
+      const next={...prev,...patch};
+      try{localStorage.setItem(NOTIFY_SETTINGS_KEY,JSON.stringify(next))}catch{}
+      return next;
+    });
+  };
+  const sendTestNotification=async()=>{
+    try{
+      const item=await api.notificationsTest();
+      notifyLastIdRef.current=Math.max(notifyLastIdRef.current,item.id);
+      showNotifications([item]);
+      setNotifyTestNote('Надіслано. Якщо сповіщення вимкнені вище — воно не покажеться, але канал працює.');
+    }catch{setNotifyTestNote('Не вдалося надіслати тестове сповіщення — спробуйте ще раз.')}
+  };
   const toggleKeepAwake=(enabled:boolean)=>{setKeepAwake(enabled);applyKeepAwake(enabled)};
   // 0.2.30: папка даних програми (запит користувача — дані на F: біля програми,
   // а не в AppData на C:). Поточний шлях/IPC дає оболонка; перенесення робить
@@ -957,7 +1058,7 @@ export default function App() {
     </section>
   );
   const settingsPanel=(
-<div className="panel settings-panel"><div className="panel-head compact"><div><h2>Налаштування</h2><p>Параметри програми</p></div></div><label className="keep-awake-row has-tooltip" data-tooltip="Під час довгого навчання моделей ПК не засне сам, але екран може гаснути. Вимкнеться саме при закритті програми."><input type="checkbox" checked={keepAwake} onChange={event=>toggleKeepAwake(event.target.checked)}/> Не давати ПК засинати (екран може гаснути)</label><div className="data-dir-block"><b>Папка даних програми</b><span>Зараз дані лежать тут: <b>{dataDirInfo?.current??system?.data_dir??'—'}</b>{dataDirInfo?` (${dataDirInfo.source==='pointer'?'папка біля програми':dataDirInfo.source==='env'?'задано змінною середовища':'стандартна папка AppData'})`:''}</span><small>Тут зберігаються історія свічок, Parquet, датасети, журнали прогнозів і гаманець. Можна тримати дані в папці програми (на тому самому диску, що й програма) або обрати іншу папку: програма зупинить сервер, скопіює та перевірить дані й перезапуститься. Стара папка не видаляється — лишається резервною копією.</small><span><button type="button" disabled={dataDirBusy||!dataDirInfo||dataDirInfo.current===dataDirInfo.programDataDir} onClick={()=>void migrateDataDir('program')}>Дані — у папці програми</button><button type="button" disabled={dataDirBusy} onClick={()=>void migrateDataDir('custom')}>Обрати іншу папку…</button>{dataDirInfo?.source==='pointer'&&<button type="button" disabled={dataDirBusy} onClick={()=>void migrateDataDir('default')}>Повернути стандартну папку (AppData)</button>}</span>{dataDirBusy&&<small>Перенесення… програма може ненадовго зависнути — іде копіювання даних.</small>}{dataDirNote&&<small>{dataDirNote}</small>}</div><p className="settings-note">Підготовка даних для аналізу та самоперевірка комп’ютера — на сторінці «Стан системи». Інші налаштування з’являтимуться в наступних етапах разом із можливостями, до яких вони належать.</p></div>
+<div className="panel settings-panel"><div className="panel-head compact"><div><h2>Налаштування</h2><p>Параметри програми</p></div></div><label className="keep-awake-row has-tooltip" data-tooltip="Під час довгого навчання моделей ПК не засне сам, але екран може гаснути. Вимкнеться саме при закритті програми."><input type="checkbox" checked={keepAwake} onChange={event=>toggleKeepAwake(event.target.checked)}/> Не давати ПК засинати (екран може гаснути)</label><div className="data-dir-block"><b>Сповіщення</b><label className="keep-awake-row has-tooltip" data-tooltip="Сповіщення показуються поверх програми, коли щось відбувається: виконання угоди, спрацювання захисного чи лімітного ордера, блокування циклу. Вимкнення тут миттєве; серверне кільце подій при цьому просто перестає показуватися."><input type="checkbox" checked={notifySettings.enabled} onChange={event=>updateNotifySettings({enabled:event.target.checked})}/> Показувати сповіщення про угоди та події</label><label className="keep-awake-row"><input type="checkbox" checked={notifySettings.sound} disabled={!notifySettings.enabled} onChange={event=>updateNotifySettings({sound:event.target.checked})}/> Звук сповіщень</label><label className="keep-awake-row">Рівень важливості <select aria-label="Рівень важливості сповіщень" value={notifySettings.minLevel} disabled={!notifySettings.enabled} onChange={event=>updateNotifySettings({minLevel:event.target.value as NotificationSettings['minLevel']})}><option value="all">Усі події</option><option value="important">Тільки попередження та помилки</option></select></label><span><button type="button" onClick={()=>playNotificationSound('success')}>Перевірити звук</button><button type="button" onClick={()=>void sendTestNotification()}>Надіслати тестове сповіщення</button></span><small>Однакові події за хвилину не повторюються (anti-spam на сервері): звук не лунатиме серією. Тости зникають самі (звичайні — за 9 с, помилки — за 20 с) або хрестиком.</small>{notifyTestNote&&<small>{notifyTestNote}</small>}</div><div className="data-dir-block"><b>Папка даних програми</b><span>Зараз дані лежать тут: <b>{dataDirInfo?.current??system?.data_dir??'—'}</b>{dataDirInfo?` (${dataDirInfo.source==='pointer'?'папка біля програми':dataDirInfo.source==='env'?'задано змінною середовища':'стандартна папка AppData'})`:''}</span><small>Тут зберігаються історія свічок, Parquet, датасети, журнали прогнозів і гаманець. Можна тримати дані в папці програми (на тому самому диску, що й програма) або обрати іншу папку: програма зупинить сервер, скопіює та перевірить дані й перезапуститься. Стара папка не видаляється — лишається резервною копією.</small><span><button type="button" disabled={dataDirBusy||!dataDirInfo||dataDirInfo.current===dataDirInfo.programDataDir} onClick={()=>void migrateDataDir('program')}>Дані — у папці програми</button><button type="button" disabled={dataDirBusy} onClick={()=>void migrateDataDir('custom')}>Обрати іншу папку…</button>{dataDirInfo?.source==='pointer'&&<button type="button" disabled={dataDirBusy} onClick={()=>void migrateDataDir('default')}>Повернути стандартну папку (AppData)</button>}</span>{dataDirBusy&&<small>Перенесення… програма може ненадовго зависнути — іде копіювання даних.</small>}{dataDirNote&&<small>{dataDirNote}</small>}</div><p className="settings-note">Підготовка даних для аналізу та самоперевірка комп’ютера — на сторінці «Стан системи». Інші налаштування з’являтимуться в наступних етапах разом із можливостями, до яких вони належать.</p></div>
   );
   // 0.2.24: тонка лінія процесу + бейдж процесу, поки йде будь-яка важка/фонова задача; 0.2.28: бейдж перейменовано на «ЗАГРУЗКА» за запитом користувача
   // (скарга користувача: під час завантаження/рахунку «Стан системи» світилося «ГОТОВО»).
@@ -967,7 +1068,7 @@ export default function App() {
   );
   // «Готово» = дані зібрано й немає критичних помилок; warn-дрібниці (1 застарілий файл) статус не тримають (0.1.72).
   const dataReady=guideDatasetReady&&connection==='connected'&&!history?.last_error&&!parquet?.last_error&&!universe?.error&&!(selfcheck?.checks.some(item=>item.status==='error'));
-  return <div className="app-shell">
+  return <div className="app-shell"><div className="notify-stack" aria-live="polite">{toasts.map(item=><NotifyToast key={item.id} item={item} onClose={closeToast}/>)}</div>
     <aside className={`sidebar ${sidebarOpen?'':'collapsed'}`}>
       <div className="brand"><div className="brand-mark"><Activity size={19}/></div>{sidebarOpen&&<div className="brand-copy"><b>CRYPTO<span>AI</span></b><small>SCALPER PRO 2 Z</small><span className="brand-clock" title="Поточний час (Київ)"><KyivClock/></span></div>}<button className="sidebar-toggle has-tooltip" data-tooltip={sidebarOpen?'Згорнути меню: лишити тільки значки.':'Розгорнути меню з назвами розділів.'} onClick={()=>setSidebarOpen(!sidebarOpen)} aria-label={sidebarOpen?'Згорнути меню':'Розгорнути меню'}><Menu size={17}/></button></div>
       <div className="demo-indicator"><span className="pulse-dot"/>{sidebarOpen&&<><span>РЕЖИМ СПОСТЕРЕЖЕННЯ</span><CircleHelp size={14} onClick={()=>setHelp(true)}/></>}</div>

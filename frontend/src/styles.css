@@ -160,3 +160,12 @@
 
 /* 0.1.79: до першого звіту самоперевірки — нейтральне «перевіряємо…» без жовтого/червоного */
 .selfcheck-overall.pending{color:#7e8ba0}
+.notify-stack{position:fixed;top:14px;right:14px;z-index:1200;display:flex;flex-direction:column;gap:8px;width:min(340px,calc(100vw - 28px))}
+.notify-toast{display:flex;gap:9px;align-items:flex-start;background:#131c29;border:1px solid #2a3a50;border-left:4px solid #4c78b4;border-radius:10px;padding:10px 12px;box-shadow:0 10px 28px rgba(0,0,0,.45);color:#dbe6f2}
+.notify-toast.success{border-left-color:#3fae6a}.notify-toast.warn{border-left-color:#e0a63c}.notify-toast.error{border-left-color:#e05252}
+.notify-dot{width:9px;height:9px;border-radius:50%;background:#4c78b4;margin-top:4px;flex:none}
+.notify-toast.success .notify-dot{background:#3fae6a}.notify-toast.warn .notify-dot{background:#e0a63c}.notify-toast.error .notify-dot{background:#e05252}
+.notify-body{display:flex;flex-direction:column;gap:2px;min-width:0;flex:1}
+.notify-body b{font-size:12px}.notify-body small{font-size:11px;color:#9fb0c3;line-height:1.45}
+.notify-close{background:none;border:0;color:#8190a4;font-size:16px;line-height:1;cursor:pointer;padding:0 2px}
+.notify-close:hover{color:#fff}
