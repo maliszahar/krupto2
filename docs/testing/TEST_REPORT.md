@@ -5,6 +5,10 @@
 
 
 
+## 0.2.43 — unavailable-пари в самоперевірці датасету
+
+- Python 578 passed (новий тест: DEGRADED-датасет + SKIPPED SNDKBUSDT у маніфесті + позначка unavailable → warn лишається через прогалини, але примітка про пару — «це нормально, дій не треба», без «виключено без Parquet»); Vitest 127 passed; Node-security 35 passed; typecheck/build OK.
+
 ## 0.2.42 — автозапуск тренування
 
 - Python 577 passed; Vitest 127 passed (новий тест: на старті фронт сам викликає масовий прогін для 1m/3m/5m/15m/1h і пише підсумок «Автозапуск тренування завершено»); Node-security 35 passed; typecheck/build OK.

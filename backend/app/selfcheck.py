@@ -184,7 +184,7 @@ def _disk_check(data_dir: Path) -> dict:
                   f"Вільно {free_gb:.1f} ГБ{where} — достатньо.")
 
 
-def _dataset_check(dataset_store) -> dict:
+def _dataset_check(dataset_store, history_store=None) -> dict:
     try:
         status = dataset_store.status()
     except Exception as exc:
@@ -203,17 +203,42 @@ def _dataset_check(dataset_store) -> dict:
         counts += f", рядків із повними ознаками: {latest.get('total_feature_rows')}"
     # 0.2.33: серії без Parquet для інтервалу виключено автоматично — це
     # не помилка і не «неповний датасет», а чесна примітка в деталях.
+    # 0.2.43: пари без історії на Binance (реєстр unavailable, SNDKBUSDT)
+    # називаємо окремо і не подаємо як задачу «дозберіть історію» — вона для
+    # них нездійсненна; це стосується й старих маніфестів, де пара ще в
+    # списку SKIPPED.
     skipped_count = int(latest.get('skipped_count') or 0)
-    if skipped_count:
+    unavailable: set[str] = set()
+    interval = str(latest.get("interval") or "")
+    if history_store is not None and interval:
+        try:
+            unavailable = set(history_store.unavailable_pairs(interval))
+        except Exception:
+            unavailable = set()
+    shown = [str(item.get("symbol"))
+             for item in (latest.get("first_skipped") or [])[:3]
+             if item.get("symbol")]
+    unavailable_shown = [s for s in shown if s in unavailable]
+    other_shown = [s for s in shown if s not in unavailable]
+    all_skipped_unavailable = bool(shown) and not other_shown and skipped_count <= len(shown)
+    if skipped_count and not all_skipped_unavailable:
         counts += f", виключено без Parquet: {skipped_count}"
     skipped_note = ""
     if skipped_count:
-        names = ", ".join(str(item.get("symbol"))
-                          for item in (latest.get("first_skipped") or [])[:3]
-                          if item.get("symbol"))
-        skipped_note = (f" Автоматично виключено з датасету (немає Parquet для інтервалу): {names}."
-                        if names else
-                        " Серії без Parquet автоматично виключено з датасету.")
+        if all_skipped_unavailable:
+            skipped_note = (" Пари без історії на Binance автоматично пропускаються програмою "
+                            f"({', '.join(unavailable_shown)}) — це нормально, дій не треба.")
+        elif other_shown:
+            skipped_note = (" Автоматично виключено з датасету (немає Parquet для інтервалу): "
+                            f"{', '.join(other_shown)}.")
+            if unavailable_shown:
+                skipped_note += (f" Пари без історії на Binance автоматично пропускаються: "
+                                 f"{', '.join(unavailable_shown)}.")
+        elif unavailable_shown:
+            skipped_note = (" Серії без Parquet автоматично виключено з датасету; серед них — пари без "
+                            f"історії на Binance ({', '.join(unavailable_shown)}), їм дій не треба.")
+        else:
+            skipped_note = " Серії без Parquet автоматично виключено з датасету."
     if overall == "INVALID":
         return _check("dataset", "Датасет даних (DATA-003)", "error",
                       f"Останній датасет НЕВАЛІДНИЙ ({counts}).",
@@ -322,7 +347,7 @@ async def build_selfcheck(*, market_service, wallet, history_store, parquet_stor
                 "Кілька середовищ ділять ОДИН журнал — ізоляцію порушено!",
                 "Перевірте каталог даних програми; не запускайте кілька копій на одних даних."))
     if dataset_store is not None:
-        checks.append(await asyncio.to_thread(_dataset_check, dataset_store))
+        checks.append(await asyncio.to_thread(_dataset_check, dataset_store, history_store))
     checks.append(await asyncio.to_thread(_disk_check, Path(data_dir)))
 
     overall = ("error" if any(c["status"] == "error" for c in checks)

@@ -309,3 +309,39 @@ def test_selfcheck_universe_fallback_without_cache_still_warns(tmp_path):
     report = asyncio.run(run())
     checks = _by_id(report)
     assert checks["universe"]["status"] == "warn"
+
+
+def test_selfcheck_unavailable_skipped_pair_is_not_actionable(tmp_path):
+    # 0.2.43: пара без історії на Binance (SNDKBUSDT) у СТАРОМУ маніфесті не
+    # має лякати нездійсненною порадою «дозберіть історію» — самоперевірка
+    # звіряється з реєстром unavailable і називає пропуск нормальним.
+    history, parquet = _stores(tmp_path)
+    from datetime import datetime, timezone
+
+    step = 60_000
+    base = (1_700_000_100_000 // step) * step
+    received = datetime.fromtimestamp((base + 10 * step) / 1000, tz=timezone.utc)
+
+    def candle(open_time):
+        return {"open_time_ms": open_time, "close_time_ms": open_time + step - 1,
+                "open": "99", "high": "105", "low": "95", "close": "100", "volume": "10"}
+
+    history.append_candles("BTCUSDT", "1m",
+                           [candle(base), candle(base + 2 * step)], received_at=received)
+    parquet.export("BTCUSDT", "1m")
+    history.mark_unavailable("SNDKBUSDT", "1m", "немає споту")
+    datasets = DatasetStore(parquet, tmp_path)
+    datasets.build(["BTCUSDT", "SNDKBUSDT"], "1m")  # BTC DEGRADED (прогалина), SNDK SKIPPED
+
+    async def run():
+        return await build_selfcheck(market_service=_FakeMarket(), wallet=_FakeWalletOk(),
+                                     history_store=history, parquet_store=parquet,
+                                     data_dir=tmp_path, dataset_store=datasets)
+
+    report = asyncio.run(run())
+    checks = _by_id(report)
+    detail = checks["dataset"]["detail"]
+    assert checks["dataset"]["status"] == "warn"  # прогалина BTC лишається
+    assert "Пари без історії на Binance автоматично пропускаються" in detail
+    assert "SNDKBUSDT" in detail
+    assert "виключено без Parquet" not in detail
