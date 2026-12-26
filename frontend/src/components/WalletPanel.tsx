@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertCircle, CheckCircle2, RefreshCw, ShieldCheck, Wallet } from 'lucide-react';
-import { api, fmt, type PaperCycleStatus, type Price, type ProtectiveOrderInfo, type RecoveryStatus, type RiskCloseAllResult, type RiskStatus, type WalletSnapshotItem, type WalletStatus } from '../lib/api';
+import { api, fmt, type EnvironmentsReport, type PaperCycleStatus, type Price, type ProtectiveOrderInfo, type RecoveryStatus, type RiskCloseAllResult, type RiskStatus, type WalletSnapshotItem, type WalletStatus } from '../lib/api';
 import { fmtPrice, freshnessLabel } from '../lib/presentation';
 
 const AMOUNT_PATTERN = /^\d+(\.\d+)?$/;
@@ -43,6 +43,63 @@ function equityBasisText(basis: string): string {
 
 
 // REC-001 (0.2.15): звірка сховищ після відновлення; поки BLOCKED — нові купівлі (ручні й paper-циклу) гейт відхиляє з [RECONCILIATION_REQUIRED]. Продажі не блокуються ніколи.
+// WALLET-002 (0.2.18): ізоляція середовищ — окремі журнали Spot/Futures/BNB/Експерименти.
+// Spot лишається єдиним торговим контуром; решта ініціалізується у своїх журналах і баланс Spot не чіпає.
+function EnvironmentsSection() {
+  const [report, setReport] = useState<EnvironmentsReport | null>(null);
+  const [amounts, setAmounts] = useState<Record<string, string>>({});
+  const [error, setError] = useState<string | null>(null);
+  const [busyEnv, setBusyEnv] = useState<string | null>(null);
+  const load = useCallback(async () => {
+    try {
+      const current = await api.walletEnvironments();
+      if (current) setReport(current);
+    } catch (cause) {
+      setError(errorText(cause, 'Не вдалося прочитати середовища гаманця.'));
+    }
+  }, []);
+  useEffect(() => { void load(); }, [load]);
+  const initialize = async (name: string) => {
+    setBusyEnv(name); setError(null);
+    try { setReport(await api.walletEnvironmentInitialize(name, normalizeAmount(amounts[name] ?? ''))); }
+    catch (cause) { setError(errorText(cause, 'Ініціалізацію середовища не виконано.')); }
+    finally { setBusyEnv(null); }
+  };
+  return (
+    <div className="wallet-backups">
+      <h3>Ізоляція середовищ</h3>
+      <p className="wallet-price-hint">
+        Кожне середовище — окремий журнал: ініціалізація Futures, BNB-резерву чи
+        Експериментів не змінює баланс основного Spot-гаманця. Торгівля підключена
+        лише до Spot (Futures-симулятор відкладено), комісії досі списуються в USDT.
+      </p>
+      {error && <p className="wallet-result">{error}</p>}
+      {report?.environments.map(env => (
+        <div key={env.name}>
+          <p className="wallet-note">
+            <b>{env.label_uk}</b> — {env.initialized ? `баланс ${env.cash ?? '—'} ${env.unit}` : 'не ініціалізовано'}
+            {env.tradable ? ' · торговий контур' : ' · без угод'}
+            {env.error ? ` · помилка журналу: ${env.error}` : ''}
+          </p>
+          <p className="wallet-price-hint">{env.note_uk} Журнал: {env.ledger_file}.</p>
+          {!env.tradable && !env.initialized && (
+            <span>
+              <input type="text" inputMode="decimal" value={amounts[env.name] ?? ''}
+                     onChange={event => setAmounts(prev => ({...prev, [env.name]: event.target.value}))}
+                     aria-label={`Сума ініціалізації: ${env.label_uk} (${env.unit})`} />
+              <button type="button" className="refresh-button" disabled={busyEnv === env.name}
+                      onClick={() => void initialize(env.name)}>
+                <RefreshCw size={14} /> {busyEnv === env.name ? 'Ініціалізуємо…' : `Ініціалізувати (${env.unit})`}
+              </button>
+            </span>
+          )}
+        </div>
+      ))}
+      {report && !report.isolated && <p className="wallet-result">⚠ Журнали середовищ НЕ ізольовані — зверніться до розробника.</p>}
+    </div>
+  );
+}
+
 function RecoverySection() {
   const [status, setStatus] = useState<RecoveryStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -1066,6 +1123,7 @@ export function WalletPanel({symbols, activeSymbol, onTradeSymbolChange, onOpenC
             кожною зміною програма зберігає резервну копію журналу.
           </p>
           <RecoverySection />
+          <EnvironmentsSection />
           <PaperCycleSection />
           <div className="wallet-backups">
             <h3>Резервні копії журналу</h3>

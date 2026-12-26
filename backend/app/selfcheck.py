@@ -217,7 +217,8 @@ def _dataset_check(dataset_store) -> dict:
 
 async def build_selfcheck(*, market_service, wallet, history_store, parquet_store,
                           data_dir, dataset_store=None, recovery_state=None,
-                          resources_state=None, instruments_state=None) -> dict:
+                          resources_state=None, instruments_state=None,
+                          environments_state=None) -> dict:
     """Run all checks; the report itself never raises for a failed check."""
     checks: list[dict] = []
 
@@ -286,6 +287,17 @@ async def build_selfcheck(*, market_service, wallet, history_store, parquet_stor
                 "instruments", "Реєстр інструментів", "ok",
                 f"Відомо символів: {instruments_state.get('symbols_known')}, "
                 f"снапшотів: {instruments_state.get('snapshots')}."))
+    if environments_state is not None:  # WALLET-002 (0.2.18)
+        if environments_state.get("isolated"):
+            checks.append(_check(
+                "environments", "Ізоляція середовищ", "ok",
+                "Spot / Futures / BNB-резерв / Експерименти — окремі журнали; "
+                "торговий контур лише Spot."))
+        else:
+            checks.append(_check(
+                "environments", "Ізоляція середовищ", "error",
+                "Кілька середовищ ділять ОДИН журнал — ізоляцію порушено!",
+                "Перевірте каталог даних програми; не запускайте кілька копій на одних даних."))
     if dataset_store is not None:
         checks.append(_dataset_check(dataset_store))
     checks.append(_disk_check(Path(data_dir)))

@@ -7,7 +7,7 @@ import { api, candleSelectionMatches, fmt, type CandleSnapshot, type CoinStatist
 import { fmtPrice, formatReceivedTime, freshnessLabel, freshnessTitle, loadWorkspaceSettings, saveWorkspaceSettings, type WorkspaceSettings } from './lib/presentation';
 
 // Єдина версія інтерфейсу: футер колись лишився на 0.1.47, бо магія чисел не оновлювалася разом із бампами.
-const APP_VERSION = '0.2.17';
+const APP_VERSION = '0.2.18';
 const coins = [
   {symbol:'BTCUSDT', name:'Bitcoin', ticker:'BTC', color:'#f7931a', icon:'₿'},
   {symbol:'ETHUSDT', name:'Ethereum', ticker:'ETH', color:'#8b9eff', icon:'◆'},
@@ -79,7 +79,7 @@ export default function App() {
   const [instInfo,setInstInfo]=useState<InstrumentInfo|null>(null);
   const [instResult,setInstResult]=useState('');
   const syncInstruments=async()=>{setInstBusy(true);setInstResult('');try{const r=await api.instrumentsSync();const counts=r.diff.counts;setInstResult(`Снапшот записано: ${r.symbols} символів. Змін від попереднього снапшоту: нових лістингів ${counts.listed}, зникло з реєстру ${counts.removed}, зупинено (не TRADING) ${counts.halted}, відновлено ${counts.resumed}, змін фільтрів ${counts.filter_changes}.`);try{setInstStatus(await api.instrumentsStatus());}catch{/* статус лишається попереднім */}}catch(error){setInstResult(error instanceof Error?error.message:'Синхронізацію реєстру не вдалося виконати.');}finally{setInstBusy(false);}};
-  const lookupInstrument=async()=>{const sym=instSymbol.trim().toUpperCase();if(!sym)return;try{setInstInfo(await api.instrumentInfo(sym));setInstResult('');}catch(error){setInstInfo(null);setInstResult(error instanceof Error?error.message:'Символ не знайдено в реєстрі.');}};
+  const lookupInstrument=async()=>{const sym=instSymbol.trim().toUpperCase();if(!sym)return;if(!/^[A-Z0-9]{2,20}USDT$/.test(sym)){setInstInfo(null);setInstResult('Потрібна повна USDT-пара (напр. BTCUSDT), а не короткий тікер — реєстр інструментів шукає саме пару.');return;}try{setInstInfo(await api.instrumentInfo(sym));setInstResult('');}catch(error){setInstInfo(null);setInstResult(error instanceof Error?error.message:'Символ не знайдено в реєстрі.');}};
   const chooseResourceProfile=async(name:string)=>{try{const r=await api.systemResourcesSettings(name);setResProfile(r);setResNote(`Профіль ресурсів збережено: «${r.profiles[r.profile]?.label_uk??r.profile}».`);}catch(error){setResNote(error instanceof Error?error.message:'Не вдалося зберегти профіль ресурсів.');}};
   const [history,setHistory]=useState<HistoryStatus|null>(null);
   const [historyBusy,setHistoryBusy]=useState(false);

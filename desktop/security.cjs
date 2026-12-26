@@ -23,6 +23,7 @@ const ALLOWED_API_ROUTES = [
   new RegExp(`^/api/market/candles/${USDT_SYMBOL_SOURCE}\\?interval=(1m|3m|5m|15m|30m|1h|2h|4h|1d)&limit=([1-9]\\d|[1-4]\\d{2}|500)$`),
   /^\/api\/market\/universe$/,
   /^\/api\/wallet\/status$/,
+  /^\/api\/wallet\/environments$/, // WALLET-002 (0.2.18): ізоляція середовищ
   /^\/api\/wallet\/snapshots$/,
   /^\/api\/wallet\/trades$/,
   /^\/api\/risk\/status$/,
@@ -45,6 +46,7 @@ const ALLOWED_API_ROUTES = [
 // Жодних інших змінних маршрутів через IPC не пропускаємо.
 const ALLOWED_POST_API_ROUTES = [
   /^\/api\/wallet\/initialize$/,
+  /^\/api\/wallet\/environments\/(futures|experiment|bnb)\/initialize$/, // WALLET-002 (0.2.18)
   /^\/api\/wallet\/trades\/buy$/,
   /^\/api\/wallet\/restore$/,
   /^\/api\/wallet\/trades\/sell$/,
@@ -129,6 +131,10 @@ function isAllowedWalletPostBody(route, body) {
   const keys = Object.keys(body).sort().join(',');
   if (route === '/api/wallet/initialize') {
     return keys === 'amount_usdt' && isWalletAmount(body.amount_usdt);
+  }
+  if (/^\/api\/wallet\/environments\/(futures|experiment|bnb)\/initialize$/.test(route)) {
+    // WALLET-002 (0.2.18): лише {amount} сумою-рядком (USDT або BNB за середовищем).
+    return keys === 'amount' && isWalletAmount(body.amount);
   }
   if (route === '/api/wallet/trades/buy') {
     // Stage 06 step 2: optional stop_loss_price / take_profit_price levels.

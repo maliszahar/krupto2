@@ -225,6 +225,17 @@ export type ResourceProfileInfo = {
   background_tasks: string[]; interactive_note: string;
 };
 // INSTRUMENT-001 (0.2.17): point-in-time реєстр інструментів.
+// WALLET-002 (0.2.18): ізоляція середовищ гаманця.
+export type WalletEnvironment = {
+  name: string; label_uk: string; unit: string; tradable: boolean;
+  ledger_file: string; note_uk: string;
+  initialized: boolean; cash: string | null; positions_count: number;
+  error: string | null;
+};
+export type EnvironmentsReport = {
+  environments: WalletEnvironment[];
+  isolated: boolean; active_trading_environment: string; note: string;
+};
 export type InstrumentRegistryStatus = {
   version: string; symbols_known: number; records: number; snapshots: number;
   first_recorded_at_ms: number | null; last_recorded_at_ms: number | null; invalid_lines: number;
@@ -847,6 +858,9 @@ export const api = {
   candles: (symbol:string, interval:string) => get<CandleSnapshot>(`/api/market/candles/${symbol}?interval=${interval}&limit=90`),
   walletStatus: () => get<WalletStatus>('/api/wallet/status'),
   walletSnapshots: () => get<WalletSnapshots>('/api/wallet/snapshots'),
+  walletEnvironments: () => get<EnvironmentsReport>('/api/wallet/environments'),
+  walletEnvironmentInitialize: (env: string, amount: string) =>
+    post<EnvironmentsReport>(`/api/wallet/environments/${env}/initialize`, {amount}),
   walletRestore: (snapshot:string) => post<WalletRestoreResult>('/api/wallet/restore', {snapshot}),
   walletTrades: () => get<TradeHistory>('/api/wallet/trades'),
   walletInitialize: (amountUsdt:string) => post<WalletStatus>('/api/wallet/initialize', {amount_usdt: amountUsdt}),

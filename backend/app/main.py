@@ -63,6 +63,16 @@ from .prediction_journal import (
     build_triple_barrier_model_record,
 )
 from .recovery import reconcile as _reconcile_stores
+from .environments import (
+    ENVIRONMENT_SPECS,
+    BnbReserve,
+    EnvironmentError,
+    assert_isolated as _environments_isolated,
+    environment_paths as _environment_paths,
+    validate_amount as _validate_env_amount,
+    validate_environment_name as _validate_environment_name,
+)
+from .ledger import Ledger
 from .instruments import (
     InstrumentRegistryStore,
     diff_snapshots as _diff_instrument_snapshots,
@@ -185,7 +195,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         await service.client.close()
 
 
-app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.2.17", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.2.18", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
 logger = logging.getLogger(__name__)
 
@@ -857,6 +867,9 @@ async def system_selfcheck():
         recovery_state=await asyncio.to_thread(_recovery_verdict),
         resources_state=await asyncio.to_thread(_resources_selfcheck_state),
         instruments_state=await asyncio.to_thread(_get_instrument_registry().status),
+        environments_state=await asyncio.to_thread(
+            lambda: {"isolated": _environments_isolated(
+                _environment_paths(default_data_dir()))}),
         data_dir=default_data_dir(),
     )
 
@@ -1432,6 +1445,137 @@ async def _risk_status_payload() -> dict:
 
 class WalletRestoreRequest(BaseModel):
     snapshot: str
+
+
+# --- Ізоляція середовищ (WALLET-002, 0.2.18): Spot/Futures/BNB/експерименти ---
+# Кожне середовище — окремий журнал; Spot лишається єдиним торговим контуром.
+_env_wallets: dict[str, SpotPaperWallet] = {}
+_env_wallets_lock = threading.Lock()
+_bnb_reserve: BnbReserve | None = None
+_bnb_reserve_lock = threading.Lock()
+
+
+def _get_env_wallet(name: str) -> SpotPaperWallet:
+    """Futures/experiment wallet on its OWN ledger (spot uses _get_wallet)."""
+    if name == "spot":
+        return _get_wallet()
+    with _env_wallets_lock:
+        wallet = _env_wallets.get(name)
+        if wallet is None:
+            root = default_data_dir()
+            wallet = SpotPaperWallet(
+                Ledger(root / ENVIRONMENT_SPECS[name]["ledger_file"]),
+                root / f"snapshots-{name}")
+            _env_wallets[name] = wallet
+        return wallet
+
+
+def _get_bnb_reserve() -> BnbReserve:
+    global _bnb_reserve
+    if _bnb_reserve is None:
+        with _bnb_reserve_lock:
+            if _bnb_reserve is None:
+                _bnb_reserve = BnbReserve(
+                    Ledger(default_data_dir() / ENVIRONMENT_SPECS["bnb"]["ledger_file"]))
+    return _bnb_reserve
+
+
+def _environment_row(name: str) -> dict:
+    spec = ENVIRONMENT_SPECS[name]
+    row = {
+        "name": name,
+        "label_uk": spec["label_uk"],
+        "unit": spec["unit"],
+        "tradable": bool(spec["tradable"]),
+        "ledger_file": spec["ledger_file"],
+        "note_uk": spec["note_uk"],
+        "initialized": False,
+        "cash": None,
+        "positions_count": 0,
+        "error": None,
+    }
+    try:
+        if spec["driver"] == "bnb_reserve":
+            snap = _get_bnb_reserve().snapshot()
+            row["initialized"] = bool(snap["initialized"])
+            row["cash"] = str(snap["balance"])
+        else:
+            snap = _get_env_wallet(name).snapshot()
+            row["initialized"] = bool(snap.initialized)
+            row["cash"] = str(snap.cash)
+            row["positions_count"] = len(snap.positions)
+    except Exception as exc:  # one broken scope must not hide the others
+        row["error"] = f"{type(exc).__name__}: {exc}"[:300]
+    return row
+
+
+def _environments_payload() -> dict:
+    return {
+        "environments": [_environment_row(name) for name in ENVIRONMENT_SPECS],
+        "isolated": _environments_isolated(_environment_paths(default_data_dir())),
+        "active_trading_environment": "spot",
+        "note": ("Spot, Futures, BNB-резерв і експерименти живуть в окремих "
+                 "журналах: ініціалізація одного контуру не чіпає баланс іншого. "
+                 "Торгівля підключена лише до Spot."),
+    }
+
+
+@app.get("/api/wallet/environments")
+async def wallet_environments():
+    """WALLET-002 (0.2.18): per-environment isolation status."""
+    return await asyncio.to_thread(_environments_payload)
+
+
+@app.post("/api/wallet/environments/{env}/initialize")
+async def wallet_environment_initialize(env: str, payload: dict | None = None):
+    """WALLET-002: initialize an isolated scope (futures/experiment/bnb only)."""
+    if not isinstance(payload, dict) or set(payload) != {"amount"}:
+        raise HTTPException(
+            status_code=422,
+            detail='Тіло має бути рівно {"amount": "<сума>"}.')
+    try:
+        name = _validate_environment_name(env)
+    except EnvironmentError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if name == "spot":
+        raise HTTPException(
+            status_code=409,
+            detail=("Spot-середовище ініціалізується наявним шляхом "
+                    "POST /api/wallet/initialize; цей маршрут — лише для "
+                    "ізольованих контурів (futures/experiment/bnb)."))
+    spec = ENVIRONMENT_SPECS[name]
+    try:
+        amount = _validate_env_amount(payload.get("amount"), unit=spec["unit"])
+    except EnvironmentError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    def _initialize() -> None:
+        if spec["driver"] == "bnb_reserve":
+            reserve = _get_bnb_reserve()
+            if reserve.snapshot()["initialized"]:
+                raise HTTPException(
+                    status_code=409,
+                    detail="BNB-резерв уже ініціалізовано; повторна ініціалізація заборонена.")
+            reserve.initialize(amount)
+        else:
+            wallet = _get_env_wallet(name)
+            current = wallet.snapshot()
+            if current.initialized:
+                raise HTTPException(
+                    status_code=409,
+                    detail=(f"Середовище «{spec['label_uk']}» уже ініціалізовано "
+                            f"(баланс {current.cash} {spec['unit']})."))
+            wallet.initialize(amount)
+
+    try:
+        await asyncio.to_thread(_initialize)
+    except HTTPException:
+        raise
+    except (WalletError, OSError) as exc:
+        raise HTTPException(
+            status_code=503,
+            detail=f"Не вдалося ініціалізувати середовище {name}: {exc}") from exc
+    return await asyncio.to_thread(_environments_payload)
 
 
 @app.get("/api/wallet/snapshots")

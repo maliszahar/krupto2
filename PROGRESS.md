@@ -23,6 +23,13 @@
 - `npm run typecheck`, `npm run build`, syntax checks; живий backend у sandbox: health 200, без токена 401, ціни без доступу до Binance — чесний DISCONNECTED/UNAVAILABLE.
 - Binance live, Electron binary/runtime, Windows GUI та installer не перевірені.
 
+## 0.2.18 — WALLET-002: ізоляція середовищ гаманця
+
+- Нове ядро `environments.py`: `ENVIRONMENT_SPECS` (spot/futures/experiment — драйвери SpotPaperWallet на окремих файлах `paper-ledger.sqlite3`/`futures-ledger.sqlite3`/`experiment-ledger.sqlite3`; bnb — сирий Ledger, актив BNB, журнал `bnb-ledger.sqlite3`), `environment_paths` + `assert_isolated` (унікальність розв'язаних шляхів), строгі `validate_environment_name`/`validate_amount`, `BnbReserve` (одне відкриття, аудит балансу; комісії Spot лишаються USDT — конверсії немає).
+- `main.py`: ліниві кеші env-гаманців/BNB-резерву; `GET /api/wallet/environments` (рядок на середовище: баланс/ініціалізовано/позицій/помилка без падіння списку; прапор `isolated`); `POST /api/wallet/environments/{env}/initialize` (строге тіло `{amount}`; spot → 409 із вказівкою на наявний шлях; подвійна ініціалізація → 409). Electron: GET-шлях, POST-regex (futures|experiment|bnb), тіло `{amount}` через wallet-валідатор.
+- Selfcheck: рядок «Ізоляція середовищ» (error, якби журналі колись злилися). UI: секція «Ізоляція середовищ» у гаманці з полями сум і кнопками ініціалізації неторгових контурів; фікс дружньої помилки короткого тікера в пошуку реєстру інструментів.
+- WALLET-002 → TESTED. Тести: Python 519, Vitest 122, Node 35, build OK (sandbox).
+
 ## 0.2.17 — INSTRUMENT-001: point-in-time реєстр інструментів
 
 - Нове ядро `instruments.py`: `parse_exchange_info()` (статус/quoteAsset/PRICE_FILTER/LOT_SIZE/MIN_NOTIONAL → tick/step/min_qty/min_notional, невідоме = None), `diff_snapshots()` (listed/removed/halted/resumed/filter_changes із counts; delisting = «був у попередньому снапшоті, зник у новому» — єдина чесна інференція), `InstrumentRegistryStore` (append-only `instruments.jsonl`, `latest_as_of`/`first_seen`/`history`/`latest_snapshot`/`status`, пошкоджені рядки рахуються й пропускаються).
