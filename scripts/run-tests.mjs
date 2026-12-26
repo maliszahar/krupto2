@@ -6,7 +6,7 @@ const forwarded = process.argv.slice(2).filter(arg => arg !== '--run');
 const vitestCli = path.resolve('node_modules/vitest/vitest.mjs');
 const commands = [
   [process.execPath, [vitestCli, 'run', 'frontend/src', ...forwarded]],
-  [process.execPath, ['--test', 'test/security.test.mjs', 'test/electron-runtime.test.mjs']],
+  [process.execPath, ['--test', 'test/security.test.mjs', 'test/electron-runtime.test.mjs', 'test/keep-awake.test.mjs']],
 ];
 for (const [command, args] of commands) {
   const result = spawnSync(command, args, { stdio: 'inherit', cwd: process.cwd() });

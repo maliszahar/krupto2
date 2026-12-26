@@ -55,9 +55,15 @@ def test_ticker_spread_decimal_and_unknown_event_time():
 
 
 def test_unsupported_symbol_is_rejected():
+    # Stage 07 universe: будь-яка USDT-пара у форматі (SCAMUSDT) валідна,
+    # але невалідний формат (без суфікса USDT / USDTUSDT) відхиляється клієнтом.
     async def run():
-        with pytest.raises(ValueError, match="лише BTC"):
-            await BinancePublicClient(FakeHttp()).get_ticker("SCAMUSDT")
+        for bad in ("SCAM", "USDTUSDT", "BTC-USD", "btcusdt"):
+            with pytest.raises(ValueError, match="форматі"):
+                await BinancePublicClient(FakeHttp()).get_ticker(bad)
+        # Валідний формат проходить валідацію (далі FakeHttp відповідає).
+        value = await BinancePublicClient(FakeHttp()).get_ticker("SCAMUSDT")
+        assert value["symbol"] == "SCAMUSDT"
     asyncio.run(run())
 
 
@@ -116,7 +122,47 @@ def test_health_is_public_but_market_status_needs_session_and_has_separate_thres
         values = authorized.json()
         assert values["poll_interval_seconds"] != values["stale_after_seconds"]
         assert values["cpu_percent"] == 37.5
+        # 0.1.24: диск має total (для % зайнятості), GPU/VRAM — ключі завжди присутні.
+        assert values["disk_total_gb"] is not None
+        # 0.1.90: окремий том програми (cwd) — дані й програма можуть бути на різних дисках.
+        assert values["program_disk_total_gb"] is not None
+        assert "program_disk_drive" in values and "disk_drive" in values
+        # 0.2.30: точний шлях папки даних — щоб у налаштуваннях було видно, де дані.
+        assert values["data_dir"].endswith("Crypto AI Scalper Pro 2 Z")
+        assert "gpu_percent" in values and "vram_percent" in values
+        assert "vram_used_mb" in values and "vram_total_mb" in values
+        assert isinstance(values["gpu"], str)
     asyncio.run(run())
+
+
+def test_gpu_metrics_parses_nvidia_smi_output(monkeypatch):
+    import backend.app.main as main_module
+
+    class Completed:
+        returncode = 0
+        stdout = "NVIDIA GeForce RTX 5060 Ti, 42, 4096, 16384\n"
+
+    monkeypatch.setattr(main_module.subprocess, "run", lambda *args, **kwargs: Completed())
+    metrics = main_module._gpu_metrics()
+    assert metrics["gpu_percent"] == 42
+    assert metrics["vram_percent"] == 25  # 4096 / 16384 MiB
+    assert metrics["vram_used_mb"] == 4096
+    assert metrics["vram_total_mb"] == 16384
+    assert "5060 Ti" in metrics["gpu"]
+
+
+def test_gpu_metrics_unavailable_without_nvidia_smi(monkeypatch):
+    import backend.app.main as main_module
+
+    def boom(*args, **kwargs):
+        raise FileNotFoundError
+
+    monkeypatch.setattr(main_module.subprocess, "run", boom)
+    metrics = main_module._gpu_metrics()
+    assert metrics["gpu_percent"] is None
+    assert metrics["vram_percent"] is None
+    assert metrics["vram_used_mb"] is None
+    assert metrics["vram_total_mb"] is None
 
 
 def test_market_service_returns_recent_cache_without_claiming_freshness():
@@ -551,7 +597,7 @@ def test_prices_route_returns_aggregated_state_and_malformed_payload_is_controll
     class ValidSnapshotService:
         async def snapshot(self):
             return {"quotes": [{"symbol":"BTCUSDT","status":"TIME_UNVERIFIED"}], "status":"DEGRADED", "last_cycle_success":False}
-        async def ticker(self, symbol):
+        async def ticker(self, symbol, **_kwargs):
             raise BinanceAPIError("bad exchange value")
     monkeypatch.setattr(main_module, "service", ValidSnapshotService())
     monkeypatch.setenv("SESSION_TOKEN", "test-secret")
@@ -771,7 +817,7 @@ def test_single_ticker_route_surfaces_stale_exchange_age(monkeypatch):
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("delay_seconds, expected_status", [(3, 200), (5, 503), (7, 503)])
+@pytest.mark.parametrize("delay_seconds, expected_status", [(2, 200), (6, 503), (11, 503)])
 def test_candle_endpoint_obeys_one_budget_across_delayed_exchange_calls(
     monkeypatch, delay_seconds, expected_status,
 ):
@@ -824,11 +870,438 @@ def test_candle_endpoint_obeys_one_budget_across_delayed_exchange_calls(
             assert requested_paths == ["/api/v3/time", "/api/v3/klines"]
             assert elapsed < CANDLE_OPERATION_BUDGET_SECONDS + 0.5
         else:
-            assert "загальний бюджет 6.5 с" in response.json()["detail"]
-            assert elapsed < 8.0, "Backend error must reach Electron before its 8-second IPC timeout"
-            if delay_seconds == 7:
+            assert f"загальний бюджет {CANDLE_OPERATION_BUDGET_SECONDS:.1f} с" in response.json()["detail"]
+            assert elapsed < CANDLE_OPERATION_BUDGET_SECONDS + 1.0, "Backend error must reach Electron well before its 30-second interactive IPC timeout"
+            if delay_seconds == 11:
                 assert requested_paths == ["/api/v3/time"]
             else:
                 assert requested_paths == ["/api/v3/time", "/api/v3/klines"]
 
     asyncio.run(run())
+
+
+class _ExchangeInfoHttp(FakeHttp):
+    def __init__(self, rows):
+        super().__init__()
+        self.rows = rows
+
+    async def get(self, path, params=None, timeout=None):
+        if path.endswith("/api/v3/exchangeInfo"):
+            self.calls.append((path, params or {}))
+            return FakeResponse({"symbols": self.rows})
+        return await super().get(path, params, timeout)
+
+
+def _exchange_row(symbol, base, quote="USDT", status="TRADING", spot=True):
+    return {"symbol": symbol, "baseAsset": base, "quoteAsset": quote,
+            "status": status, "isSpotTradingAllowed": spot}
+
+
+def test_universe_discovers_all_trading_usdt_pairs_and_excludes_leverage():
+    # Включно зі щойно випущеними (місяць тому) монетами; леверидж-токени UP/DOWN — ні.
+    rows = [
+        _exchange_row("BTCUSDT", "BTC"),
+        _exchange_row("NEWCOINUSDT", "NEWCOIN"),
+        _exchange_row("BTCUPUSDT", "BTCUP"),
+        _exchange_row("ETHDOWNUSDT", "ETHDOWN"),
+        _exchange_row("HALTUSDT", "HALT", status="BREAK"),
+        _exchange_row("USDPAIR", "USDPAIR", quote="USD"),
+        _exchange_row("NONSPOTUSDT", "NONSPOT", spot=False),
+    ]
+
+    async def run():
+        client = BinancePublicClient(_ExchangeInfoHttp(rows))
+        symbols = await client.get_universe_symbols()
+        assert symbols == ("BTCUSDT", "NEWCOINUSDT")
+
+    asyncio.run(run())
+
+
+def test_service_universe_falls_back_to_featured_five_when_binance_down():
+    class DownClient:
+        async def get_universe_symbols(self):
+            raise BinanceAPIError("down")
+
+    async def run():
+        service = MarketService(DownClient())
+        result = await service.universe()
+        assert result["source"] == "FALLBACK_FEATURED_5"
+        assert result["symbols"] == ["BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT"]
+        assert result["discovered_at"] is None
+        assert result["error"]  # причина fallback видима для діагностики на екрані
+
+    asyncio.run(run())
+
+
+def test_service_universe_caches_discovery_for_an_hour():
+    calls = {"count": 0}
+
+    class CountingClient:
+        async def get_universe_symbols(self):
+            calls["count"] += 1
+            return ("BTCUSDT", "NEWCOINUSDT")
+
+    async def run():
+        service = MarketService(CountingClient())
+        first = await service.universe()
+        second = await service.universe()
+        assert first["source"] == second["source"] == "BINANCE_EXCHANGEINFO"
+        assert second["symbols"] == ["BTCUSDT", "NEWCOINUSDT"]
+        assert second["featured"] == ["BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT"]
+        assert calls["count"] == 1  # другий виклик — з кешу
+
+    asyncio.run(run())
+
+
+def test_service_universe_retries_after_fallback_window():
+    # Спостережено на Windows: миттєвий збій першого exchangeInfo лишав
+    # програму на 5 монетах до перезапуску. Fallback кешується лише на 60 с.
+    calls = {"count": 0}
+
+    class FlakyClient:
+        async def get_universe_symbols(self):
+            calls["count"] += 1
+            if calls["count"] == 1:
+                raise BinanceAPIError("transient")
+            return ("BTCUSDT", "NEWCOINUSDT")
+
+    async def run():
+        service = MarketService(FlakyClient())
+        first = await service.universe()
+        assert first["source"] == "FALLBACK_FEATURED_5"
+        # Усередині вікна повторний виклик не молотить Binance.
+        second = await service.universe()
+        assert second["source"] == "FALLBACK_FEATURED_5"
+        assert calls["count"] == 1
+        # Після вікна — повторна спроба, цього разу успішна.
+        service._universe_fallback_at = 0.0
+        third = await service.universe()
+        assert third["source"] == "BINANCE_EXCHANGEINFO"
+        assert third["symbols"] == ["BTCUSDT", "NEWCOINUSDT"]
+        assert calls["count"] == 2
+
+    asyncio.run(run())
+
+
+def test_universe_parser_tolerates_missing_spot_flag():
+    # Binance міг змінити формат: без isSpotTradingAllowed, але з
+    # permissions=["SPOT"] пара має проходити; явний False — ні.
+    rows = [
+        {"symbol": "AAAUSDT", "baseAsset": "AAA", "quoteAsset": "USDT",
+         "status": "TRADING", "permissions": ["SPOT"]},
+        {"symbol": "BBBUSDT", "baseAsset": "BBB", "quoteAsset": "USDT",
+         "status": "TRADING", "isSpotTradingAllowed": False, "permissions": ["SPOT"]},
+        {"symbol": "CCCUSDT", "baseAsset": "CCC", "quoteAsset": "USDT",
+         "status": "TRADING", "permissions": ["MARGIN"]},
+        {"symbol": "DDDUSDT", "baseAsset": "DDD", "quoteAsset": "USDT",
+         "status": "TRADING"},
+    ]
+
+    async def run():
+        client = BinancePublicClient(_ExchangeInfoHttp(rows))
+        assert await client.get_universe_symbols() == ("AAAUSDT", "DDDUSDT")
+
+    asyncio.run(run())
+
+
+def test_universe_retries_with_permissions_param_after_first_failure():
+    class ShakyHttp(_ExchangeInfoHttp):
+        def __init__(self, rows):
+            super().__init__(rows)
+            self.exchange_calls = 0
+
+        async def get(self, path, params=None, timeout=None):
+            if path.endswith("/api/v3/exchangeInfo"):
+                self.exchange_calls += 1
+                if not (params or {}).get("permissions"):
+                    raise ConnectionError("simulated reset on the full payload")
+            return await super().get(path, params, timeout)
+
+    rows = [_exchange_row("BTCUSDT", "BTC"), _exchange_row("NEWCOINUSDT", "NEWCOIN")]
+
+    async def run():
+        http = ShakyHttp(rows)
+        client = BinancePublicClient(http)
+        assert await client.get_universe_symbols() == ("BTCUSDT", "NEWCOINUSDT")
+        assert http.exchange_calls == 2  # перша спроба впала, друга — з permissions
+
+    asyncio.run(run())
+
+
+def test_universe_route_uses_module_service_when_app_state_unset(monkeypatch):
+    # Регресія Windows-скріншота 2026-12-24: маршрут читав відсутній
+    # app.state.market_service і вічно відповідав fallback із помилкою
+    # «market service недоступний», ніколи не доходячи до Binance.
+    from backend.app import main as main_module
+
+    monkeypatch.setenv("SESSION_TOKEN", "test-secret")
+    monkeypatch.setattr(app.state, "market_service", None, raising=False)
+
+    class _StubService:
+        async def universe(self):
+            return {"symbols": ["BTCUSDT", "NEWCOINUSDT"], "count": 2,
+                    "featured": ["BTCUSDT"], "source": "BINANCE_EXCHANGEINFO",
+                    "discovered_at": "2026-12-24T00:00:00+00:00", "error": None}
+
+    monkeypatch.setattr(main_module, "service", _StubService())
+
+    async def run():
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            return await client.get(
+                "/api/market/universe", headers={"x-session-token": "test-secret"})
+
+    response = asyncio.run(run())
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["symbols"] == ["BTCUSDT", "NEWCOINUSDT"]
+    assert body["source"] == "BINANCE_EXCHANGEINFO"
+
+
+def test_display_ticker_tolerates_old_last_trade_but_marks_stale():
+    """PEPE-style thin pair: display shows last price marked STALE (0.1.43).
+
+    The strict execution path must never receive the display grace, and a
+    STALE-marked quote can never pass the TIME_UNVERIFIED checks that buy,
+    sell and protective evaluation depend on.
+    """
+    import asyncio
+
+    from backend.app.market import DISPLAY_MAX_CLOSE_AGE_SECONDS, MarketService
+
+    class _StubClient:
+        def __init__(self):
+            self.calls = []
+
+        async def get_ticker(self, symbol, **kwargs):
+            self.calls.append(kwargs)
+            return {"symbol": symbol, "price": "0.0000042",
+                    "exchange_close_age_seconds": 120.0}
+
+    async def run():
+        client = _StubClient()
+        service = MarketService(client, stale_after_seconds=15)
+        shown = await service.ticker("PEPEUSDT", for_display=True)
+        strict = await service.ticker("PEPEUSDT")
+        return client, shown, strict
+
+    client, shown, strict = asyncio.run(run())
+    assert client.calls[0] == {"max_close_age_seconds": DISPLAY_MAX_CLOSE_AGE_SECONDS}
+    assert client.calls[1] == {}
+    assert shown["price"] == "0.0000042"
+    assert shown["status"] == "STALE"
+    assert "120" in shown["warning"]
+    assert shown["local_receive_age_seconds"] == 120.0
+    assert strict["status"] == "TIME_UNVERIFIED"
+
+
+def test_universe_tickers_filters_usdt_skips_broken_and_caches():
+    """0.1.47: one all-symbol request, USDT-only, 60 s cache."""
+    import asyncio
+
+    from backend.app.market import MarketService
+
+    class _Resp:
+        def __init__(self, payload):
+            self._payload = payload
+
+        def json(self):
+            return self._payload
+
+    class _StubClient:
+        def __init__(self):
+            self.calls = 0
+
+        async def _get(self, path, **_kw):
+            self.calls += 1
+            assert path == "/api/v3/ticker/24hr"
+            return _Resp([
+                {"symbol": "BTCUSDT", "lastPrice": "100000", "priceChangePercent": "1.5",
+                 "quoteVolume": "123", "highPrice": "101000", "lowPrice": "99000"},
+                {"symbol": "ETHBTC", "lastPrice": "0.03", "priceChangePercent": "2",
+                 "quoteVolume": "5"},
+                {"symbol": "PEPEUSDT", "lastPrice": "0.0000039", "priceChangePercent": "-2.5",
+                 "quoteVolume": "999"},
+                {"symbol": "BROKENUSDT", "lastPrice": "oops", "priceChangePercent": "1",
+                 "quoteVolume": "1"},
+            ])
+
+    async def run():
+        client = _StubClient()
+        service = MarketService(client)
+        first = await service.universe_tickers()
+        second = await service.universe_tickers()
+        return client, first, second
+
+    client, first, second = asyncio.run(run())
+    assert client.calls == 1  # другий виклик — з кешу
+    assert set(first["tickers"]) == {"BTCUSDT", "PEPEUSDT"}
+    assert first["tickers"]["PEPEUSDT"]["change_24h_pct"] == "-2.5"
+    assert first["tickers"]["BTCUSDT"]["high_24h"] == "101000"
+    assert second["count"] == 2
+
+
+def test_period_change_pct_exact_values():
+    from backend.app.market import period_change_pct
+
+    closes = [100.0] * 61
+    closes[-1] = 110.0
+    assert period_change_pct(closes, 60) == 10.0
+    assert period_change_pct(closes, 61) is None  # треба bars_back+1 закритих
+    assert period_change_pct([100.0, 50.0], 1) == -50.0
+    assert period_change_pct([100.0, 0.0], 1) is None
+    assert period_change_pct([], 1) is None
+    assert period_change_pct([100.0, 101.0], 0) is None
+
+
+_SCANNER_STEP_MS = 86_400_000
+_SCANNER_BASE_MS = 1_700_000_000_000
+_SCANNER_NOW_MS = _SCANNER_BASE_MS + 8 * _SCANNER_STEP_MS
+
+
+def _scanner_rows(closes):
+    rows = []
+    for index, close in enumerate(closes):
+        open_ms = _SCANNER_BASE_MS + index * _SCANNER_STEP_MS
+        rows.append({
+            "open_time_ms": open_ms,
+            "close_time_ms": open_ms + _SCANNER_STEP_MS - 1,
+            "close": str(close),
+        })
+    forming_open = _SCANNER_BASE_MS + len(closes) * _SCANNER_STEP_MS
+    rows.append({
+        "open_time_ms": forming_open,
+        "close_time_ms": forming_open + _SCANNER_STEP_MS - 1,
+        "close": "999",
+    })
+    return rows
+
+
+class _ScannerStubClient:
+    def __init__(self):
+        self.klines_calls = 0
+
+    async def _get_server_time_ms(self, *, timeout_seconds=None):
+        import time as _time
+
+        return (_SCANNER_NOW_MS, _time.monotonic())
+
+    async def get_universe_symbols(self):
+        return ("BTCUSDT", "ETHUSDT", "NEWUSDT")
+
+    async def get_recent_klines(self, symbol, interval, limit):
+        self.klines_calls += 1
+        if symbol == "NEWUSDT":
+            raise RuntimeError("boom")
+        if symbol == "ETHUSDT":
+            return _scanner_rows([10, 11, 12])
+        assert interval == "1d" and limit == 9
+        return _scanner_rows([100, 101, 102, 103, 104, 105, 106, 107])
+
+    async def _get(self, path, **kwargs):
+        raise RuntimeError("tickers unavailable")
+
+
+def test_scanner_counts_failed_and_insufficient_and_caches():
+    client = _ScannerStubClient()
+    service = MarketService(client=client)
+
+    async def run():
+        return await service.scanner("7d")
+
+    report = asyncio.run(run())
+    assert report["period"] == "7d"
+    assert report["interval"] == "1d"
+    assert report["bars_back"] == 7
+    assert report["symbols_total"] == 3
+    assert report["count"] == 1
+    assert report["failed"] == 1
+    assert report["insufficient"] == 1
+    assert report["cached"] is False
+    coin = report["coins"][0]
+    assert coin["symbol"] == "BTCUSDT"
+    assert coin["price"] == "107"  # остання ЗАКРИТА, не формована 999
+    assert coin["change_pct"] == 7.0
+    assert coin["quote_volume_24h"] is None  # ticker впав — чесний None
+    assert client.klines_calls == 3
+
+    cached = asyncio.run(service.scanner("7d"))
+    assert cached["cached"] is True
+    assert client.klines_calls == 3  # кеш: без нових запитів
+
+    refreshed = asyncio.run(service.scanner("7d", refresh=True))
+    assert refreshed["cached"] is False
+    assert client.klines_calls == 6
+
+
+def test_scanner_unknown_period_and_total_failure():
+    service = MarketService(client=_ScannerStubClient())
+    with pytest.raises(ValueError):
+        asyncio.run(service.scanner("3d"))
+
+    class _AllFailClient(_ScannerStubClient):
+        async def get_recent_klines(self, symbol, interval, limit):
+            raise RuntimeError("down")
+
+    failing = MarketService(client=_AllFailClient())
+    with pytest.raises(BinanceAPIError):
+        asyncio.run(failing.scanner("7d"))
+
+
+def test_scanner_route_validates_period(monkeypatch):
+    monkeypatch.setenv("SESSION_TOKEN", "test-secret")
+
+    class _StubScannerService:
+        async def scanner(self, period, *, refresh=False):
+            return {
+                "period": period, "interval": "1d", "bars_back": 7,
+                "coins": [{"symbol": "BTCUSDT", "price": "107",
+                           "change_pct": 7.0, "quote_volume_24h": None}],
+                "count": 1, "symbols_total": 1, "failed": 0, "insufficient": 0,
+                "universe_source": "BINANCE_EXCHANGEINFO",
+                "fetched_at": "2026-12-25T00:00:00+00:00", "cached": False,
+            }
+
+    monkeypatch.setattr(app.state, "market_service", _StubScannerService(), raising=False)
+
+    async def run():
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            ok = await client.get("/api/market/scanner?period=7d",
+                                  headers={"x-session-token": "test-secret"})
+            bad = await client.get("/api/market/scanner?period=3d",
+                                   headers={"x-session-token": "test-secret"})
+            return ok, bad
+
+    ok, bad = asyncio.run(run())
+    assert ok.status_code == 200, ok.text
+    assert ok.json()["coins"][0]["change_pct"] == 7.0
+    assert bad.status_code == 422
+
+
+def test_fetch_timings_measure_local_durations_not_rtt():
+    # LATENCY-001 (0.2.14): durations are recorded per endpoint label from
+    # OUR side of the wire; the snapshot exposes last/avg/samples and the
+    # service status carries the explicit not-RTT note.
+    async def run():
+        client = BinancePublicClient(FakeHttp())
+        await client.get_ticker("BTCUSDT")
+        await client.get_ticker("BTCUSDT")
+        timings = client.fetch_timings()
+        assert timings["ticker"]["samples"] >= 2
+        assert timings["ticker"]["last_ms"] >= 0
+        assert timings["ticker"]["avg_ms"] >= 0
+        assert "server_time" in timings  # get_ticker читає серверний час
+
+        service = MarketService(client)
+        status = service.status()
+        assert status["fetch_timings"]["ticker"]["samples"] >= 2
+        assert "НЕ RTT" in status["fetch_timings_note"]
+
+    asyncio.run(run())
+
+
+def test_service_fetch_timings_tolerates_clients_without_timings():
+    class BareClient:
+        pass
+
+    service = MarketService(BareClient())
+    assert service.fetch_timings() == {}

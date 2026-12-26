@@ -12,9 +12,35 @@ from typing import Any
 import httpx
 
 BASE_URL = "https://api.binance.com"
+# Featured five keep the dashboard polling snapshot small; any other
+# USDT pair (Stage 07 universe) is reachable per-symbol on demand.
 SYMBOLS = ("BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT")
+_USDT_PAIR_PATTERN = re.compile(r"^[A-Z0-9]{2,20}USDT$")
+
+
+def is_usdt_pair(symbol: object) -> bool:
+    """Format gate for user-supplied symbols: a spot USDT pair like BTCUSDT.
+
+    Existence/status is proven by Binance itself at fetch time (exchangeInfo
+    universe for discovery, per-symbol endpoints for data); this check only
+    rejects malformed input honestly before any network call.
+    """
+    return isinstance(symbol, str) and bool(_USDT_PAIR_PATTERN.fullmatch(symbol)) and symbol != "USDTUSDT"
+
+
+def validate_usdt_symbol(symbol: str) -> str:
+    if not is_usdt_pair(symbol):
+        raise UnsupportedSymbolError(
+            "Непідтримуваний символ: потрібна USDT-пара у форматі BTCUSDT."
+        )
+    return symbol
 POLL_INTERVAL_SECONDS = 5
 STALE_AFTER_SECONDS = 15
+# Лише для ВІДОБРАЖЕННЯ ціни вибраної монети: тонкі пари (напр. PEPE) можуть
+# не торгуватися секундами, і жорсткий 15-с поріг робив їхню ціну вічно
+# недоступною попри свіжі свічки. Виконання угод і захисні продажі цей
+# грейс НЕ використовують (там статус TIME_UNVERIFIED обов'язковий).
+DISPLAY_MAX_CLOSE_AGE_SECONDS = 600.0
 MAX_TIMESTAMP_MS = 8_640_000_000_000_000
 INTERVAL_MILLISECONDS = {
     "1m": 60_000,
@@ -30,7 +56,21 @@ INTERVAL_MILLISECONDS = {
 DEFAULT_RETRY_AFTER_SECONDS = 60
 MAX_RETRY_AFTER_SECONDS = 259_200
 CANDLE_SNAPSHOT_CLOCK_TOLERANCE_MS = 250
-CANDLE_OPERATION_BUDGET_SECONDS = 6.5
+# 0.2.44: було 6.5 с — під фонового тренування (автозапуск 0.2.42) на
+# завантаженому хості події event loop запізнювалися, і ціна оновлення
+# графіка сипала 503-тайм-аутами. 10 с — усе ще менше за поллінг 15 с і за
+# інтерактивний ліміт оболонки 30 с; сетингово це бюджет двох запитів на
+# кшталт час+свічки, а не очікування тренування.
+CANDLE_OPERATION_BUDGET_SECONDS = 10.0
+# Stage 09 scanner (0.1.92): зміна ціни лише між ЗАКРИТИМИ свічками.
+# period -> інтервал klines, скільки барів назад порівнюємо, скільки рядів
+# тягнути (закриті + одна формувана) і скільки секунд тримати кеш.
+SCANNER_PERIODS: dict[str, dict[str, Any]] = {
+    "1h": {"interval": "1m", "bars_back": 60, "limit": 62, "cache_seconds": 60},
+    "7d": {"interval": "1d", "bars_back": 7, "limit": 9, "cache_seconds": 300},
+    "30d": {"interval": "1d", "bars_back": 30, "limit": 32, "cache_seconds": 300},
+}
+SCANNER_CONCURRENCY = 10
 
 
 class BinanceAPIError(RuntimeError):
@@ -104,6 +144,22 @@ def decimal_text(value: Decimal) -> str:
     return format(value, "f")
 
 
+def period_change_pct(closed_closes: list[float], bars_back: int) -> float | None:
+    """Зміна у % між останньою закритою свічкою та закритою на bars_back раніше.
+
+    Повертає None, коли чесне порівняння неможливе: замало закритих барів,
+    недодатні/нескінченні ціни. Формована свічка сюди не потрапляє — її
+    відрізає той, хто зібрав closed_closes за часом закриття.
+    """
+    if bars_back <= 0 or len(closed_closes) <= bars_back:
+        return None
+    base = closed_closes[-1 - bars_back]
+    last = closed_closes[-1]
+    if not (math.isfinite(base) and math.isfinite(last)) or base <= 0 or last <= 0:
+        return None
+    return round((last / base - 1.0) * 100.0, 4)
+
+
 def _timestamp_ms(value: Any, field: str) -> int:
     if isinstance(value, bool):
         raise BinanceAPIError(f"Binance повернув некоректне поле часу {field}.")
@@ -144,6 +200,48 @@ class BinancePublicClient:
         self._rate_limit_status_code = 429
         self._server_time_cache: tuple[int, float] | None = None
         self._server_time_lock = asyncio.Lock()
+        # LATENCY-001 (0.2.14): LOCAL request-duration measurements per
+        # endpoint label. Honest scope: this is how long OUR call took
+        # (network + TLS + server time + parsing of the response object
+        # by httpx) — it is NOT an RTT/network-latency estimate and is
+        # never presented as one.
+        self._fetch_timings: dict[str, dict[str, float]] = {}
+
+    @staticmethod
+    def _fetch_label(path: str) -> str:
+        if "bookTicker" in path:
+            return "ticker"
+        if "klines" in path:
+            return "klines"
+        if "exchangeInfo" in path:
+            return "universe"
+        if "ticker/24hr" in path:
+            return "ticker24h"
+        if path.rstrip("/").endswith("/time"):
+            return "server_time"
+        return path.rstrip("/").rsplit("/", 1)[-1] or "other"
+
+    def _record_fetch(self, label: str, elapsed_seconds: float) -> None:
+        entry = self._fetch_timings.setdefault(
+            label, {"last_ms": 0.0, "total_ms": 0.0, "samples": 0})
+        ms = max(0.0, elapsed_seconds * 1000.0)
+        entry["last_ms"] = ms
+        entry["total_ms"] += ms
+        entry["samples"] += 1
+
+    def fetch_timings(self) -> dict[str, dict[str, float]]:
+        """Snapshot of local fetch durations (last/avg per endpoint label)."""
+        result: dict[str, dict[str, float]] = {}
+        for label, entry in self._fetch_timings.items():
+            samples = int(entry["samples"])
+            if samples <= 0:
+                continue
+            result[label] = {
+                "last_ms": round(entry["last_ms"], 1),
+                "avg_ms": round(entry["total_ms"] / samples, 1),
+                "samples": samples,
+            }
+        return result
 
     @property
     def _retry_after_remaining_seconds(self) -> int:
@@ -173,7 +271,12 @@ class BinancePublicClient:
         request_options: dict[str, Any] = {"params": params}
         if timeout_seconds is not None:
             request_options["timeout"] = timeout_seconds
-        response = await self._client.get(path, **request_options)
+        _started = time.monotonic()
+        try:
+            response = await self._client.get(path, **request_options)
+        finally:
+            # LATENCY-001: measured even when the request itself failed.
+            self._record_fetch(self._fetch_label(path), time.monotonic() - _started)
         status_code = getattr(response, "status_code", 200)
         if status_code in (418, 429):
             retry_after = self._retry_after_seconds(response)
@@ -214,9 +317,9 @@ class BinancePublicClient:
             self._server_time_cache = (server_time_ms, received)
             return server_time_ms, received
 
-    async def get_ticker(self, symbol: str) -> dict[str, Any]:
-        if symbol not in SYMBOLS:
-            raise UnsupportedSymbolError("На цьому етапі доступні лише BTC, ETH, SOL, BNB та XRP.")
+    async def get_ticker(self, symbol: str, *,
+                         max_close_age_seconds: float | None = None) -> dict[str, Any]:
+        validate_usdt_symbol(symbol)
         ticker_response, book_response, server_time = await asyncio.gather(
             self._get("/api/v3/ticker/24hr", params={"symbol": symbol}),
             self._get("/api/v3/ticker/bookTicker", params={"symbol": symbol, "symbolStatus": "TRADING"}),
@@ -237,9 +340,10 @@ class BinancePublicClient:
         close_age_seconds = max(0.0, (server_time_ms - close_time_ms) / 1000)
         if close_time_ms > server_time_ms + CANDLE_SNAPSHOT_CLOCK_TOLERANCE_MS:
             raise BinanceAPIError("Binance повернув ticker closeTime з майбутнього відносно serverTime.")
-        if close_age_seconds > STALE_AFTER_SECONDS:
+        age_limit = STALE_AFTER_SECONDS if max_close_age_seconds is None else max_close_age_seconds
+        if close_age_seconds > age_limit:
             raise StaleMarketDataError(
-                f"Остання угода {symbol} застаріла: вік {close_age_seconds:.1f} с, поріг {STALE_AFTER_SECONDS} с."
+                f"Остання угода {symbol} застаріла: вік {close_age_seconds:.1f} с, поріг {age_limit:.0f} с."
             )
         high = decimal_value(ticker.get("highPrice"), "highPrice", positive=True)
         low = decimal_value(ticker.get("lowPrice"), "lowPrice", positive=True)
@@ -277,8 +381,7 @@ class BinancePublicClient:
         }
 
     async def _get_candle_snapshot(self, symbol: str, interval: str = "1m", limit: int = 100) -> dict[str, Any]:
-        if symbol not in SYMBOLS:
-            raise UnsupportedSymbolError("Невідома монета.")
+        validate_usdt_symbol(symbol)
         interval_ms = INTERVAL_MILLISECONDS.get(interval)
         if interval_ms is None:
             raise UnsupportedSymbolError("Цей таймфрейм ще не підтримується.")
@@ -393,6 +496,193 @@ class BinancePublicClient:
         snapshot = await self._get_candle_snapshot(symbol, interval, limit)
         return snapshot["candles"]
 
+    async def get_klines_page(self, symbol: str, interval: str, start_time_ms: int,
+                              limit: int = 1000) -> list[dict[str, Any]]:
+        """One raw klines page for history backfill (Stage 07, step 1).
+
+        Unlike the chart snapshot this tolerates gaps between rows (the
+        history store detects and reports them honestly) but keeps the
+        same per-row sanity validation and ascending-order requirement.
+        """
+        validate_usdt_symbol(symbol)
+        interval_ms = INTERVAL_MILLISECONDS.get(interval)
+        if interval_ms is None:
+            raise UnsupportedSymbolError("Цей таймфрейм ще не підтримується.")
+        page_limit = min(max(int(limit), 1), 1000)
+        response = await self._get(
+            "/api/v3/klines",
+            params={"symbol": symbol, "interval": interval,
+                    "startTime": int(start_time_ms), "limit": page_limit},
+        )
+        try:
+            rows = response.json()
+        except (ValueError, TypeError) as exc:
+            raise BinanceAPIError("Binance повернув пошкоджений набір свічок.") from exc
+        if not isinstance(rows, list):
+            raise BinanceAPIError("Binance повернув некоректний набір свічок.")
+        result: list[dict[str, Any]] = []
+        previous_open_time_ms: int | None = None
+        for index, row in enumerate(rows):
+            if not isinstance(row, list) or len(row) < 7:
+                raise BinanceAPIError(f"Binance повернув неповний запис свічки #{index}.")
+            open_time_ms = _timestamp_ms(row[0], f"history[{index}].open_time")
+            close_time_ms = _timestamp_ms(row[6], f"history[{index}].close_time")
+            if open_time_ms % interval_ms != 0:
+                raise BinanceAPIError(f"Binance повернув свічку #{index} поза часовою сіткою.")
+            if close_time_ms <= open_time_ms or close_time_ms - open_time_ms + 1 != interval_ms:
+                raise BinanceAPIError(f"Binance повернув некоректну тривалість свічки #{index}.")
+            if previous_open_time_ms is not None and open_time_ms <= previous_open_time_ms:
+                raise BinanceAPIError("Binance повернув дублікати або немонотонний порядок свічок.")
+            previous_open_time_ms = open_time_ms
+            open_price = decimal_value(row[1], f"history[{index}].open", positive=True)
+            high = decimal_value(row[2], f"history[{index}].high", positive=True)
+            low = decimal_value(row[3], f"history[{index}].low", positive=True)
+            close = decimal_value(row[4], f"history[{index}].close", positive=True)
+            volume = decimal_value(row[5], f"history[{index}].volume", non_negative=True)
+            if low > min(open_price, close) or high < max(open_price, close) or high < low:
+                raise BinanceAPIError(f"Binance повернув порушені OHLC межі свічки #{index}.")
+            result.append({
+                "open_time_ms": open_time_ms,
+                "close_time_ms": close_time_ms,
+                "open": decimal_text(open_price),
+                "high": decimal_text(high),
+                "low": decimal_text(low),
+                "close": decimal_text(close),
+                "volume": decimal_text(volume),
+            })
+        return result
+
+    async def get_recent_klines(self, symbol: str, interval: str,
+                                limit: int) -> list[dict[str, Any]]:
+        """Найсвіжіші klines без startTime — основа сканера (Stage 09, 0.1.92).
+
+        Та сама per-row валідація, що в get_klines_page (сітка часу,
+        тривалість, монотонність, OHLC-межі), але без вимоги точної
+        кількості рядів: нові монети можуть мати менше барів, і сканер
+        чесно позначить їх як «замало історії», а не впаде.
+        """
+        validate_usdt_symbol(symbol)
+        interval_ms = INTERVAL_MILLISECONDS.get(interval)
+        if interval_ms is None:
+            raise UnsupportedSymbolError("Цей таймфрейм ще не підтримується.")
+        page_limit = min(max(int(limit), 1), 1000)
+        response = await self._get(
+            "/api/v3/klines",
+            params={"symbol": symbol, "interval": interval, "limit": page_limit},
+        )
+        try:
+            rows = response.json()
+        except (ValueError, TypeError) as exc:
+            raise BinanceAPIError("Binance повернув пошкоджений набір свічок.") from exc
+        if not isinstance(rows, list):
+            raise BinanceAPIError("Binance повернув некоректний набір свічок.")
+        result: list[dict[str, Any]] = []
+        previous_open_time_ms: int | None = None
+        for index, row in enumerate(rows):
+            if not isinstance(row, list) or len(row) < 7:
+                raise BinanceAPIError(f"Binance повернув неповний запис свічки #{index}.")
+            open_time_ms = _timestamp_ms(row[0], f"scanner[{index}].open_time")
+            close_time_ms = _timestamp_ms(row[6], f"scanner[{index}].close_time")
+            if open_time_ms % interval_ms != 0:
+                raise BinanceAPIError(f"Binance повернув свічку #{index} поза часовою сіткою.")
+            if close_time_ms <= open_time_ms or close_time_ms - open_time_ms + 1 != interval_ms:
+                raise BinanceAPIError(f"Binance повернув некоректну тривалість свічки #{index}.")
+            if previous_open_time_ms is not None and open_time_ms <= previous_open_time_ms:
+                raise BinanceAPIError("Binance повернув дублікати або немонотонний порядок свічок.")
+            previous_open_time_ms = open_time_ms
+            open_price = decimal_value(row[1], f"scanner[{index}].open", positive=True)
+            high = decimal_value(row[2], f"scanner[{index}].high", positive=True)
+            low = decimal_value(row[3], f"scanner[{index}].low", positive=True)
+            close = decimal_value(row[4], f"scanner[{index}].close", positive=True)
+            volume = decimal_value(row[5], f"scanner[{index}].volume", non_negative=True)
+            if low > min(open_price, close) or high < max(open_price, close) or high < low:
+                raise BinanceAPIError(f"Binance повернув порушені OHLC межі свічки #{index}.")
+            result.append({
+                "open_time_ms": open_time_ms,
+                "close_time_ms": close_time_ms,
+                "open": decimal_text(open_price),
+                "high": decimal_text(high),
+                "low": decimal_text(low),
+                "close": decimal_text(close),
+                "volume": decimal_text(volume),
+            })
+        return result
+
+
+    @staticmethod
+    def _parse_universe_payload(payload: dict[str, Any]) -> tuple[str, ...]:
+        rows = payload.get("symbols")
+        if not isinstance(rows, list):
+            raise BinanceAPIError("Binance повернув неповний опис інструментів.")
+        symbols: list[str] = []
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            symbol = row.get("symbol")
+            base = str(row.get("baseAsset", ""))
+            if row.get("quoteAsset") != "USDT" or row.get("status") != "TRADING":
+                continue
+            # Толерантний spot-фільтр: Binance міг змінити/прибрати прапор.
+            # Відсіваємо лише явний False, або permissions без SPOT.
+            spot_flag = row.get("isSpotTradingAllowed")
+            permissions = row.get("permissions")
+            if spot_flag is False:
+                continue
+            if spot_flag is None and isinstance(permissions, list) and "SPOT" not in permissions:
+                continue
+            if base.endswith(("UP", "DOWN", "BULL", "BEAR")):
+                continue
+            if isinstance(symbol, str) and is_usdt_pair(symbol):
+                symbols.append(symbol)
+        return tuple(sorted(symbols))
+
+    async def get_universe_symbols(self) -> tuple[str, ...]:
+        """All TRADING Spot USDT pairs from public exchangeInfo (Stage 07).
+
+        Leveraged tokens (base ends with UP/DOWN/BULL/BEAR) are excluded:
+        they are not plain spot pairs our paper wallet models.
+
+        Two attempts (2026-12-24, Windows screenshots): the full payload
+        timed out / was rejected repeatedly on the user's PC while ticker
+        endpoints worked, so a second attempt asks Binance for
+        SPOT-permission symbols only (smaller response). The last error
+        is preserved in the raised message for on-screen diagnostics.
+        """
+        errors: list[str] = []
+        for params in (None, {"permissions": "SPOT"}):
+            try:
+                response = await self._get("/api/v3/exchangeInfo", params=params,
+                                            timeout_seconds=30.0)
+                symbols = self._parse_universe_payload(
+                    _object_payload(response, "exchangeInfo"))
+                if symbols:
+                    return symbols
+                errors.append("порожній список після фільтрів")
+            except Exception as exc:  # друга спроба — інший варіант запиту
+                errors.append(f"{type(exc).__name__}: {exc}"[:200])
+        raise BinanceAPIError(
+            "Не вдалося отримати список пар Binance: " + " | ".join(errors)
+        )
+
+    async def get_exchange_info(self) -> dict[str, Any]:
+        """Raw public exchangeInfo payload (INSTRUMENT-001, 0.2.17).
+
+        SPOT-permission payload (smaller, mirrors get_universe_symbols'
+        fallback): every spot symbol with status + filters, TRADING
+        or not — the registry needs halted/delisted-to-be symbols too.
+        """
+        response = await self._get(
+            "/api/v3/exchangeInfo", params={"permissions": "SPOT"},
+            timeout_seconds=30.0)
+        return _object_payload(response, "exchangeInfo")
+
+    async def get_depth(self, symbol: str, limit: int = 20) -> dict[str, Any]:
+        """Public order-book depth snapshot (EXEC-002, 0.2.20): read-only."""
+        response = await self._get(
+            "/api/v3/depth", params={"symbol": symbol, "limit": limit},
+            timeout_seconds=5.0)
+        return _object_payload(response, "depth")
+
 
 class MarketService:
     def __init__(
@@ -412,15 +702,37 @@ class MarketService:
         self._last_cycle_success = False
         self._last_cycle_received = 0
         self._last_cycle_received_symbols: set[str] = set()
+        self._universe_cache: tuple[tuple[str, ...], float, str] | None = None
+        self._universe_tickers_cache: tuple[dict[str, Any], float] | None = None
+        self._universe_fallback_at: float | None = None
+        self._universe_last_error: str | None = None
+        self._scanner_cache: dict[str, tuple[dict[str, Any], float]] = {}
 
-    async def ticker(self, symbol: str) -> dict[str, Any]:
+    async def ticker(self, symbol: str, *, for_display: bool = False) -> dict[str, Any]:
         try:
-            value = await self.client.get_ticker(symbol)
+            extra = ({"max_close_age_seconds": DISPLAY_MAX_CLOSE_AGE_SECONDS}
+                     if for_display else {})
+            value = await self.client.get_ticker(symbol, **extra)
             received_monotonic = time.monotonic()
             self._cache[symbol] = (received_monotonic, value)
             self._errors.pop(symbol, None)
-            return {**value, "status": "TIME_UNVERIFIED", "local_receive_age_seconds": 0.0,
-                    "freshness_note": "Час ринкової події Binance для цих REST відповідей не надається."}
+            close_age = value.get("exchange_close_age_seconds")
+            display_stale = (
+                for_display
+                and isinstance(close_age, (int, float))
+                and close_age > self.stale_after_seconds
+            )
+            result = {**value,
+                      "status": "STALE" if display_stale else "TIME_UNVERIFIED",
+                      "local_receive_age_seconds": (
+                          round(float(close_age), 1) if display_stale else 0.0),
+                      "freshness_note": "Час ринкової події Binance для цих REST відповідей не надається."}
+            if display_stale:
+                result["warning"] = (
+                    f"Остання угода Binance за {symbol} була приблизно "
+                    f"{float(close_age):.0f} с тому — ціну показано з позначкою "
+                    "«застаріла». Для віртуальних угод потрібна свіжа ціна.")
+            return result
         except UnsupportedSymbolError:
             raise
         except (httpx.HTTPError, BinanceAPIError, ValueError, KeyError, TypeError) as exc:
@@ -441,6 +753,182 @@ class MarketService:
             if isinstance(exc, (BinanceRateLimitError, InstrumentNotTradingError, StaleMarketDataError)):
                 raise
             raise BinanceAPIError("Не вдалося отримати перевірене числове значення з Binance.") from exc
+
+    async def universe_tickers(self) -> dict[str, Any]:
+        """24h tickers for ALL USDT pairs in one Binance request (60 s cache).
+
+        Powers the overview filters (gainers/losers/volume over 24h) and
+        fills price/change/volume cells for non-featured coins. Display
+        data only -- execution paths never read this cache.
+        """
+        now = time.monotonic()
+        cached = self._universe_tickers_cache
+        if cached is not None and now - cached[1] <= 60:
+            return cached[0]
+        response = await self.client._get("/api/v3/ticker/24hr")
+        try:
+            payload = response.json()
+        except (ValueError, TypeError) as exc:
+            raise BinanceAPIError("Binance повернув некоректний список тикерів.") from exc
+        tickers: dict[str, Any] = {}
+        if isinstance(payload, list):
+            for item in payload:
+                if not isinstance(item, dict):
+                    continue
+                symbol = item.get("symbol")
+                if not isinstance(symbol, str) or not is_usdt_pair(symbol):
+                    continue
+                try:
+                    float(item["lastPrice"])
+                    float(item["priceChangePercent"])
+                    float(item["quoteVolume"])
+                except (KeyError, TypeError, ValueError):
+                    continue
+                tickers[symbol] = {
+                    "price": str(item["lastPrice"]),
+                    "change_24h_pct": str(item["priceChangePercent"]),
+                    "quote_volume_24h": str(item["quoteVolume"]),
+                    "high_24h": str(item.get("highPrice") or ""),
+                    "low_24h": str(item.get("lowPrice") or ""),
+                }
+        result = {
+            "tickers": tickers,
+            "count": len(tickers),
+            "fetched_at": datetime.now(timezone.utc).isoformat(),
+        }
+        self._universe_tickers_cache = (result, now)
+        return result
+
+    async def scanner(self, period: str, *, refresh: bool = False) -> dict[str, Any]:
+        """Stage 09 (0.1.92): зміна ціни за період по всьому універсу.
+
+        Для кожної USDT-пари тягне свіжі klines потрібного інтервалу,
+        відрізає формувану свічку за часом сервера (один запит часу на
+        весь скан, не на монету) і рахує зміну між закритими барами.
+        Помилки окремих монет не валять скан: вони рахуються в failed,
+        а монети з короткою історією — у insufficient. Якщо не вдалося
+        жодної (напр. rate limit), підіймається чесна помилка.
+        Display-only: шляхи виконання цей метод не читають.
+        """
+        spec = SCANNER_PERIODS.get(period)
+        if spec is None:
+            raise ValueError(f"Невідомий період сканера: {period!r}.")
+        cached = self._scanner_cache.get(period)
+        if not refresh and cached is not None \
+                and time.monotonic() - cached[1] <= spec["cache_seconds"]:
+            return {**cached[0], "cached": True}
+
+        universe_data = await self.universe()
+        symbols = list(universe_data["symbols"])
+        server_time_ms, read_at = await self.client._get_server_time_ms()
+        snapshot_ms = server_time_ms + max(0, int((time.monotonic() - read_at) * 1000))
+        try:
+            tickers = (await self.universe_tickers())["tickers"]
+        except Exception:
+            tickers = {}  # обсяг 24г — лише підказка в таблиці, не суть скану
+
+        semaphore = asyncio.Semaphore(SCANNER_CONCURRENCY)
+
+        async def scan_symbol(symbol: str) -> tuple[dict[str, Any] | None, str, Exception | None]:
+            async with semaphore:
+                try:
+                    rows = await self.client.get_recent_klines(
+                        symbol, spec["interval"], spec["limit"])
+                    closed = [(row["close_time_ms"], row["close"]) for row in rows
+                              if row["close_time_ms"] < snapshot_ms]
+                    closes = [float(close) for _close_time, close in closed]
+                except BinanceRateLimitError as exc:
+                    return None, "rate_limit", exc
+                except Exception:
+                    return None, "failed", None
+                change = period_change_pct(closes, spec["bars_back"])
+                if change is None:
+                    return None, "insufficient", None
+                ticker = tickers.get(symbol) or {}
+                return ({
+                    "symbol": symbol,
+                    "price": closed[-1][1],
+                    "change_pct": change,
+                    "quote_volume_24h": ticker.get("quote_volume_24h"),
+                }, "ok", None)
+
+        outcomes = await asyncio.gather(*(scan_symbol(symbol) for symbol in symbols))
+        coins = sorted((row for row, kind, _exc in outcomes if kind == "ok" and row is not None),
+                       key=lambda row: row["change_pct"], reverse=True)
+        failed = sum(1 for _row, kind, _exc in outcomes if kind == "failed")
+        insufficient = sum(1 for _row, kind, _exc in outcomes if kind == "insufficient")
+        if not coins:
+            rate_limit = next((exc for _row, kind, exc in outcomes
+                               if kind == "rate_limit" and exc is not None), None)
+            if rate_limit is not None:
+                raise rate_limit
+            raise BinanceAPIError(
+                "Сканер не отримав жодної серії закритих свічок від Binance. "
+                "Спробуйте ще раз трохи згодом.")
+        result = {
+            "period": period,
+            "interval": spec["interval"],
+            "bars_back": spec["bars_back"],
+            "coins": coins,
+            "count": len(coins),
+            "symbols_total": len(symbols),
+            "failed": failed,
+            "insufficient": insufficient,
+            "universe_source": universe_data.get("source"),
+            "fetched_at": datetime.now(timezone.utc).isoformat(),
+            "cached": False,
+        }
+        self._scanner_cache[period] = (result, time.monotonic())
+        return result
+
+    async def fetch_history_page(self, symbol: str, interval: str, start_time_ms: int,
+                                 limit: int = 1000) -> list[dict[str, Any]]:
+        """History page for Stage 07 backfill; errors propagate to the API layer."""
+        validate_usdt_symbol(symbol)
+        return await self.client.get_klines_page(symbol, interval, start_time_ms, limit)
+
+    async def universe(self) -> dict[str, Any]:
+        """Discovered USDT spot universe, cached for an hour.
+
+        Never raises: Binance unavailability falls back to the cached list
+        or, on a cold start, to the featured five — flagged honestly via
+        `source` so the UI never presents the fallback as the full market.
+        """
+        now = time.monotonic()
+        cached = self._universe_cache
+        if cached is not None and now - cached[1] <= 3600:
+            symbols, _fetched, discovered_at = cached
+            return {"symbols": list(symbols), "count": len(symbols), "featured": list(SYMBOLS),
+                    "source": "BINANCE_EXCHANGEINFO", "discovered_at": discovered_at, "error": None}
+        # Негативний кеш fallback-у на 60 с: не молотити Binance щосекунди,
+        # але й не залипати на 5 монетах до перезапуску (спостережено на
+        # Windows-скріншоті користувача: миттєвий збій першого запиту).
+        if (cached is None and self._universe_fallback_at is not None
+                and now - self._universe_fallback_at <= 60):
+            return {"symbols": list(SYMBOLS), "count": len(SYMBOLS), "featured": list(SYMBOLS),
+                    "source": "FALLBACK_FEATURED_5", "discovered_at": None,
+                    "error": getattr(self, "_universe_last_error", None)}
+        try:
+            symbols = await self.client.get_universe_symbols()
+            if not symbols:
+                raise BinanceAPIError("Binance повернув порожній список USDT-пар.")
+        except Exception as exc:
+            self._universe_fallback_at = now
+            self._universe_last_error = f"{type(exc).__name__}: {exc}"[:300]
+            if cached is not None:
+                old_symbols, _fetched, discovered_at = cached
+                return {"symbols": list(old_symbols), "count": len(old_symbols),
+                        "featured": list(SYMBOLS), "source": "BINANCE_EXCHANGEINFO_CACHE",
+                        "discovered_at": discovered_at,
+                        "error": getattr(self, "_universe_last_error", None)}
+            return {"symbols": list(SYMBOLS), "count": len(SYMBOLS), "featured": list(SYMBOLS),
+                    "source": "FALLBACK_FEATURED_5", "discovered_at": None,
+                    "error": self._universe_last_error}
+        discovered_at = datetime.now(timezone.utc).isoformat()
+        self._universe_cache = (symbols, now, discovered_at)
+        self._universe_fallback_at = None
+        return {"symbols": list(symbols), "count": len(symbols), "featured": list(SYMBOLS),
+                "source": "BINANCE_EXCHANGEINFO", "discovered_at": discovered_at, "error": None}
 
     async def snapshot(self) -> dict[str, Any]:
         results = await asyncio.gather(*(self.ticker(symbol) for symbol in SYMBOLS), return_exceptions=True)
@@ -468,6 +956,7 @@ class MarketService:
             "quotes_cached": cached_count,
             "quotes_stale": stale_count,
             "last_cycle_success": all_quality_gates_passed,
+            "fetch_timings": self.fetch_timings(),
             "retry_after_seconds": retry_after or None,
             "event_time_verified": False,
         }
@@ -478,6 +967,40 @@ class MarketService:
         if received > 0:
             return "DEGRADED"
         return "DISCONNECTED"
+
+    async def depth(self, symbol: str, limit: int = 20) -> dict[str, Any] | None:
+        """EXEC-002: book depth when available; None -> top-price fallback.
+
+        Tolerant by design: execution must never break because the
+        depth endpoint hiccupped — callers fall back to the fresh
+        top price and say so honestly in the order record.
+        """
+        fetch = getattr(self.client, "get_depth", None)
+        if not callable(fetch):
+            return None
+        try:
+            return await fetch(symbol, limit)
+        except Exception:
+            return None
+
+    async def exchange_info(self) -> dict[str, Any]:
+        """INSTRUMENT-001 (0.2.17): raw exchangeInfo via the client."""
+        fetch = getattr(self.client, "get_exchange_info", None)
+        if not callable(fetch):
+            raise BinanceAPIError(
+                "Поточний клієнт Binance не підтримує exchangeInfo.")
+        return await fetch()
+
+    def fetch_timings(self) -> dict[str, dict[str, float]]:
+        """LATENCY-001: local Binance fetch durations from the client, if any."""
+        timings = getattr(self.client, "fetch_timings", None)
+        if not callable(timings):
+            return {}
+        try:
+            value = timings()
+        except Exception:  # a broken clock must never break market status
+            return {}
+        return value if isinstance(value, dict) else {}
 
     def status(self) -> dict[str, Any]:
         now = time.monotonic()
@@ -509,6 +1032,11 @@ class MarketService:
             "last_cycle_success": self._last_cycle_success,
             "last_cycle_received": self._last_cycle_received,
             "event_time_verified": False,
+            # LATENCY-001 (0.2.14): local durations, explicitly not RTT.
+            "fetch_timings": self.fetch_timings(),
+            "fetch_timings_note": (
+                "Локальні виміри тривалості наших запитів до Binance "
+                "(мережа + TLS + час сервера), НЕ RTT і не затримка мережі."),
             "poll_interval_seconds": self.poll_interval_seconds,
             "stale_after_seconds": self.stale_after_seconds,
             "retry_after_seconds": retry_after or None,

@@ -11,7 +11,7 @@ import { createServer } from 'vite';
 import { buildDevCommands, buildViteServerOptions, getLocalDevUrl } from '../scripts/dev-config.mjs';
 
 const require = createRequire(import.meta.url);
-const { isAllowedApiRoute, isAllowedNavigation, restartDelayMs, buildDevelopmentCsp, parseUvicornBoundPort, readinessMatchesSpawnedProcess, readinessRequestSignature, readinessResponseProof, verifyBackendReadiness, formatLocalApiError } = require('../desktop/security.cjs');
+const { isAllowedApiRoute, isAllowedPostApiRoute, isAllowedWalletPostBody, isAllowedRiskPostBody, isAllowedProtectivePostBody, isAllowedHistoryPostBody, isAllowedPaperCyclePostBody, isAllowedNavigation, restartDelayMs, buildDevelopmentCsp, parseUvicornBoundPort, readinessMatchesSpawnedProcess, readinessRequestSignature, readinessResponseProof, verifyBackendReadiness, formatLocalApiError } = require('../desktop/security.cjs');
 const { requestLocalBackend } = require('../desktop/local-backend.cjs');
 const { registerSingleInstance } = require('../desktop/single-instance.cjs');
 const { waitForBoundPort } = require('../desktop/process-ready.cjs');
@@ -21,13 +21,45 @@ test('candle HTTP operation budget is shorter than Electron IPC timeout', () => 
   const main = fs.readFileSync(new URL('../desktop/main.cjs', import.meta.url), 'utf8');
   const market = fs.readFileSync(new URL('../backend/app/market.py', import.meta.url), 'utf8');
   assert.match(main, /BACKEND_API_REQUEST_TIMEOUT_MS = 8000/);
-  assert.match(main, /timeoutMs: BACKEND_API_REQUEST_TIMEOUT_MS/);
-  assert.match(market, /CANDLE_OPERATION_BUDGET_SECONDS = 6\.5/);
-  assert.ok(6500 < 8000, 'the backend deadline must leave time for its controlled HTTP error to reach Electron');
+  assert.match(main, /BACKEND_LONG_API_REQUEST_TIMEOUT_MS = 15 \* 60 \* 1000/);
+  assert.match(main, /timeoutMs: apiTimeoutForRoute\(route\)|timeoutMs,\n/);
+  // 0.2.37: інтерактивні маршрути — 30 с; heartbeat — 5 с (не рестартувати
+  // живий backend під фоновим прогоном).
+  assert.match(main, /BACKEND_INTERACTIVE_TIMEOUT_MS = 30 \* 1000/);
+  assert.match(main, /BACKEND_HEARTBEAT_TIMEOUT_MS = 8000/);
+  assert.match(main, /waitForBackendAvailable/);
+  assert.match(main, /Local backend timeout: route=\$\{route\}/);
+  assert.match(main, /'\/api\/history\/dataset'/);
+  assert.match(main, /'\/api\/history\/parquet'/);
+  // 0.2.29: статуси сховищ і самоперевірка при сотнях серій можуть іти
+  // довше за 8 с на холодному кеші контрольних сум — довгий тайм-аут.
+  assert.match(main, /'\/api\/history\/status'/);
+  assert.match(main, /'\/api\/history\/parquet\/status'/);
+  assert.match(main, /'\/api\/history\/dataset\/status'/);
+  assert.match(main, /'\/api\/system\/selfcheck'/);
+  assert.match(main, /'\/api\/statistics\/coins'/);
+  // 0.2.30: папка даних біля програми — вказівник data-folder.txt + env у backend.
+  assert.match(main, /data-folder\.txt/);
+  assert.match(main, /CRYPTO_AI_SCALPER_DATA_DIR: dataDirInfo\(\)\.current/);
+  assert.match(main, /ipcMain\.handle\('data-dir:migrate'/);
+  const preload = fs.readFileSync(new URL('../desktop/preload.cjs', import.meta.url), 'utf8');
+  assert.match(preload, /migrateDataDir/);
+  // 0.2.31: саму папку програми перенаправляємо в підпапку data.
+  assert.match(main, /sameFsPath\(target, info\.programDir\)/);
+  // 0.2.44: бюджет свічок піднято 6.5 -> 10 с (стабільність під фоновим
+  // тренуванням); свічки йдуть інтерактивним маршрутом 30 с, тож запас
+  // для контрольної HTTP-помилки лишається втричі.
+  assert.match(market, /CANDLE_OPERATION_BUDGET_SECONDS = 10\.0/);
+  assert.ok(10000 < 30000, 'the backend deadline must leave time for its controlled HTTP error to reach Electron');
 });
 
 test('local backend requests connect directly to loopback and parse bounded JSON responses', async () => {
   const server = http.createServer((request, response) => {
+    if (request.url === '/plain-text-error') {
+      response.writeHead(500, { 'content-type': 'text/plain' });
+      response.end('Internal Server Error');
+      return;
+    }
     if (request.url === '/large') {
       response.writeHead(200, { 'content-type': 'application/json' });
       response.end(JSON.stringify({ payload: 'x'.repeat(120_000) }));
@@ -56,6 +88,8 @@ test('local backend requests connect directly to loopback and parse bounded JSON
     assert.equal(large.body.payload.length, 120_000);
     await assert.rejects(requestLocalBackend(port, '//attacker.invalid/path'), TypeError);
     await assert.rejects(requestLocalBackend(port, '/api/system/readiness', { maxResponseBytes: 2 }));
+    // 0.1.43: plain-text 500 must surface HTTP status + body snippet, not a bare parse error.
+    await assert.rejects(requestLocalBackend(port, '/plain-text-error'), /HTTP 500.*Internal Server Error/);
   } finally {
     if (oldHttpProxy === undefined) delete process.env.HTTP_PROXY;
     else process.env.HTTP_PROXY = oldHttpProxy;
@@ -135,8 +169,219 @@ test('only documented read-only market API routes pass the Electron allowlist', 
     assert.equal(isAllowedApiRoute(`/api/market/candles/ETHUSDT?interval=1m&limit=${limit}`), false, `limit=${limit}`);
   }
   assert.equal(isAllowedApiRoute('/api/orders'), false);
-  assert.equal(isAllowedApiRoute('/api/market/prices/SCAMUSDT'), false);
+  // Stage 07 universe: будь-яка USDT-пара проходить форматний гейт IPC;
+  // невалідний формат і не-USDT пари відхиляються.
+  assert.equal(isAllowedApiRoute('/api/market/prices/SCAMUSDT'), true);
+  assert.equal(isAllowedApiRoute('/api/market/prices/NEWCOINUSDT'), true);
+  assert.equal(isAllowedApiRoute('/api/market/prices/BTCUSD'), false);
+  assert.equal(isAllowedApiRoute('/api/market/prices/btcusdt'), false);
+  assert.equal(isAllowedApiRoute('/api/market/universe'), true);
+  assert.equal(isAllowedApiRoute('/api/market/candles/NEWCOINUSDT?interval=5m&limit=100'), true);
   assert.equal(isAllowedApiRoute('http://127.0.0.1:8765/api/system/status'), false);
+  assert.equal(isAllowedApiRoute('/api/system/selfcheck'), true);
+  assert.equal(isAllowedApiRoute('/api/predictions/status'), true);
+  assert.equal(isAllowedApiRoute('/api/predictions/status', 'POST'), false);
+  // PRED-002 (0.1.106): список прогнозів — GET із числовим limit.
+  assert.equal(isAllowedApiRoute('/api/predictions/list?limit=100'), true);
+  assert.equal(isAllowedApiRoute('/api/predictions/list?limit=500'), true);
+  assert.equal(isAllowedApiRoute('/api/predictions/list'), false);
+  assert.equal(isAllowedApiRoute('/api/predictions/list?limit=1000'), false);
+  assert.equal(isAllowedApiRoute('/api/predictions/list?limit=100', 'POST'), false);
+  // PRED-002 (0.1.110): арена моделей — GET без параметрів.
+  assert.equal(isAllowedApiRoute('/api/predictions/arena'), true);
+  assert.equal(isAllowedApiRoute('/api/predictions/arena', 'POST'), false);
+  // STAT-002 (0.2.12): реєстр експериментів — GET без параметрів, лише цей шлях.
+  assert.equal(isAllowedApiRoute('/api/predictions/experiments'), true);
+  assert.equal(isAllowedApiRoute('/api/predictions/experiments', 'POST'), false);
+  assert.equal(isAllowedApiRoute('/api/predictions/experiments/extra'), false);
+  assert.equal(isAllowedPostApiRoute('/api/system/selfcheck'), false);
+  assert.equal(isAllowedApiRoute('/api/wallet/status'), true);
+});
+
+test('the only POSTs allowed through Electron IPC are virtual wallet routes', () => {
+  assert.equal(isAllowedPostApiRoute('/api/wallet/initialize'), true);
+  assert.equal(isAllowedPostApiRoute('/api/wallet/trades/buy'), true);
+  assert.equal(isAllowedPostApiRoute('/api/wallet/trades/sell'), true);
+  assert.equal(isAllowedApiRoute('/api/wallet/initialize', 'POST'), true);
+  // Same paths with the wrong method, and every other POST, stay blocked.
+  assert.equal(isAllowedApiRoute('/api/wallet/initialize'), false);
+  assert.equal(isAllowedApiRoute('/api/wallet/trades/buy'), false);
+  assert.equal(isAllowedPostApiRoute('/api/wallet/status'), false);
+  // Історія угод (0.1.28): лише читання GET, POST заборонено.
+  assert.equal(isAllowedApiRoute('/api/wallet/trades'), true);
+  assert.equal(isAllowedPostApiRoute('/api/wallet/trades'), false);
+  assert.equal(isAllowedPostApiRoute('/api/market/prices'), false);
+  assert.equal(isAllowedPostApiRoute('/api/orders'), false);
+  assert.equal(isAllowedApiRoute('/api/wallet/initialize?amount=1000', 'POST'), false);
+  assert.equal(isAllowedApiRoute('/api/wallet/initialize', 'DELETE'), false);
+});
+
+test('wallet POST bodies must contain exactly the expected fields', () => {
+  assert.equal(isAllowedWalletPostBody('/api/wallet/initialize', { amount_usdt: '1000' }), true);
+  assert.equal(isAllowedWalletPostBody('/api/wallet/trades/buy', { symbol: 'BTCUSDT', amount_usdt: '100', idempotency_key: 'k-1' }), true);
+  assert.equal(isAllowedWalletPostBody('/api/wallet/trades/sell', { symbol: 'ETHUSDT', quantity: '0.5', idempotency_key: 'k-2' }), true);
+  assert.equal(isAllowedWalletPostBody('/api/wallet/trades/buy', { symbol: 'DOGEUSDT', amount_usdt: '100', idempotency_key: 'k-1' }), true); // Stage 07: будь-яка USDT-пара
+  assert.equal(isAllowedWalletPostBody('/api/wallet/trades/buy', { symbol: 'DOGE', amount_usdt: '100', idempotency_key: 'k-1' }), false);
+  assert.equal(isAllowedWalletPostBody('/api/wallet/trades/buy', { symbol: 'USDTUSDT', amount_usdt: '100', idempotency_key: 'k-1' }), false);
+  assert.equal(isAllowedWalletPostBody('/api/wallet/trades/buy', { symbol: 'BTCUSDT', amount_usdt: '100', idempotency_key: 'k-1', admin: true }), false);
+  // Stage 06 крок 2: купівля може нести необов'язкові рівні SL/TP.
+  assert.equal(isAllowedWalletPostBody('/api/wallet/trades/buy', { symbol: 'BTCUSDT', amount_usdt: '100', idempotency_key: 'k-1', stop_loss_price: '99000' }), true);
+  assert.equal(isAllowedWalletPostBody('/api/wallet/trades/buy', { symbol: 'BTCUSDT', amount_usdt: '100', idempotency_key: 'k-1', stop_loss_price: '99000', take_profit_price: '101000' }), true);
+  assert.equal(isAllowedWalletPostBody('/api/wallet/trades/buy', { symbol: 'BTCUSDT', amount_usdt: '100', idempotency_key: 'k-1', stop_loss_price: '9.9e4' }), false);
+  assert.equal(isAllowedWalletPostBody('/api/wallet/trades/buy', { symbol: 'BTCUSDT', amount_usdt: '100', idempotency_key: 'k-1', stop_loss_price: 99000 }), false);
+  assert.equal(isAllowedWalletPostBody('/api/wallet/trades/sell', { symbol: 'BTCUSDT', quantity: '0.5', idempotency_key: 'k-1', stop_loss_price: '99000' }), false);
+  assert.equal(isAllowedWalletPostBody('/api/wallet/trades/sell', { symbol: 'BTCUSDT', quantity: '1e3', idempotency_key: 'k-1' }), false);
+  assert.equal(isAllowedWalletPostBody('/api/wallet/trades/sell', { symbol: 'BTCUSDT', quantity: '0.5', idempotency_key: 'bad key' }), false);
+  assert.equal(isAllowedWalletPostBody('/api/wallet/initialize', { amount_usdt: 1000 }), false);
+  assert.equal(isAllowedWalletPostBody('/api/orders', { amount_usdt: '1000' }), false);
+  assert.equal(isAllowedWalletPostBody('/api/wallet/trades/buy', null), false);
+});
+
+test('risk routes (Stage 06) are the only additional POSTs through Electron IPC', () => {
+  assert.equal(isAllowedApiRoute('/api/risk/status'), true);
+  assert.equal(isAllowedPostApiRoute('/api/risk/settings'), true);
+  assert.equal(isAllowedPostApiRoute('/api/risk/emergency'), true);
+  assert.equal(isAllowedPostApiRoute('/api/risk/status'), false);
+  assert.equal(isAllowedApiRoute('/api/risk/settings'), false);
+  assert.equal(isAllowedPostApiRoute('/api/risk/orders'), false);
+});
+
+test('risk POST bodies must contain exactly the expected fields', () => {
+  const settings = { risk_per_trade_pct: '0.005', daily_loss_limit_pct: '0.02', max_drawdown_pct: '0.10', max_positions: 3, min_quote_volume_24h: '1000000', correlation_threshold: '0.80', max_correlated_positions: 1 };
+  assert.equal(isAllowedRiskPostBody('/api/risk/settings', settings), true);
+  assert.equal(isAllowedRiskPostBody('/api/risk/settings', { ...settings, max_positions: 0 }), false);
+  assert.equal(isAllowedRiskPostBody('/api/risk/settings', { ...settings, max_positions: 21 }), false);
+  assert.equal(isAllowedRiskPostBody('/api/risk/settings', { ...settings, max_positions: 2.5 }), false);
+  assert.equal(isAllowedRiskPostBody('/api/risk/settings', { ...settings, risk_per_trade_pct: '1e-2' }), false);
+  assert.equal(isAllowedRiskPostBody('/api/risk/settings', { ...settings, min_quote_volume_24h: '0' }), true);
+  assert.equal(isAllowedRiskPostBody('/api/risk/settings', { ...settings, min_quote_volume_24h: '-5' }), false);
+  assert.equal(isAllowedRiskPostBody('/api/risk/settings', { ...settings, min_quote_volume_24h: '1.5e6' }), false);
+  assert.equal(isAllowedRiskPostBody('/api/risk/settings', { ...settings, correlation_threshold: '0' }), true);
+  assert.equal(isAllowedRiskPostBody('/api/risk/settings', { ...settings, correlation_threshold: '-0.5' }), false);
+  assert.equal(isAllowedRiskPostBody('/api/risk/settings', { ...settings, correlation_threshold: '8e-1' }), false);
+  assert.equal(isAllowedRiskPostBody('/api/risk/settings', { ...settings, max_correlated_positions: 0 }), true);
+  assert.equal(isAllowedRiskPostBody('/api/risk/settings', { ...settings, max_correlated_positions: 21 }), false);
+  assert.equal(isAllowedRiskPostBody('/api/risk/settings', { ...settings, max_correlated_positions: -1 }), false);
+  assert.equal(isAllowedRiskPostBody('/api/risk/settings', { ...settings, max_correlated_positions: 1.5 }), false);
+  assert.equal(isAllowedRiskPostBody('/api/risk/settings', { ...settings, admin: true }), false);
+  assert.equal(isAllowedRiskPostBody('/api/risk/emergency', { action: 'STOP_ENTRIES' }), true);
+  assert.equal(isAllowedRiskPostBody('/api/risk/emergency', { action: 'CLOSE_ALL' }), true);
+  assert.equal(isAllowedRiskPostBody('/api/risk/emergency', { action: 'NUKE' }), false);
+  assert.equal(isAllowedRiskPostBody('/api/risk/emergency', { action: 'stop_entries' }), false);
+  assert.equal(isAllowedRiskPostBody('/api/risk/emergency', { action: 'STOP_ENTRIES', force: true }), false);
+  assert.equal(isAllowedRiskPostBody('/api/risk/emergency', null), false);
+});
+
+test('protective SL/TP routes (Stage 06 step 2) follow the same IPC allowlist pattern', () => {
+  assert.equal(isAllowedApiRoute('/api/protective/status'), true);
+  assert.equal(isAllowedPostApiRoute('/api/protective/orders'), true);
+  assert.equal(isAllowedPostApiRoute('/api/protective/cancel'), true);
+  assert.equal(isAllowedPostApiRoute('/api/protective/evaluate'), true);
+  assert.equal(isAllowedPostApiRoute('/api/protective/status'), false);
+  assert.equal(isAllowedApiRoute('/api/protective/orders'), false);
+  assert.equal(isAllowedPostApiRoute('/api/protective/orders/1'), false);
+});
+
+test('protective POST bodies must contain exactly the expected fields', () => {
+  assert.equal(isAllowedProtectivePostBody('/api/protective/orders', { symbol: 'BTCUSDT', stop_loss_price: '99000' }), true);
+  assert.equal(isAllowedProtectivePostBody('/api/protective/orders', { symbol: 'BTCUSDT', take_profit_price: '101000' }), true);
+  assert.equal(isAllowedProtectivePostBody('/api/protective/orders', { symbol: 'BTCUSDT', stop_loss_price: '99000', take_profit_price: '101000' }), true);
+  assert.equal(isAllowedProtectivePostBody('/api/protective/orders', { symbol: 'BTCUSDT' }), false);
+  assert.equal(isAllowedProtectivePostBody('/api/protective/orders', { symbol: 'DOGEUSDT', stop_loss_price: '99000' }), true); // Stage 07: будь-яка USDT-пара
+  assert.equal(isAllowedProtectivePostBody('/api/protective/orders', { symbol: 'DOGE', stop_loss_price: '99000' }), false);
+  assert.equal(isAllowedProtectivePostBody('/api/protective/orders', { symbol: 'USDTUSDT', stop_loss_price: '99000' }), false);
+  assert.equal(isAllowedProtectivePostBody('/api/protective/orders', { symbol: 'BTCUSDT', stop_loss_price: '9.9e4' }), false);
+  assert.equal(isAllowedProtectivePostBody('/api/protective/orders', { symbol: 'BTCUSDT', stop_loss_price: '99000', force: true }), false);
+  assert.equal(isAllowedProtectivePostBody('/api/protective/cancel', { symbol: 'ETHUSDT' }), true);
+  assert.equal(isAllowedProtectivePostBody('/api/protective/cancel', { symbol: 'ETHUSDT', stop_loss_price: '1' }), false);
+  assert.equal(isAllowedProtectivePostBody('/api/protective/evaluate', {}), true);
+  assert.equal(isAllowedProtectivePostBody('/api/protective/evaluate', { symbol: 'BTCUSDT' }), false);
+  assert.equal(isAllowedProtectivePostBody('/api/protective/evaluate', null), false);
+});
+
+test('history routes (Stage 07) follow the same IPC allowlist pattern', () => {
+  assert.equal(isAllowedApiRoute('/api/history/status'), true);
+  assert.equal(isAllowedPostApiRoute('/api/history/backfill'), true);
+  assert.equal(isAllowedPostApiRoute('/api/history/status'), false);
+  assert.equal(isAllowedApiRoute('/api/history/backfill'), false);
+  assert.equal(isAllowedHistoryPostBody('/api/history/backfill', { symbol: 'ALL', interval: '1m' }), true);
+  assert.equal(isAllowedHistoryPostBody('/api/history/backfill', { symbol: 'BTCUSDT', interval: '15m' }), true);
+  assert.equal(isAllowedHistoryPostBody('/api/history/backfill', { symbol: 'BTCUSDT', interval: '1h' }), true);
+  assert.equal(isAllowedHistoryPostBody('/api/history/backfill', { symbol: 'DOGEUSDT', interval: '1m' }), true); // Stage 07: будь-яка USDT-пара
+  assert.equal(isAllowedHistoryPostBody('/api/history/backfill', { symbol: 'BTCUSDT', interval: '3m' }), true);
+  assert.equal(isAllowedHistoryPostBody('/api/history/backfill', { symbol: 'BTCUSDT', interval: '5m' }), true);
+  assert.equal(isAllowedHistoryPostBody('/api/history/backfill', { symbol: 'DOGE', interval: '1m' }), false);
+  assert.equal(isAllowedHistoryPostBody('/api/history/backfill', { symbol: 'USDTUSDT', interval: '1m' }), false);
+  assert.equal(isAllowedHistoryPostBody('/api/history/backfill', { symbol: 'BTCUSDT', interval: '30m' }), false);
+  // Експорт Parquet (Stage 07 крок 2): той самий формат тіла, окремий маршрут.
+  assert.equal(isAllowedApiRoute('/api/history/parquet/status'), true);
+  assert.equal(isAllowedPostApiRoute('/api/history/parquet'), true);
+  assert.equal(isAllowedApiRoute('/api/wallet/snapshots'), true);
+  assert.equal(isAllowedPostApiRoute('/api/wallet/restore'), true);
+  assert.equal(isAllowedWalletPostBody('/api/wallet/restore', { snapshot: 'spot-paper-20261224T120000000000Z-0123456789abcdef0123456789abcdef.sqlite3' }), true);
+  assert.equal(isAllowedWalletPostBody('/api/wallet/restore', { snapshot: '../evil.sqlite3' }), false);
+  assert.equal(isAllowedWalletPostBody('/api/wallet/restore', { snapshot: 'spot-paper-x.sqlite3', extra: 1 }), false);
+  assert.equal(isAllowedApiRoute('/api/history/dataset/status'), true);
+  assert.equal(isAllowedPostApiRoute('/api/history/dataset'), true);
+  assert.equal(isAllowedPostApiRoute('/api/history/baselines'), true);
+  assert.equal(isAllowedHistoryPostBody('/api/history/baselines', { symbol: 'BTCUSDT', interval: '1m', horizon: 5 }), true);
+  assert.equal(isAllowedHistoryPostBody('/api/history/baselines', { symbol: 'ALL', interval: '1m', horizon: 5 }), false);
+  assert.equal(isAllowedHistoryPostBody('/api/history/baselines', { symbol: 'BTCUSDT', interval: '1m', horizon: 0 }), false);
+  assert.equal(isAllowedHistoryPostBody('/api/history/baselines', { symbol: 'BTCUSDT', interval: '1m', horizon: 5, folds: 5 }), true);
+  assert.equal(isAllowedHistoryPostBody('/api/history/baselines', { symbol: 'BTCUSDT', interval: '1m', horizon: 5, folds: 13 }), false);
+  assert.equal(isAllowedHistoryPostBody('/api/history/baselines', { symbol: 'BTCUSDT', interval: '1m', horizon: 5, folds: 2.5 }), false);
+  assert.equal(isAllowedHistoryPostBody('/api/history/baselines', { symbol: 'BTCUSDT', interval: '1m', horizon: 5, folds: 5, compare_horizons: true }), true);
+  assert.equal(isAllowedHistoryPostBody('/api/history/baselines', { symbol: 'BTCUSDT', interval: '1m', horizon: 5, compare_horizons: 'true' }), false);
+  assert.equal(isAllowedHistoryPostBody('/api/history/baselines', { symbol: 'BTCUSDT', interval: '1m', horizon: 5, triple_barrier: true }), true);
+  assert.equal(isAllowedHistoryPostBody('/api/history/baselines', { symbol: 'BTCUSDT', interval: '1m', horizon: 5, triple_barrier: 'yes' }), false);
+  assert.equal(isAllowedHistoryPostBody('/api/history/baselines', { symbol: 'BTCUSDT', interval: '1m', horizon: 5, per_bar_predictions: true }), true);
+  assert.equal(isAllowedHistoryPostBody('/api/history/baselines', { symbol: 'BTCUSDT', interval: '1m', horizon: 5, folds: 5, per_bar_predictions: true }), true);
+  assert.equal(isAllowedHistoryPostBody('/api/history/baselines', { symbol: 'BTCUSDT', interval: '1m', horizon: 5, per_bar_predictions: 'yes' }), false);
+  // 0.2.35: фоновий масовий прогін — старт (інтервал+горизонт), статус, скасування ({}).
+  assert.equal(isAllowedApiRoute('/api/history/per-bar-all/status'), true);
+  assert.equal(isAllowedPostApiRoute('/api/history/per-bar-all'), true);
+  assert.equal(isAllowedPostApiRoute('/api/history/per-bar-all/cancel'), true);
+  assert.equal(isAllowedHistoryPostBody('/api/history/per-bar-all', { interval: '1m', horizon: 5 }), true);
+  assert.equal(isAllowedHistoryPostBody('/api/history/per-bar-all', { interval: '30m', horizon: 5 }), false);
+  assert.equal(isAllowedHistoryPostBody('/api/history/per-bar-all', { interval: '1m', horizon: 0 }), false);
+  assert.equal(isAllowedHistoryPostBody('/api/history/per-bar-all', { interval: '1m', horizon: 5, symbol: 'BTCUSDT' }), false);
+  assert.equal(isAllowedHistoryPostBody('/api/history/per-bar-all/cancel', {}), true);
+  assert.equal(isAllowedHistoryPostBody('/api/history/per-bar-all/cancel', { force: true }), false);
+  assert.equal(isAllowedHistoryPostBody('/api/history/baselines', { symbol: 'BTCUSDT', interval: '1m', horizon: 5, live_predictions: true }), true);
+  assert.equal(isAllowedHistoryPostBody('/api/history/baselines', { symbol: 'BTCUSDT', interval: '1m', horizon: 5, live_predictions: 'yes' }), false);
+  assert.equal(isAllowedHistoryPostBody('/api/history/baselines', { symbol: 'BTCUSDT', interval: '1m', horizon: 5, triple_barrier_model: true }), true);
+  assert.equal(isAllowedHistoryPostBody('/api/history/baselines', { symbol: 'BTCUSDT', interval: '1m', horizon: 5, triple_barrier_model: 'yes' }), false);
+  assert.equal(isAllowedHistoryPostBody('/api/history/baselines', { symbol: 'BTCUSDT', interval: '1m', horizon: 5, live_history: true }), true);
+  assert.equal(isAllowedHistoryPostBody('/api/history/baselines', { symbol: 'BTCUSDT', interval: '1m', horizon: 5, live_history: 'yes' }), false);
+  assert.equal(isAllowedHistoryPostBody('/api/history/baselines', { symbol: 'BTCUSDT', interval: '1m', horizon: 5, backtest: true }), true);
+  assert.equal(isAllowedHistoryPostBody('/api/history/baselines', { symbol: 'BTCUSDT', interval: '1m', horizon: 5, backtest: 'yes' }), false);
+  assert.equal(isAllowedHistoryPostBody('/api/history/baselines', { symbol: 'BTCUSDT', interval: '1m', horizon: 5, backtest_model: true }), true);
+  assert.equal(isAllowedHistoryPostBody('/api/history/baselines', { symbol: 'BTCUSDT', interval: '1m', horizon: 5, backtest_model: 'yes' }), false);
+  // BACKTEST-001 (0.1.104): вибір стратегії / моделі — лише білі списки.
+  assert.equal(isAllowedHistoryPostBody('/api/history/baselines', { symbol: 'BTCUSDT', interval: '1m', horizon: 5, backtest: true, backtest_strategy: 'rsi_rule' }), true);
+  assert.equal(isAllowedHistoryPostBody('/api/history/baselines', { symbol: 'BTCUSDT', interval: '1m', horizon: 5, backtest: true, backtest_strategy: 'crystal_ball' }), false);
+  assert.equal(isAllowedHistoryPostBody('/api/history/baselines', { symbol: 'BTCUSDT', interval: '1m', horizon: 5, backtest_model: true, backtest_model_kind: 'forest' }), true);
+  assert.equal(isAllowedHistoryPostBody('/api/history/baselines', { symbol: 'BTCUSDT', interval: '1m', horizon: 5, backtest_model: true, backtest_model_kind: 'neural' }), false);
+  // BACKTEST-003 (0.1.111): бар'єри стоп/тейк — число (0, 50], комбінації ключів.
+  assert.equal(isAllowedHistoryPostBody('/api/history/baselines', { symbol: 'BTCUSDT', interval: '1m', horizon: 5, backtest: true, backtest_strategy: 'momentum', backtest_stop_loss_pct: 2 }), true);
+  assert.equal(isAllowedHistoryPostBody('/api/history/baselines', { symbol: 'BTCUSDT', interval: '1m', horizon: 5, backtest: true, backtest_strategy: 'momentum', backtest_stop_loss_pct: 2, backtest_take_profit_pct: 4 }), true);
+  assert.equal(isAllowedHistoryPostBody('/api/history/baselines', { symbol: 'BTCUSDT', interval: '1m', horizon: 5, backtest_model: true, backtest_model_kind: 'forest', backtest_take_profit_pct: 4 }), true);
+  assert.equal(isAllowedHistoryPostBody('/api/history/baselines', { symbol: 'BTCUSDT', interval: '1m', horizon: 5, backtest: true, backtest_strategy: 'momentum', backtest_stop_loss_pct: 0 }), false);
+  assert.equal(isAllowedHistoryPostBody('/api/history/baselines', { symbol: 'BTCUSDT', interval: '1m', horizon: 5, backtest: true, backtest_strategy: 'momentum', backtest_stop_loss_pct: 60 }), false);
+  assert.equal(isAllowedHistoryPostBody('/api/history/baselines', { symbol: 'BTCUSDT', interval: '1m', horizon: 5, backtest: true, backtest_strategy: 'momentum', backtest_stop_loss_pct: '2' }), false);
+  assert.equal(isAllowedApiRoute('/api/history/dataset'), false);
+  assert.equal(isAllowedHistoryPostBody('/api/history/dataset', { symbol: 'ALL', interval: '1m', as_of: null }), true);
+  assert.equal(isAllowedHistoryPostBody('/api/history/dataset', { symbol: 'PEPEUSDT', interval: '3m', as_of: '2026-12-24T10:00:00Z' }), true);
+  assert.equal(isAllowedHistoryPostBody('/api/history/dataset', { symbol: 'PEPEUSDT', interval: '3m' }), false);
+  assert.equal(isAllowedHistoryPostBody('/api/history/dataset', { symbol: 'PEPEUSDT', interval: '3m', as_of: 42 }), false);
+  assert.equal(isAllowedApiRoute('/api/history/parquet'), false);
+  assert.equal(isAllowedHistoryPostBody('/api/history/parquet', { symbol: 'ALL', interval: '15m' }), true);
+  assert.equal(isAllowedHistoryPostBody('/api/history/parquet', { symbol: 'PEPEUSDT', interval: '3m' }), true);
+  assert.equal(isAllowedHistoryPostBody('/api/history/parquet', { symbol: 'PEPE', interval: '3m' }), false);
+  assert.equal(isAllowedHistoryPostBody('/api/history/parquet', { symbol: 'BTCUSDT', interval: '30m' }), false);
+  assert.equal(isAllowedHistoryPostBody('/api/history/parquet', { symbol: 'BTCUSDT', interval: '1m', overwrite: true }), false);
+  assert.equal(isAllowedHistoryPostBody('/api/history/backfill', { symbol: 'BTCUSDT', interval: '1m', full: true }), false);
+  assert.equal(isAllowedHistoryPostBody('/api/history/backfill', null), false);
 });
 
 test('local API errors show actionable validation messages instead of generic server details', () => {
@@ -207,7 +452,7 @@ test('backend uses process-bound readiness proof, randomized port, and never rou
   assert.match(main, /readinessRequestSignature\(token, nonce\)/);
   assert.match(main, /x-readiness-signature/);
   assert.match(main, /verifyBackendReadiness\(body, nonce, token, child\.pid\)/);
-  assert.match(main, /BACKEND_HEARTBEAT_FAILURE_THRESHOLD = 3/);
+  assert.match(main, /BACKEND_HEARTBEAT_FAILURE_THRESHOLD = 4/);
   assert.match(main, /createFailureThresholdMonitor/);
   assert.match(main, /reserveLoopbackPort/);
   assert.match(main, /ELECTRON_MAIN_PID: String\(process\.pid\)/);
@@ -217,7 +462,7 @@ test('backend uses process-bound readiness proof, randomized port, and never rou
   assert.match(localBackend, /agent: false/);
   assert.doesNotMatch(main, /fetch\(`http:\/\/127\.0\.0\.1/);
   assert.doesNotMatch(main, /127\.0\.0\.1:8765/);
-  assert.match(main, /if \(ownedChildHasExited\(child\) \|\| !port \|\| !token\)/);
+  assert.match(main, /if \(!available \|\| !token\)/); // 0.2.38: очікування готовності замість миттєвої відмови
   assert.match(main, /terminateOwnedChild\(child/);
   assert.match(main, /BACKEND_TERMINATION_GRACE_MS = 1500/);
   const ownedChild = fs.readFileSync(new URL('../desktop/owned-child.cjs', import.meta.url), 'utf8');
@@ -339,4 +584,28 @@ test('preload exposes a request bridge but never exposes or returns a session to
 test('public preview never starts a Python backend or reads a token file', () => {
   const preview = fs.readFileSync(new URL('../scripts/preview.mjs', import.meta.url), 'utf8');
   assert.doesNotMatch(preview, /uvicorn|session\.token|SESSION_TOKEN/i);
+});
+
+test('market universe-tickers GET route is allowed, POST is not (0.1.47)', () => {
+  assert.equal(isAllowedApiRoute('/api/market/universe-tickers', 'GET'), true);
+  assert.equal(isAllowedApiRoute('/api/market/universe-tickers', 'POST'), false);
+  // Stage 09 scanner (0.1.92): лише відомі періоди, refresh — лише true.
+  assert.equal(isAllowedApiRoute('/api/market/scanner?period=7d', 'GET'), true);
+  assert.equal(isAllowedApiRoute('/api/market/scanner?period=1h&refresh=true', 'GET'), true);
+  assert.equal(isAllowedApiRoute('/api/market/scanner?period=30d', 'GET'), true);
+  assert.equal(isAllowedApiRoute('/api/market/scanner?period=3d', 'GET'), false);
+  assert.equal(isAllowedApiRoute('/api/market/scanner', 'GET'), false);
+  assert.equal(isAllowedApiRoute('/api/market/scanner?period=7d', 'POST'), false);
+  // STAT-001 (0.1.93): статистика монет — лише GET.
+  assert.equal(isAllowedApiRoute('/api/statistics/coins', 'GET'), true);
+  assert.equal(isAllowedApiRoute('/api/statistics/coins', 'POST'), false);
+  // PAPER-001 (0.1.94): цикл лише через точні тіла; GET-статус окремо.
+  assert.equal(isAllowedApiRoute('/api/paper-cycle/status', 'GET'), true);
+  assert.equal(isAllowedApiRoute('/api/paper-cycle/settings', 'POST'), true);
+  assert.equal(isAllowedPaperCyclePostBody('/api/paper-cycle/settings', { enabled: true, buy_probability: 0.65, sell_probability: 0.35, order_percent: 5 }), true);
+  assert.equal(isAllowedPaperCyclePostBody('/api/paper-cycle/settings', { enabled: true, buy_probability: 0.65, sell_probability: 0.35 }), false);
+  assert.equal(isAllowedPaperCyclePostBody('/api/paper-cycle/settings', { enabled: 'yes', buy_probability: 0.65, sell_probability: 0.35, order_percent: 5 }), false);
+  assert.equal(isAllowedPaperCyclePostBody('/api/paper-cycle/settings', { enabled: true, buy_probability: 0.65, sell_probability: 0.35, order_percent: 5, extra: 1 }), false);
+  assert.equal(isAllowedPaperCyclePostBody('/api/paper-cycle/run-once', {}), true);
+  assert.equal(isAllowedPaperCyclePostBody('/api/paper-cycle/run-once', { force: true }), false);
 });

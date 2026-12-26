@@ -13,7 +13,7 @@ const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '
 const requireFromProject = createRequire(import.meta.url);
 const desktopFiles = [
   'main.cjs', 'security.cjs', 'local-backend.cjs', 'single-instance.cjs',
-  'process-ready.cjs', 'backend-watchdog.cjs', 'owned-child.cjs',
+  'process-ready.cjs', 'backend-watchdog.cjs', 'owned-child.cjs', 'keep-awake.cjs',
 ];
 
 function childHasExited(child) {

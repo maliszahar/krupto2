@@ -1,9 +1,13 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
-import { Activity, AlertCircle, BookOpen, Check, CircleHelp, Clock3, Cpu, Database, ExternalLink, Gauge, HardDrive, HelpCircle, LayoutDashboard, LineChart, Menu, RefreshCw, Search, ShieldCheck, Sparkles, Wifi, X } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { Activity, AlertCircle, BookOpen, Check, CircleHelp, Cpu, Crosshair, ExternalLink, History, LayoutDashboard, Menu, RefreshCw, ScrollText, Search, Settings, ShieldCheck, Sparkles, Wallet, Wifi, X } from 'lucide-react';
 import { MarketChart } from './components/MarketChart';
-import { api, candleSelectionMatches, fmt, type CandleSnapshot, type Price, type SystemStatus } from './lib/api';
-import { formatReceivedTime, freshnessLabel, freshnessTitle } from './lib/presentation';
+import { WalletPanel } from './components/WalletPanel';
+import { TradeHistoryPanel } from './components/TradeHistoryPanel';
+import { api, candleSelectionMatches, fmt, type CandleSnapshot, type CoinStatistics, type HistoryDatasetStatus, type HistoryParquetStatus, type HistoryStatus, type Price, type PredictionJournalStatus, type ModelArenaReport, type ExperimentRegistryReport, type ResourceProfileInfo, type InstrumentInfo, type InstrumentRegistryStatus, type PredictionListReport, type ProtectiveOrderInfo, type ScannerPeriod, type ScannerReport, type UniverseTicker, type WalletStatus, type SelfCheckItem, type SelfCheckReport, type SystemStatus, type Universe } from './lib/api';
+import { fmtPrice, formatReceivedTime, freshnessLabel, freshnessTitle, loadWorkspaceSettings, saveWorkspaceSettings, type WorkspaceSettings } from './lib/presentation';
 
+// Єдина версія інтерфейсу: футер колись лишився на 0.1.47, бо магія чисел не оновлювалася разом із бампами.
+const APP_VERSION = '0.2.45';
 const coins = [
   {symbol:'BTCUSDT', name:'Bitcoin', ticker:'BTC', color:'#f7931a', icon:'₿'},
   {symbol:'ETHUSDT', name:'Ethereum', ticker:'ETH', color:'#8b9eff', icon:'◆'},
@@ -11,13 +15,30 @@ const coins = [
   {symbol:'BNBUSDT', name:'BNB', ticker:'BNB', color:'#f3ba2f', icon:'⬡'},
   {symbol:'XRPUSDT', name:'XRP', ticker:'XRP', color:'#dce3eb', icon:'✕'},
 ];
+const featuredSymbols = coins.map(c=>c.symbol);
+function coinMeta(symbol:string){const found=coins.find(c=>c.symbol===symbol);if(found)return found;const ticker=symbol.endsWith('USDT')?symbol.slice(0,-4):symbol;return {symbol,name:ticker,ticker,color:'#9fb4c8',icon:'◆'};}
+const HISTORY_INTERVALS = ['1m','3m','5m','15m','1h'];
+const HISTORY_INTERVAL_MS: Record<string, number> = {'1m': 60000, '3m': 180000, '5m': 300000, '15m': 900000, '1h': 3600000};
 const menuItems = [
-  {label:'ОГЛЯД', items:[['Панель керування',LayoutDashboard],['Ринок зараз',LineChart],['Сканер монет',Search]]},
-  {label:'ВІРТУАЛЬНА ТОРГІВЛЯ', items:[['Віртуальний гаманець',ShieldCheck],['Історія операцій',Database]]},
-  {label:'ДОСЛІДЖЕННЯ', items:[['Статистика монет',Activity],['Навчання ШІ',Sparkles]]},
+  {label:'ОГЛЯД', items:[
+    ['Панель керування',LayoutDashboard,'Головний екран: ціни основних монет, пошук по всьому універсу USDT, графік, віртуальний гаманець і стан системи.'],
+    ['Сканер монет',Search,'Рух монет за 1г / 24г / 7д / 30д по всьому універсу Binance — лише за закритими свічками.'],
+  ]},
+  {label:'ВІРТУАЛЬНА ТОРГІВЛЯ', items:[
+    ['Віртуальний гаманець',Wallet,'Віртуальні USDT: створення рахунку, ручні купівля/продаж, позиції та комісії. Реальні кошти не використовуються.'],
+    ['Історія операцій',History,'Кожна віртуальна угода з результатом у USDT і відсотках від ціни входу; фільтр: усі, тільки плюси, тільки мінуси.'],
+  ]},
+  {label:'ДОСЛІДЖЕННЯ', items:[
+    ['Прогнози',Crosshair,'Кожен прогноз моделі по свічках: напрям, імовірність угору та фактичний результат — влучив чи ні.'],
+    ['Статистика монет',Activity,'Свічки, прогнози та їхня точність по кожній монеті окремо.'],
+    ['Навчання ШІ',Sparkles,'Навчання моделей на історії цін: бейзлайн, walk-forward, горизонти, мітки, live-прогнози та бектести вибраної монети.'],
+  ]},
+  {label:'СИСТЕМА', items:[
+    ['Стан системи',Cpu,'Стан комп’ютера та підключення Binance, історія, Parquet, датасет і самоперевірка.'],
+  ]},
 ] as const;
-const intervals = ['1m','5m','15m','1h','4h','1d'];
-const intervalLabels:Record<string,string> = {'1m':'1хв','5m':'5хв','15m':'15хв','1h':'1год','4h':'4год','1d':'1д'};
+const intervals = ['1m','3m','5m','15m','1h']; // 0.2.25: додано 3m; 0.2.27: прибрано 4h/1d (запит користувача)
+const intervalLabels:Record<string,string> = {'1m':'1хв','3m':'3хв','5m':'5хв','15m':'15хв','1h':'1год'};
 type Connection = 'loading'|'connected'|'degraded'|'disconnected';
 
 function money(value:string|undefined, digits=2) { return value ? `${fmt(value,digits)} USDT` : '—'; }
@@ -37,22 +58,138 @@ function KyivClock() {
 }
 
 export default function App() {
-  const [activeSymbol,setActiveSymbol]=useState('BTCUSDT');
-  const [interval,setIntervalValue]=useState('1m');
+  // Відновлюємо вибір монети/періоду/меню з минулого запуску; битий запис
+  // валідатор відхиляє, і тоді діють звичайні значення за промовчанням.
+  const [savedSettings]=useState<WorkspaceSettings|null>(()=>loadWorkspaceSettings(
+    coins.map(c=>c.symbol),
+    intervals,
+    menuItems.flatMap(section=>section.items.map(item=>item[0])),
+  ));
+  const [activeSymbol,setActiveSymbol]=useState(savedSettings?.symbol ?? 'BTCUSDT');
+  const [interval,setIntervalValue]=useState(savedSettings?.interval && intervals.includes(savedSettings.interval) ? savedSettings.interval : '1m'); // 0.2.27: старий вибір 4h/1d не лишає висячого інтервалу
   const [prices,setPrices]=useState<Record<string,Price>>({});
   const [candleResult,setCandleResult]=useState<{symbol:string;interval:string;data:CandleSnapshot;receivedAt:Date}|null>(null);
   const [candleError,setCandleError]=useState<{key:string;message:string}|null>(null);
   const [system,setSystem]=useState<SystemStatus|null>(null);
+  const [resProfile,setResProfile]=useState<ResourceProfileInfo|null>(null);
+  const [resNote,setResNote]=useState('');
+  const [instStatus,setInstStatus]=useState<InstrumentRegistryStatus|null>(null);
+  const [instBusy,setInstBusy]=useState(false);
+  const [instSymbol,setInstSymbol]=useState('');
+  const [instInfo,setInstInfo]=useState<InstrumentInfo|null>(null);
+  const [instResult,setInstResult]=useState('');
+  const syncInstruments=async()=>{setInstBusy(true);setInstResult('');try{const r=await api.instrumentsSync();const counts=r.diff.counts;setInstResult(`Снапшот записано: ${r.symbols} символів. Змін від попереднього снапшоту: нових лістингів ${counts.listed}, зникло з реєстру ${counts.removed}, зупинено (не TRADING) ${counts.halted}, відновлено ${counts.resumed}, змін фільтрів ${counts.filter_changes}.`);try{setInstStatus(await api.instrumentsStatus());}catch{/* статус лишається попереднім */}}catch(error){setInstResult(error instanceof Error?error.message:'Синхронізацію реєстру не вдалося виконати.');}finally{setInstBusy(false);}};
+  const lookupInstrument=async()=>{const sym=instSymbol.trim().toUpperCase();if(!sym)return;if(!/^[A-Z0-9]{2,20}USDT$/.test(sym)){setInstInfo(null);setInstResult('Потрібна повна USDT-пара (напр. BTCUSDT), а не короткий тікер — реєстр інструментів шукає саме пару.');return;}try{setInstInfo(await api.instrumentInfo(sym));setInstResult('');}catch(error){setInstInfo(null);setInstResult(error instanceof Error?error.message:'Символ не знайдено в реєстрі.');}};
+  const chooseResourceProfile=async(name:string)=>{try{const r=await api.systemResourcesSettings(name);setResProfile(r);setResNote(`Профіль ресурсів збережено: «${r.profiles[r.profile]?.label_uk??r.profile}».`);}catch(error){setResNote(error instanceof Error?error.message:'Не вдалося зберегти профіль ресурсів.');}};
+  const [history,setHistory]=useState<HistoryStatus|null>(null);
+  const [historyBusy,setHistoryBusy]=useState(false);
+  const [parquet,setParquet]=useState<HistoryParquetStatus|null>(null);
+  const [parquetBusy,setParquetBusy]=useState(false);
+  const [dataset,setDataset]=useState<HistoryDatasetStatus|null>(null);
+  const [datasetBusy,setDatasetBusy]=useState(false);
+  const [predictionJournal,setPredictionJournal]=useState<PredictionJournalStatus|null>(null);
+  const [autoBusy,setAutoBusy]=useState(false);
+  const [baselinesBusy,setBaselinesBusy]=useState(false);
+  const [perBarBusy,setPerBarBusy]=useState(false);
+  const [perBarAllBusy,setPerBarAllBusy]=useState(false);
+  const [liveBusy,setLiveBusy]=useState(false);
+  const [backtestBusy,setBacktestBusy]=useState(false);
+  // BACKTEST-001 (0.1.104): вибір стратегії правила та виду моделі бектесту.
+  const [backtestStrategy,setBacktestStrategy]=useState('momentum');
+  const [backtestModelKind,setBacktestModelKind]=useState('logistic');
+  // BACKTEST-003 (0.1.111): необов'язкові бар'єри стоп/тейк для бектестів (% від входу).
+  const [backtestStopLoss,setBacktestStopLoss]=useState('');
+  const [backtestTakeProfit,setBacktestTakeProfit]=useState('');
+  // 0.1.105: горизонт прогнозу моделі бектесту (бари).
+  const [backtestHorizon,setBacktestHorizon]=useState('5');
+  const [wfBusy,setWfBusy]=useState(false);
+  const [historyDetailsOpen,setHistoryDetailsOpen]=useState(false);
+  const [priceError,setPriceError]=useState<string|null>(null);
+  const [selfcheck,setSelfcheck]=useState<SelfCheckReport|null>(null);
+  const [selfcheckBusy,setSelfcheckBusy]=useState(false);
+  const [selfcheckCountdown,setSelfcheckCountdown]=useState(30);
+  const [keepAwake,setKeepAwake]=useState(()=>{try{return localStorage.getItem('crypto-ai-scalper.keep-awake.v1')==='1'}catch{return false}});
+  const [historyNote,setHistoryNote]=useState<string|null>(null);
+  const [historyFailed,setHistoryFailed]=useState<string[]>([]);
+  const [historyProgress,setHistoryProgress]=useState<{done:number;total:number;interval:string}|null>(null); // 0.2.29: інтервал у підписі прогону
+  const [universe,setUniverse]=useState<Universe|null>(null);
+  const [coinSearch,setCoinSearch]=useState('');
+  const [tableFilter,setTableFilter]=useState<'all'|'gainers'|'losers'|'volume'>('all');
+  const [visibleCount,setVisibleCount]=useState(20);
+  const [universeTickers,setUniverseTickers]=useState<Record<string,UniverseTicker>|null>(null);
+  const [scanPeriod,setScanPeriod]=useState<'24h'|ScannerPeriod>('24h');
+  const [scanReports,setScanReports]=useState<Record<string,ScannerReport>>({});
+  const [scanLoadingPeriod,setScanLoadingPeriod]=useState<string|null>(null);
+  const [scanError,setScanError]=useState<string|null>(null);
+  const [scanDirection,setScanDirection]=useState<'all'|'gainers'|'losers'|'volume'>('all');
+  const [scanSearch,setScanSearch]=useState('');
+  const [statsReport,setStatsReport]=useState<CoinStatistics|null>(null);
+  const [statsLoading,setStatsLoading]=useState(false);
+  const [statsError,setStatsError]=useState<string|null>(null);
+  const [statsSearch,setStatsSearch]=useState('');
+  const [statsSort,setStatsSort]=useState<'predictions'|'accuracy'|'candles'>('predictions');
+  const loadStatistics=useCallback(async()=>{
+    setStatsLoading(true);setStatsError(null);
+    try{const report=await api.coinStatistics();if(report)setStatsReport(report);}
+    catch(cause){setStatsError(cause instanceof Error&&cause.message?cause.message:'Не вдалося зібрати статистику монет.');}
+    finally{setStatsLoading(false)}
+  },[]);
+  // PRED-002 (0.1.106): сторінка «Прогнози» — список прогнозів по свічках із результатами.
+  const [predReport,setPredReport]=useState<PredictionListReport|null>(null);
+  const [predLoading,setPredLoading]=useState(false);
+  const [predError,setPredError]=useState<string|null>(null);
+  const [predSearch,setPredSearch]=useState('');
+  const [predFilter,setPredFilter]=useState<'all'|'pending'|'correct'|'wrong'>('all');
+  const [predLimit,setPredLimit]=useState(100);
+  const loadPredictions=useCallback(async()=>{
+    setPredLoading(true);setPredError(null);
+    try{const report=await api.predictionsList(predLimit);if(report)setPredReport(report);}
+    catch(cause){setPredError(cause instanceof Error&&cause.message?cause.message:'Не вдалося завантажити прогнози.');}
+    finally{setPredLoading(false)}
+  },[predLimit]);
+  // AI-арена (0.1.110): аналітика кожної моделі за записаними прогнозами.
+  const [arenaReport,setArenaReport]=useState<ModelArenaReport|null>(null);
+  const loadArena=useCallback(async()=>{
+    try{const report=await api.predictionsArena();if(report)setArenaReport(report);}
+    catch{/* арена необов'язкова: список прогнозів показуємо й без неї */}
+  },[]);
+  // STAT-002 (0.2.12): реєстр експериментів — усі прогони журналу, включно з негативними.
+  const [expReport,setExpReport]=useState<ExperimentRegistryReport|null>(null);
+  const loadExperiments=useCallback(async()=>{
+    try{const report=await api.predictionsExperiments();if(report)setExpReport(report);}
+    catch{/* реєстр необов'язковий: сторінка житиме й без нього */}
+  },[]);
+  const [tickersFetchedAt,setTickersFetchedAt]=useState<string|null>(null);
+  const tableSentinelRef=useRef<HTMLDivElement|null>(null);
+  const [walletPositions,setWalletPositions]=useState<WalletStatus['positions']>([]);
+  const [protectiveOrders,setProtectiveOrders]=useState<ProtectiveOrderInfo[]>([]);
+  const [sellingSymbol,setSellingSymbol]=useState<string|null>(null);
+  const [positionsNote,setPositionsNote]=useState<string|null>(null);
   const [connection,setConnection]=useState<Connection>('loading');
+  // LATENCY-001 (0.2.14): локальні тривалості запитів до Binance (не RTT).
+  const [fetchTimings,setFetchTimings]=useState<Record<string,{last_ms:number;avg_ms:number;samples:number}>|undefined>(undefined);
   const [error,setError]=useState('');
   const [help,setHelp]=useState(false);
-  const [activePage,setActivePage]=useState('Панель керування');
-  const [sidebarOpen,setSidebarOpen]=useState(true);
+  const [activePage,setActivePage]=useState(savedSettings?.page ?? 'Панель керування');
+  const [sidebarOpen,setSidebarOpen]=useState(savedSettings?.sidebarOpen ?? true);
+  useEffect(()=>{saveWorkspaceSettings({symbol:activeSymbol,interval,sidebarOpen,page:activePage})},[activeSymbol,interval,sidebarOpen,activePage]);
+  useEffect(()=>{if(activePage==='Статистика монет')void loadStatistics();},[activePage,loadStatistics]);
+  useEffect(()=>{if(activePage==='Прогнози'){void loadPredictions();void loadArena();void loadExperiments();}},[activePage,loadPredictions,loadArena,loadExperiments]);
+  // Клік по назві монети на будь-якій сторінці: обираємо монету всюди (графік,
+  // гаманець), переходимо на головну панель і прокручуємо до графіка.
+  const openCoin=(symbol:string)=>{
+    setActiveSymbol(symbol);
+    setActivePage('Панель керування');
+    window.setTimeout(()=>{try{document.getElementById('coin-chart')?.scrollIntoView?.({behavior:'smooth',block:'start'})}catch{}},80);
+  };
   const [refreshing,setRefreshing]=useState(false);
   const [retryAfterSeconds,setRetryAfterSeconds]=useState(0);
   const priceInFlight=useRef(false);
   const staleAfterSecondsRef=useRef(15);
   const candleInFlight=useRef(new Set<string>());
+  const selfcheckInFlight=useRef(false);
+  const selfcheckReportRef=useRef<SelfCheckReport|null>(null);
+  const selfcheckCountdownRef=useRef(30);
   const currentCandleSelection=useRef({symbol:activeSymbol,interval});
   currentCandleSelection.current={symbol:activeSymbol,interval};
   useEffect(()=>{
@@ -65,10 +202,10 @@ export default function App() {
     setRefreshing(true);
     try {
       const snapshot=await api.prices();
-      const next=Object.fromEntries(snapshot.quotes.map(quote=>[quote.symbol,quote]));
-      setPrices(next);
+      setPrices(previous=>{const merged={...previous};for(const quote of snapshot.quotes){const prior=merged[quote.symbol];merged[quote.symbol]=!quote.price&&prior?.price?prior:quote;}return merged;});
       const state=snapshot.status.toLowerCase() as Exclude<Connection,'loading'>;
       setConnection(state);
+      setFetchTimings(snapshot.fetch_timings);
       const retryAfter=snapshot.retry_after_seconds??0;
       setRetryAfterSeconds(retryAfter);
       const qualityErrors=snapshot.quotes.filter(quote=>quote.status==='UNAVAILABLE'&&quote.error)
@@ -82,7 +219,7 @@ export default function App() {
             :'Від Binance не отримано котирувань. Перевірте інтернет-з’єднання.');
     } catch (cause) {
       setPrices(previous=>Object.fromEntries(Object.entries(previous).map(([symbol,quote])=>{
-        if(!quote.local_receive_time)return [symbol,{symbol,status:'UNAVAILABLE',error:'Не вдалося оновити дані.'} as Price];
+        if(!quote.local_receive_time)return [symbol,{...quote,status:'STALE',warning:'Не вдалося оновити котирування. Показано останню отриману відповідь.'}];
         const age=Math.max(0,(Date.now()-Date.parse(quote.local_receive_time))/1000);
         const status=Number.isFinite(age)&&age<=staleAfterSecondsRef.current?'CACHED':'STALE';
         return [symbol,{...quote,status,local_receive_age_seconds:Number.isFinite(age)?Math.round(age*10)/10:undefined,
@@ -119,14 +256,524 @@ export default function App() {
   useEffect(()=>{void loadPrices();const timer=setInterval(()=>void loadPrices(),5000);return()=>clearInterval(timer)},[loadPrices]);
   useEffect(()=>{void loadCandles();const timer=setInterval(()=>void loadCandles(),15000);return()=>clearInterval(timer)},[loadCandles]);
   useEffect(()=>{void api.system().then(setSystem).catch(()=>setSystem(null));const timer=setInterval(()=>void api.system().then(setSystem).catch(()=>setSystem(null)),10000);return()=>clearInterval(timer)},[]);
-
+  useEffect(()=>{let alive=true;void(async()=>{try{const r=await api.systemResources();if(alive)setResProfile(r);}catch{/* профіль ресурсів недоступний — панель покаже «—» */}})();return()=>{alive=false;}},[]);
+  useEffect(()=>{let alive=true;void(async()=>{try{const s=await api.instrumentsStatus();if(alive)setInstStatus(s);}catch{/* реєстр недоступний — панель покаже «—» */}})();return()=>{alive=false;}},[]);
+  useEffect(()=>{const loadUniverse=()=>{void api.universe().then(setUniverse).catch(()=>{})};loadUniverse();const timer=setInterval(loadUniverse,60000);return()=>clearInterval(timer)},[]);
+  useEffect(()=>{const loadTickers=()=>{void api.marketUniverseTickers().then(result=>{setUniverseTickers(result.tickers);setTickersFetchedAt(result.fetched_at)}).catch(()=>{})};loadTickers();const timer=setInterval(loadTickers,60000);return()=>clearInterval(timer)},[]);
+  const loadWalletPositions=useCallback(async()=>{try{const s=await api.walletStatus();setWalletPositions(s?.initialized?s.positions??[]:[])}catch{setWalletPositions([])}try{const pr=await api.protectiveStatus();setProtectiveOrders(pr?.orders??[])}catch{setProtectiveOrders([])}},[]);
+  useEffect(()=>{void loadWalletPositions();const timer=setInterval(()=>void loadWalletPositions(),15000);return()=>clearInterval(timer)},[loadWalletPositions]);
+  const closePosition=async(position:WalletStatus['positions'][number])=>{
+    try{if(typeof window.confirm==='function'&&!window.confirm(`Закрити позицію ${position.symbol}? Продасться вся кількість (${position.quantity}) за поточним Bid.`))return}catch{}
+    setSellingSymbol(position.symbol);setPositionsNote(null);
+    try{
+      await api.walletSell(position.symbol,position.quantity,crypto.randomUUID());
+      setPositionsNote(`Позицію ${position.symbol} закрито.`);
+    }catch(cause){
+      setPositionsNote(cause instanceof Error&&cause.message?cause.message:'Не вдалося закрити позицію.');
+    }finally{setSellingSymbol(null);void loadWalletPositions()}
+  };
+  const loadHistory=useCallback(async()=>{try{setHistory(await api.historyStatus())}catch{setHistory(null)}},[]);
+  useEffect(()=>{void loadHistory()},[loadHistory]);
+  const loadParquet=useCallback(async()=>{try{setParquet(await api.historyParquetStatus())}catch{setParquet(null)}},[]);
+  useEffect(()=>{void loadParquet()},[loadParquet]);
+  const loadDataset=useCallback(async()=>{try{setDataset(await api.historyDatasetStatus())}catch{setDataset(null)}},[]);
+  useEffect(()=>{void loadDataset()},[loadDataset]);
+  const loadPredictionJournal=useCallback(async()=>{try{setPredictionJournal(await api.predictionJournalStatus())}catch{setPredictionJournal(null)}},[]);
+  useEffect(()=>{void loadPredictionJournal()},[loadPredictionJournal]);
+  const loadSelfcheck=useCallback(async()=>{
+    if(selfcheckInFlight.current)return;
+    selfcheckInFlight.current=true;
+    setSelfcheckBusy(true);
+    try{const report=await api.systemSelfcheck();selfcheckReportRef.current=report;setSelfcheck(report);void loadHistory();void loadParquet();void loadDataset();void loadPredictionJournal()}catch{/* наступна автоматична перевірка повторить */}finally{selfcheckInFlight.current=false;setSelfcheckBusy(false)}
+  },[]);
+  useEffect(()=>{void loadSelfcheck();const timer=setTimeout(()=>{const report=selfcheckReportRef.current;if(!report||report.status!=='ok'){selfcheckCountdownRef.current=30;setSelfcheckCountdown(30);void loadSelfcheck()}},3000);return()=>clearTimeout(timer)},[loadSelfcheck]); // 0.1.80: на старті ще одна перевірка за 3 с, якщо перша не показала «ок»
+  const collectParquet=async()=>{setParquetBusy(true);setHistoryNote(null);try{const histInterval=HISTORY_INTERVALS.includes(interval)?interval:'1m';const data=await api.historyParquetExport('ALL',histInterval);const rows=data.results.reduce((sum,item)=>sum+item.rows,0);setHistoryNote(`Експортовано в Parquet (${histInterval}): ${data.results.length} файлів, ${rows.toLocaleString('en-US')} рядків.${data.skipped.length?` Пропущено без свічок: ${data.skipped.length}.`:''}${data.failed.length?` Не вдалося (${data.failed.length}): ${data.failed.slice(0,8).map(item=>item.symbol).join(', ')}${data.failed.length>8?'…':''}.`:''}`);void loadParquet()}catch(cause){setHistoryNote(cause instanceof Error&&cause.message?cause.message:'Не вдалося експортувати в Parquet. Потрібно один раз запустити SETUP.bat (встановлює pyarrow) і перезапустити програму.')}finally{setParquetBusy(false)}};
+  const applyKeepAwake=(enabled:boolean)=>{try{localStorage.setItem('crypto-ai-scalper.keep-awake.v1',enabled?'1':'0')}catch{};window.marketApi?.setKeepAwake?.(enabled)?.catch(()=>{})};
+  useEffect(()=>{if(keepAwake)applyKeepAwake(true)},[]); // blocker не переживає перезапуск програми
+  const toggleKeepAwake=(enabled:boolean)=>{setKeepAwake(enabled);applyKeepAwake(enabled)};
+  // 0.2.30: папка даних програми (запит користувача — дані на F: біля програми,
+  // а не в AppData на C:). Поточний шлях/IPC дає оболонка; перенесення робить
+  // головний процес (зупинка backend → копія → перевірка → перезапуск).
+  type DataDirInfo={current:string;source:string;defaultDir:string;pointerPath:string;programDir:string;programDataDir:string};
+  const [dataDirInfo,setDataDirInfo]=useState<DataDirInfo|null>(null);
+  const [dataDirBusy,setDataDirBusy]=useState(false);
+  const [dataDirNote,setDataDirNote]=useState<string|null>(null);
+  const loadDataDir=async()=>{try{const info=await window.marketApi?.getDataDir?.();if(info)setDataDirInfo(info as DataDirInfo)}catch{/* одна браузерна перевірка не критична */}};
+  useEffect(()=>{if(activePage==='Налаштування')void loadDataDir()},[activePage]);
+  const migrateDataDir=async(mode:'program'|'custom'|'default')=>{
+    setDataDirBusy(true);setDataDirNote(null);
+    try{
+      const result=await window.marketApi?.migrateDataDir?.(mode);
+      if(!result)setDataDirNote('Змінити папку даних можна лише у застосунку (не у браузерному прев’ю).');
+      else if(result.cancelled)setDataDirNote(null);
+      else if(result.already)setDataDirNote(`Дані вже лежать тут: ${result.current}`);
+      else if(result.ok)setDataDirNote(`Готово: дані тепер у папці ${result.target} (${result.files} файлів). Стара папка лишилася резервною копією.`);
+      else setDataDirNote('Операцію скасовано.');
+    }catch(cause){
+      const raw=cause instanceof Error&&cause.message?cause.message:'Не вдалося перенести дані.';
+      setDataDirNote(raw.replace(/^Error invoking remote method '[^']+':\s*/,''));
+    }finally{setDataDirBusy(false);void loadDataDir()}
+  };
+  const collectDataset=async()=>{setDatasetBusy(true);setHistoryNote(null);try{const histInterval=HISTORY_INTERVALS.includes(interval)?interval:'1m';const data=await api.historyDatasetBuild('ALL',histInterval);const labels:Record<string,string>={OK:'дані цілі',DEGRADED:'є прогалини в даних',INVALID:'є невалідні серії',INCOMPLETE:'зібрано не повністю'};const labelCounts=data.label_counts;const labelPct=data.label_counts_pct;const labelNote=data.total_labeled_rows!=null&&labelCounts?` Міток triple-barrier: розмічено ${data.total_labeled_rows.toLocaleString('en-US')} (спочатку тейк ${(labelCounts.TP_FIRST??0).toLocaleString('en-US')} (${labelPct?.TP_FIRST??'—'}%), спочатку стоп ${(labelCounts.SL_FIRST??0).toLocaleString('en-US')} (${labelPct?.SL_FIRST??'—'}%), час вийшов ${(labelCounts.TIMEOUT??0).toLocaleString('en-US')} (${labelPct?.TIMEOUT??'—'}%), обидві межі в одній свічці ${(labelCounts.AMBIGUOUS??0).toLocaleString('en-US')} (${labelPct?.AMBIGUOUS??'—'}%)).`:'';setHistoryNote(`Датасет ${data.dataset_id} (${histInterval}): ${labels[data.status]??data.status}. Серій ${data.series_count} (цілих: ${data.ok_count}, із прогалинами: ${data.degraded_count}, невалідних: ${data.invalid_count}, помилок: ${data.error_count}${data.skipped_count?`, виключено без Parquet: ${data.skipped_count}`:''}), рядків: ${data.total_rows.toLocaleString('en-US')}.${data.total_missing_steps?` Пропущено свічок загалом: ${data.total_missing_steps.toLocaleString('en-US')}.`:''} Повних рядків ознак: ${data.total_feature_rows.toLocaleString('en-US')} (11 ознак; перші 25 свічок кожної серії — прогрів).${labelNote}${data.error_count?` Помилок серій: ${data.error_count}${data.first_errors?.length?` (перші: ${data.first_errors.map(item=>`${item.symbol}: ${item.issue}`).join('; ')})`:''}.`:''}${data.skipped_count&&data.first_skipped?.length?` Виключено без Parquet (авто): ${data.first_skipped.map(item=>item.symbol).join(', ')} — не помилка, монета не тягнеться для цього інтервалу.`:''}`);void loadDataset()}catch(cause){setHistoryNote(cause instanceof Error&&cause.message?cause.message:'Не вдалося зібрати датасет. Спершу експортуйте історію в Parquet.')}finally{setDatasetBusy(false)}};
+  const journalNote=(data:{journal?:{seq:number};journal_error?:string})=>data.journal?` Запис у журнал прогнозів: №${data.journal.seq}.`:data.journal_error?` ${data.journal_error}`:'';
+  const collectBaselines=async()=>{setBaselinesBusy(true);setHistoryNote(null);try{const histInterval=HISTORY_INTERVALS.includes(interval)?interval:'1m';const data=await api.historyBaselines(activeSymbol,histInterval,5);const momentum=data.strategies.momentum;const naive=data.strategies.always_up;setHistoryNote(`Бейзлайн ${data.symbol} (${histInterval}, горизонт ${data.horizon_bars} барів): momentum ${momentum.accuracy_pct}% точності на тесті (${data.test_rows} рядків) проти наївного «завжди вгору» ${naive.accuracy_pct}%. Це точка відліку, не сигнал.${journalNote(data)}`);void loadPredictionJournal()}catch(cause){setHistoryNote(cause instanceof Error&&cause.message?cause.message:'Не вдалося оцінити бейзлайни. Спершу експортуйте історію в Parquet; треба щонайменше ~95 свічок цієї монети.')}finally{setBaselinesBusy(false)}};
+  const collectWalkForward=async()=>{setWfBusy(true);setHistoryNote(null);try{const histInterval=HISTORY_INTERVALS.includes(interval)?interval:'1m';const data=await api.historyBaselines(activeSymbol,histInterval,5,5);const logistic=data.strategies.logistic;const naive=data.strategies.always_up;const trendRegimes=data.regime_breakdown?.trend;const regimeNote=trendRegimes?` Режими тренду (logistic): угору ${trendRegimes.up?.logistic?.accuracy_pct??'—'}%, униз ${trendRegimes.down?.logistic?.accuracy_pct??'—'}%, діапазон ${trendRegimes.range?.logistic?.accuracy_pct??'—'}%.`:'';setHistoryNote(`Walk-forward ${data.symbol} (${histInterval}, горизонт ${data.horizon_bars} барів, фолдів ${data.folds_count??5}): logistic ${logistic?logistic.accuracy_pct+'%':'немає даних'}, forest ${data.strategies.forest?data.strategies.forest.accuracy_pct+'%':'немає даних'} проти наївного «завжди вгору» ${naive.accuracy_pct}% на ${data.test_rows} тестових рядках${logistic?.brier_score!=null?` (Brier ${logistic.brier_score}${logistic.calibration?`, ECE ${logistic.calibration.expected_calibration_error}`:''})`:''}.${logistic?.advantage_verdict?` Вердикт: ${logistic.advantage_verdict==='ADVANTAGE_CONFIRMED'?'перевагу logistic над наївними правилами ПІДТВЕРДЖЕНО на цих даних':`перевагу НЕ підтверджено (потрібні accuracy вища за більшість класу та Brier < 0.25; зараз ${logistic.advantage_margin_pct??'—'} п.п. до більшості)`}.`:''}${regimeNote}${logistic?.calibration_correction?` Калібрувальне виправлення (Platt, logistic; налаштоване на першій половині тесту, виміряне на другій): log-loss ${logistic.calibration_correction.eval_log_loss_raw?.toFixed(4)??'—'} → ${logistic.calibration_correction.eval_log_loss_calibrated?.toFixed(4)??'—'}, Brier ${logistic.calibration_correction.eval_brier_raw?.toFixed(4)??'—'} → ${logistic.calibration_correction.eval_brier_calibrated?.toFixed(4)??'—'}.`:''} Це надійніша перевірка, але все ще не сигнал.${journalNote(data)}`);void loadPredictionJournal()}catch(cause){setHistoryNote(cause instanceof Error&&cause.message?cause.message:'Не вдалося виконати walk-forward. Спершу експортуйте історію в Parquet; на весь рядок треба щонайменше ~240 свічок цієї монети.')}finally{setWfBusy(false)}};
+  const collectHorizonComparison=async()=>{
+    setWfBusy(true);setHistoryNote(null);
+    try{
+      const histInterval=HISTORY_INTERVALS.includes(interval)?interval:'1m';
+      const data=await api.historyHorizonComparison(activeSymbol,histInterval,5);
+      const pct=(value:number|null|undefined)=>value==null?'—':`${value}%`;
+      const parts=data.comparisons.map(item=>{
+        if(item.error||!item.strategies)return `${item.horizon_bars} барів: немає даних`;
+        return `${item.horizon_bars}: logistic ${pct(item.strategies.logistic?.accuracy_pct)}, forest ${pct(item.strategies.forest?.accuracy_pct)}, завжди угору ${pct(item.strategies.always_up?.accuracy_pct)}`;
+      });
+      setHistoryNote(`Порівняння горизонтів ${data.symbol} (${histInterval}, walk-forward, фолдів ${data.folds_count}): ${parts.join(' · ')}. Горизонт — на скільки свічок уперед дивиться прогноз; це порівняння моделей, не торговий сигнал.${journalNote(data)}`);void loadPredictionJournal();
+    }catch(cause){
+      setHistoryNote(cause instanceof Error&&cause.message?cause.message:'Не вдалося порівняти горизонти. Спершу експортуйте історію в Parquet і зіберіть датасет; на серію треба щонайменше ~240 свічок цієї монети.');
+    }finally{setWfBusy(false)}
+  };
+  const collectTripleBarrier=async()=>{
+    setWfBusy(true);setHistoryNote(null);
+    try{
+      const histInterval=HISTORY_INTERVALS.includes(interval)?interval:'1m';
+      const data=await api.historyTripleBarrier(activeSymbol,histInterval);
+      const pct=(name:string)=>data.counts_pct?.[name]??'—';
+      setHistoryNote(`Triple-barrier мітки ${data.symbol} (${histInterval}, тейк ${data.tp_mult}×ATR / стоп ${data.sl_mult}×ATR / вертикаль ${data.vertical_bars} барів): спочатку тейк ${data.counts.TP_FIRST} (${pct('TP_FIRST')}%), спочатку стоп ${data.counts.SL_FIRST} (${pct('SL_FIRST')}%), час вийшов ${data.counts.TIMEOUT} (${pct('TIMEOUT')}%), обидві межі в одній свічці ${data.counts.AMBIGUOUS} (${pct('AMBIGUOUS')}%); розмічено ${data.labeled_rows} з ${data.rows_total}. Це розмітка для майбутніх моделей, не сигнал.${journalNote(data)}`);void loadPredictionJournal();
+    }catch(cause){
+      setHistoryNote(cause instanceof Error&&cause.message?cause.message:'Не вдалося порахувати triple-barrier мітки. Спершу експортуйте історію в Parquet; на серію треба щонайменше ~100 свічок цієї монети.');
+    }finally{setWfBusy(false)}
+  };
+  const collectPerBarPredictions=async()=>{
+    setPerBarBusy(true);setHistoryNote(null);
+    try{
+      const histInterval=HISTORY_INTERVALS.includes(interval)?interval:'1m';
+      const data=await api.historyPerBarPredictions(activeSymbol,histInterval,5);
+      setHistoryNote(`Прогнози по свічках ${data.symbol} (${histInterval}, ${data.strategy}, горизонт ${data.horizon_bars} барів): записано ${data.predictions_recorded??0} прогнозів у журнал по свічках (AI1–AI3 — напрям угору/униз, AI4 — очікуваний рух у %; окремі записи кожної моделі), влучень AI1 ${data.correct} з ${data.scored}${data.accuracy_pct!=null?` (${data.accuracy_pct}%)`:''}${data.brier_score!=null?`, Brier ${data.brier_score}`:''}${data.regression?` AI4 відстань: помилка ходу MAE ${data.regression.mae_return_pct??'—'}%, напрям AI4 ${data.regression.accuracy_pct??'—'}%.`:''}${data.multi&&data.multi.scored>0?` AI5 (1m+5m): напрям угору ${data.multi.accuracy_pct??'—'}%, очікуваний рух MAE ${data.multi.mae_return_pct??'—'}%.`:''} Це перевірка на закритих свічках із відомим результатом, не сигнал.${data.prediction_log_error?` ${data.prediction_log_error}`:''}${journalNote(data)}`);
+      void loadPredictionJournal();
+    }catch(cause){
+      setHistoryNote(cause instanceof Error&&cause.message?cause.message:'Не вдалося записати прогнози по свічках. Спершу експортуйте історію в Parquet і зберіть датасет.');
+    }finally{setPerBarBusy(false)}
+  };
+  const collectPerBarPredictionsAll=async()=>{
+    const histInterval=HISTORY_INTERVALS.includes(interval)?interval:'1m';
+    setPerBarAllBusy(true); setHistoryNote(null);
+    try{
+      // 0.2.35: прогін живе у backend (фонова задача) — фронт лише опитує
+      // статус. Так прогін не вмирає від тайм-аутів і його видно/зупиняти
+      // можна з будь-якої сторінки програми.
+      let status=await api.historyPerBarAll(histInterval,5);
+      while(status.running){
+        setHistoryNote(`Прогнози по всіх монетах (${histInterval}): ${status.done}/${status.total} монет — записано нових прогнозів: ${status.recorded}${status.skipped_done?` · готових пропущено: ${status.skipped_done}`:''}${status.failed.length?` · пропущено ${status.failed.length}`:''}${status.current?` · зараз ${status.current}`:''}… Прогін іде у фоні програми: можна ходити по сторінках, але не закривайте програму.`);
+        await new Promise(resolve=>setTimeout(resolve,3000));
+        status=await api.historyPerBarAllStatus();
+      }
+      if(status.error){
+        setHistoryNote(`Масовий прогін зупинився на монеті ${status.done}/${status.total}: ${status.error} Записано нових прогнозів: ${status.recorded}. Повторний запуск безпечний — готові монети пропустяться.`);
+      }else if(status.cancelled){
+        setHistoryNote(`Масовий прогін зупинено вручну на монеті ${status.done}/${status.total}: записано нових прогнозів ${status.recorded}${status.skipped_done?`, готових пропущено: ${status.skipped_done}`:''}. Повторний запуск безпечний — готові монети пропустяться швидко.`);
+      }else{
+        setHistoryNote(`Масовий прогін завершено: ${status.done} монет (${histInterval}), записано ${status.recorded} нових прогнозів по свічках (AI1–AI3 — напрям угору/униз, AI4 — очікуваний рух у %, на 1m ще AI5 1m+5m; окремі записи кожної моделі)${status.skipped_done?`, готових пропущено: ${status.skipped_done}`:''}${status.failed.length?`; пропущено ${status.failed.length}: ${status.failed.slice(0,8).join(', ')}${status.failed.length>8?'…':''}`:''}. Це перевірки на закритих свічках, не сигнали; арена моделей оновлена під цим блоком.`);
+      }
+      void loadPredictionJournal();
+    }catch(cause){
+      setHistoryNote(cause instanceof Error&&cause.message?cause.message:'Не вдалося запустити масовий прогін прогнозів по свічках.');
+    }finally{setPerBarAllBusy(false)}
+  };
+  const collectLivePredictions=async(fromHistory=false)=>{
+    setLiveBusy(true);setHistoryNote(null);
+    try{
+      const histInterval=HISTORY_INTERVALS.includes(interval)?interval:'1m';
+      const data=fromHistory
+        ? await api.historyLiveFromHistory(activeSymbol,histInterval,5)
+        : await api.historyLivePredictions(activeSymbol,histInterval,5);
+      setHistoryNote(`${fromHistory?'Live-прогнози з історії':'Live-прогнози'} ${data.symbol} (${histInterval}, ${data.strategy}, горизонт ${data.horizon_bars} барів): нових прогнозів ${data.predicted_new??0} (результат ще не настав), закрито старих ${data.resolved??0}${data.pending_total!=null?`, усього очікує результату: ${data.pending_total}`:''}. Прогноз за закритою свічкою — оцінка моделі, не сигнал.${data.latest_explanation?` Найновіший сигнал ${data.latest_explanation.direction} (p↑=${data.latest_explanation.probability_up}): головне — ${data.latest_explanation.top.map(item=>`${item.feature} (${item.contribution>0?'+':''}${item.contribution})`).join(', ')} (внески ознак у logit; пояснення, не гарантія).`:''}${data.resolution_error?` ${data.resolution_error}`:''}${data.prediction_log_error?` ${data.prediction_log_error}`:''}${journalNote(data)}`);
+      void loadPredictionJournal();
+    }catch(cause){
+      setHistoryNote(cause instanceof Error&&cause.message?cause.message:'Не вдалося записати live-прогнози. Спершу експортуйте історію в Parquet і зберіть датасет.');
+    }finally{setLiveBusy(false)}
+  };
+  const collectTripleBarrierModel=async()=>{
+    setWfBusy(true);setHistoryNote(null);
+    try{
+      const histInterval=HISTORY_INTERVALS.includes(interval)?interval:'1m';
+      const data=await api.historyTripleBarrierModel(activeSymbol,histInterval);
+      setHistoryNote(`Модель міток ${data.symbol} (${histInterval}, ${data.strategy}, тейк ${data.tp_mult}×ATR / стоп ${data.sl_mult}×ATR / вертикаль ${data.vertical_bars} барів): вчиться передбачати, що швидше — тейк чи стоп; влучень ${data.correct} з ${data.scored}${data.accuracy_pct!=null?` (${data.accuracy_pct}%)`:''} проти більшості класу ${data.majority_accuracy_pct??'—'}%${data.brier_score!=null?`, Brier ${data.brier_score}`:''}; навчено на ${data.train_rows} рядках (ембарго ${data.embargo_rows})${data.forest_accuracy_pct!=null?`; forest (дерева) на тих самих рядках: ${data.forest_correct} з ${data.forest_scored} (${data.forest_accuracy_pct}%, Brier ${data.forest_brier_score})`:''}; таймаут/неоднозначні (${data.excluded_timeout_rows+data.excluded_ambiguous_rows} рядків) у навчання не ввійшли. Це оцінка розмітки, не сигнал.${journalNote(data)}`);
+      void loadPredictionJournal();
+    }catch(cause){
+      setHistoryNote(cause instanceof Error&&cause.message?cause.message:'Не вдалося навчити модель міток. Спершу експортуйте історію в Parquet і зберіть датасет; треба більше розмічених свічок із визначеним першим дотиком.');
+    }finally{setWfBusy(false)}
+  };
+  // BACKTEST-003 (0.1.111): бар'єри з полів; порожнє поле = без бар'єра.
+  const backtestBarriers=()=>{
+    const stopLossPct=backtestStopLoss.trim()===''?undefined:Number(backtestStopLoss);
+    const takeProfitPct=backtestTakeProfit.trim()===''?undefined:Number(backtestTakeProfit);
+    return {stopLossPct:stopLossPct!==undefined&&Number.isFinite(stopLossPct)?stopLossPct:undefined,
+      takeProfitPct:takeProfitPct!==undefined&&Number.isFinite(takeProfitPct)?takeProfitPct:undefined};
+  };
+  const barrierNote=(data:{stop_loss_pct?:number|null;take_profit_pct?:number|null;barrier_exits?:number|null;ambiguous_exits?:number|null})=>(
+    data.stop_loss_pct==null&&data.take_profit_pct==null?''
+    :` Бар'єри: стоп ${data.stop_loss_pct??'вимк.'}%, тейк ${data.take_profit_pct??'вимк.'}% від входу; виходів за бар'єрами ${data.barrier_exits??0} (із них неоднозначних свічок ${data.ambiguous_exits??0} — стоп першим, консервативно).`
+  );
+  const collectBacktest=async()=>{
+    setBacktestBusy(true);setHistoryNote(null);
+    try{
+      const histInterval=HISTORY_INTERVALS.includes(interval)?interval:'1m';
+      const data=await api.historyBacktest(activeSymbol,histInterval,backtestStrategy,backtestBarriers());
+      setHistoryNote(`Бектест ${data.symbol} (${histInterval}, ${data.strategy}, комісія ${(data.fee_rate_each_side*100).toFixed(2)}% за бік): угод ${data.trades} (виграшних ${data.wins}), фінальний капітал ${data.final_equity.toLocaleString('en-US')} USDT (${data.total_return_pct}%), buy&hold ${data.buy_hold_return_pct}%, комісій сплачено ${data.fees_paid.toLocaleString('en-US')} USDT, макс. просадка ${data.max_drawdown_pct}%, у ринку ${data.exposure_pct??'—'}% часу.${barrierNote(data)} Це симуляція на минулих свічках (сигнал — на закритті, угода — за відкриттям наступної), не результат і не сигнал.${data.data_sha256?` Відбиток даних #${data.data_sha256.slice(0,8)} — повторний прогін на незмінених даних дасть ті самі цифри.`:''}${journalNote(data)}`);
+      void loadPredictionJournal();
+    }catch(cause){
+      setHistoryNote(cause instanceof Error&&cause.message?cause.message:'Не вдалося прогнати бектест. Спершу експортуйте історію в Parquet; треба щонайменше ~95 свічок цієї монети.');
+    }finally{setBacktestBusy(false)}
+  };
+  const collectBacktestModel=async()=>{
+    setBacktestBusy(true);setHistoryNote(null);
+    try{
+      const histInterval=HISTORY_INTERVALS.includes(interval)?interval:'1m';
+      const data=await api.historyBacktestModel(activeSymbol,histInterval,backtestModelKind,Number(backtestHorizon),backtestBarriers());
+      setHistoryNote(`Бектест моделі ${data.symbol} (${histInterval}, горизонт ${data.horizon_bars??backtestHorizon}, ${data.strategy}, комісія ${(data.fee_rate_each_side*100).toFixed(2)}% за бік): угод ${data.trades} (виграшних ${data.wins}), фінальний капітал ${data.final_equity.toLocaleString('en-US')} USDT (${data.total_return_pct}%), buy&hold ${data.buy_hold_return_pct}%, комісій сплачено ${data.fees_paid.toLocaleString('en-US')} USDT, макс. просадка ${data.max_drawdown_pct}%, у ринку ${data.exposure_pct??'—'}% часу; перетренувань ${data.retrains??'—'} на зростаючому вікні (без підглядання в майбутнє).${barrierNote(data)} Це симуляція на минулих свічках, не результат і не сигнал.${data.data_sha256?` Відбиток даних #${data.data_sha256.slice(0,8)} — повторний прогін на незмінених даних дасть ті самі цифри.`:''}${journalNote(data)}`);
+      void loadPredictionJournal();
+    }catch(cause){
+      setHistoryNote(cause instanceof Error&&cause.message?cause.message:'Не вдалося прогнати бектест моделі. Спершу експортуйте історію в Parquet; треба більше розмічених свічок для тренування моделі.');
+    }finally{setBacktestBusy(false)}
+  };
+  const collectHistory=async(mode:'FEATURED'|'ALL',intervalOverride?:string)=>{
+    setHistoryBusy(true);setHistoryNote(null);setHistoryFailed([]);
+    try{
+      const histInterval=intervalOverride&&HISTORY_INTERVALS.includes(intervalOverride)?intervalOverride:HISTORY_INTERVALS.includes(interval)?interval:'1m';
+      let targets:string[];
+      if(mode==='ALL'){
+        // По одній парі за раз (0.1.66): фронт бачить прогрес і може
+        // чесно показати «іде прогін», а не чекати одну довгу відповідь.
+        let symbols=universe?.symbols;
+        if(!symbols||!symbols.length){
+          try{const loaded=await api.universe();symbols=loaded.symbols;setUniverse(loaded)}catch{symbols=[]}
+        }
+        targets=symbols&&symbols.length?symbols:[...featuredSymbols];
+        // Свіжі й цілі пари повторно не качаємо (0.1.72): повторні натискання
+        // автоматики тоді займають секунди, а не хвилини.
+        try{
+          const status=await api.historyStatus();
+          const stepMs=HISTORY_INTERVAL_MS[histInterval]??60000;
+          const nowMs=Date.now();
+          // 0.2.39: вікно свіжості — щонайменше 2 години (було 3 кроки: для 1m
+          // серії «старіли» за 3 хвилини, і кожен запуск качав універс заново).
+          const fresh=new Set(status.entries.filter(entry=>entry.interval===histInterval&&entry.candles>0&&entry.gaps_total===0&&entry.last_open_time_ms!=null&&(nowMs-entry.last_open_time_ms)<=Math.max(10*stepMs,2*3600*1000)).map(entry=>entry.symbol));
+          const needed=targets.filter(symbol=>!fresh.has(symbol));
+          if(fresh.size&&needed.length<targets.length)setHistoryNote(`Докачую лише відсутні, застарілі та з прогалинами пари (${histInterval}): ${needed.length} з ${targets.length}…`);
+          if(!needed.length){
+            setHistoryNote(`Історія всіх пар (${histInterval}) уже свіжа й без прогалин — пропускаю.`);
+            return {added:0,failed:[],aborted:false,skipped_unavailable:[] as string[]};
+          }
+          targets=needed;
+        }catch{/* статус недоступний — качаємо всі пари, як раніше */}
+      }else{
+        targets=[...featuredSymbols];
+      }
+      let added=0;const failed:string[]=[];const skippedUnavailable:string[]=[];let consecutiveFailed=0;let aborted=false;
+      setHistoryProgress({done:0,total:targets.length,interval:histInterval});
+      for(let index=0;index<targets.length;index++){
+        const target=targets[index];
+        // Короткий зрив зв'язку (0.1.67): та сама пара пробується ще двічі
+        // з паузами 1 с і 2 с — прогін продовжується сам, без повторного
+        // натискання. Вісім невдач поспіль — стоп циклу (зв'язок ліг):
+        // готові пари вже на диску, наступний запуск докачає лише відсутні.
+        let ok=false;let lastError='';
+        for(let attempt=0;attempt<3;attempt++){
+          try{
+            const data=await api.historyBackfill(target,histInterval);
+            added+=data.results.reduce((sum,item)=>sum+item.added,0);
+            if(data.failed.length)failed.push(...data.failed.map(item=>item.symbol));
+            // 0.2.41: пара без історії на Binance — пропуск, а не помилка;
+            // backend уже позначив її, повторно не пробуватимемо 7 днів.
+            if(data.skipped_unavailable?.length)skippedUnavailable.push(...data.skipped_unavailable.map(item=>item.symbol));
+            ok=true;break;
+          }catch(cause){
+            lastError=cause instanceof Error&&cause.message?cause.message:'';
+            if(attempt<2)await new Promise(resolve=>setTimeout(resolve,attempt===0?1000:2000));
+          }
+        }
+        if(ok){consecutiveFailed=0}else{failed.push(target+(lastError?`: ${lastError}`:''));consecutiveFailed++;}
+        setHistoryProgress({done:index+1,total:targets.length,interval:histInterval});
+        if(consecutiveFailed>=8){aborted=true;break;}
+      }
+      setHistoryFailed(failed);
+      setHistoryNote(aborted
+        ?`Збірку перервано: зв’язок з Binance перервався (завантажено свічок ${histInterval}: +${added.toLocaleString('en-US')}). Натисніть кнопку ще раз — уже завантажені пари не перекачуються, докачаються лише відсутні.`
+        :`Завантажено свічок ${histInterval}: +${added.toLocaleString('en-US')}.${failed.length?` Не вдалося (${failed.length}): ${failed.slice(0,8).join(', ')}${failed.length>8?'…':''}.`:''}${skippedUnavailable.length?` Пропущено пар без історії на Binance: ${skippedUnavailable.length} (${skippedUnavailable.slice(0,8).join(', ')}${skippedUnavailable.length>8?'…':''}) — вони позначені в програмі, повторно не пробуватимуться 7 днів.`:''}`);
+      void loadHistory();
+      return {added,failed,aborted,skipped_unavailable:skippedUnavailable};
+    }catch(cause){
+      setHistoryNote(cause instanceof Error&&cause.message?cause.message:'Не вдалося завантажити історію.');
+    }finally{
+      setHistoryBusy(false);setHistoryProgress(null);
+    }
+  };
   const selected=prices[activeSymbol];
-  const coin=coins.find(c=>c.symbol===activeSymbol)!;
+  const coin=coinMeta(activeSymbol);
+  const allSymbols=useMemo(()=>{const base=[...featuredSymbols];for(const symbol of universe?.symbols??[])if(!base.includes(symbol))base.push(symbol);return base;},[universe]);
+  const displayQuote=(symbol:string):Price|undefined=>{const live=prices[symbol];if(live)return live;const tick=universeTickers?.[symbol];if(!tick)return undefined;return {symbol,status:'TIME_UNVERIFIED',price:tick.price,change_24h_pct:tick.change_24h_pct,quote_volume_24h:tick.quote_volume_24h,high_24h:tick.high_24h||undefined,low_24h:tick.low_24h||undefined,local_receive_time:tickersFetchedAt??undefined};};
+  const loadScanner=async(period:ScannerPeriod,refresh=false)=>{
+    setScanLoadingPeriod(period);setScanError(null);
+    try{
+      const report=await api.marketScanner(period,refresh);
+      setScanReports(previous=>({...previous,[period]:report}));
+    }catch(cause){
+      setScanError(cause instanceof Error&&cause.message?cause.message:'Не вдалося зібрати дані сканера. Спробуйте оновити трохи згодом.');
+    }finally{setScanLoadingPeriod(null)}
+  };
+  const selectScanPeriod=(period:'24h'|ScannerPeriod)=>{
+    setScanPeriod(period);setVisibleCount(20);
+    if(period!=='24h'&&!scanReports[period])void loadScanner(period);
+  };
+  const activeScanReport=scanPeriod!=='24h'?scanReports[scanPeriod]:undefined;
+  const scanCoinBySymbol=useMemo(()=>{const map:Record<string,ScannerReport['coins'][number]>={};for(const coin of activeScanReport?.coins??[])map[coin.symbol]=coin;return map;},[activeScanReport]);
+  const tableCoins=useMemo(()=>{const query=coinSearch.trim().toUpperCase();if(scanPeriod!=='24h'){if(!activeScanReport)return[];const changeOf=(symbol:string)=>scanCoinBySymbol[symbol]?.change_pct??0;const volumeOf=(symbol:string)=>Number(scanCoinBySymbol[symbol]?.quote_volume_24h??0)||0;let source=activeScanReport.coins.map(coin=>coin.symbol).filter(symbol=>!query||symbol.includes(query));if(tableFilter==='gainers')source=source.filter(symbol=>changeOf(symbol)>0).sort((a,b)=>changeOf(b)-changeOf(a));else if(tableFilter==='losers')source=source.filter(symbol=>changeOf(symbol)<0).sort((a,b)=>changeOf(a)-changeOf(b));else if(tableFilter==='volume')source=source.sort((a,b)=>volumeOf(b)-volumeOf(a));return source.map(coinMeta);}let source=query?allSymbols.filter(symbol=>symbol.includes(query)):allSymbols;if(tableFilter!=='all'&&universeTickers){const numeric=(symbol:string,field:'change_24h_pct'|'quote_volume_24h')=>Number(universeTickers[symbol]?.[field]??0)||0;source=source.filter(symbol=>universeTickers[symbol]).sort((a,b)=>tableFilter==='gainers'?numeric(b,'change_24h_pct')-numeric(a,'change_24h_pct'):tableFilter==='losers'?numeric(a,'change_24h_pct')-numeric(b,'change_24h_pct'):numeric(b,'quote_volume_24h')-numeric(a,'quote_volume_24h'));}return source.map(coinMeta);},[allSymbols,coinSearch,tableFilter,universeTickers,scanPeriod,activeScanReport,scanCoinBySymbol]);
+  const visibleTableCoins=tableCoins.slice(0,visibleCount);
+  useEffect(()=>{
+    const node=tableSentinelRef.current;if(!node)return;
+    const loadMore=()=>setVisibleCount(count=>tableCoins.length?Math.min(count+20,tableCoins.length):count);
+    let observer:IntersectionObserver|null=null;
+    if(typeof IntersectionObserver!=='undefined'){
+      observer=new IntersectionObserver(entries=>{if(entries.some(entry=>entry.isIntersecting))loadMore()},{rootMargin:'240px'});
+      observer.observe(node);
+    }
+    // Надійний запасний шлях: події коліщатка/прокрутки (0.1.53 — на Windows
+    // користувача IntersectionObserver сам по собі не спрацьовував). Працюємо
+    // тільки коли низ таблиці близько до видимої області.
+    const onScrollOrWheel=()=>{const rect=node.getBoundingClientRect();if(rect.top<=window.innerHeight+240)loadMore()};
+    window.addEventListener('wheel',onScrollOrWheel,{capture:true,passive:true});
+    window.addEventListener('scroll',onScrollOrWheel,{capture:true,passive:true});
+    window.addEventListener('resize',onScrollOrWheel,{passive:true});
+    // Страхувальна перевірка кожні 2 с: якщо події прокрутки з якихось причин
+    // не доходять (вкладений скрол-контейнер), близькість низу таблиці все
+    // одно підвантажить наступні рядки (0.1.60).
+    const timer=setInterval(onScrollOrWheel,2000);
+    return ()=>{observer?.disconnect();clearInterval(timer);window.removeEventListener('wheel',onScrollOrWheel,{capture:true});window.removeEventListener('scroll',onScrollOrWheel,{capture:true});window.removeEventListener('resize',onScrollOrWheel)};
+  },[tableCoins.length,visibleCount,tableFilter,coinSearch,activePage]);
+  const historyInterval=HISTORY_INTERVALS.includes(interval)?interval:'1m';
+  // Підказка послідовності підготовки даних (0.1.54): кнопки є, а порядок
+  // «коли що натискати» користувач не бачив. Рахуємо готовність кроків із
+  // фактичних станів (історія → Parquet → датасет) і підказуємо наступний.
+  const guideCandles=history?history.entries.filter(entry=>entry.interval===historyInterval).reduce((sum,entry)=>sum+entry.candles,0):0;
+  const guideParquetEntries=parquet?parquet.entries.filter(entry=>entry.interval===historyInterval&&entry.rows>0):[];
+  // 0.1.87: тривога лише при суттєвому відставанні експорту (≥1000 рядків),
+  // як у самоперевірці. Графік постійно дописує хвіст — кілька свіжих свічок
+  // у кількох серіях це норма, а не «!».
+  const guideParquetStale=guideParquetEntries.reduce((sum,entry)=>sum+(entry.rows_behind??0),0)>=1000;
+  const guideDatasetEntry=dataset?.datasets.find(entry=>entry.interval===historyInterval);
+  // INCOMPLETE/INVALID (є помилкові серії) — не «готовий»: автоматика сама перезбирає (0.1.62).
+  const guideDatasetReady=!!guideDatasetEntry&&(guideDatasetEntry.status==='OK'||guideDatasetEntry.status==='DEGRADED')&&guideDatasetEntry.error_count===0;
+  // DEGRADED придатний для бейзлайнів, але автоматика має його долікувати (0.1.75).
+  const guideDatasetComplete=!!guideDatasetEntry&&guideDatasetEntry.status==='OK'&&guideDatasetEntry.error_count===0;
+  // Застарілий Parquet не блокує: датасет будується з наявного експорту,
+  // оновити його можна будь-коли кнопкою кроку 2. Головна кнопка підказки
+  // одразу виконує наступний крок, щоб не шукати дію очима по панелі.
+  // Один клік «зробити все автоматично» (0.1.56): інтервал обрано на
+  // графіку (1m/5m/…), далі ланцюжок історія → Parquet → датасет →
+  // бейзлайн/walk-forward виконується сам; при першій помилці зупиняється
+  // і пише, що робити вручну (або надіслати текст розробнику).
+  const runAutoPipeline=async()=>{
+    if(autoBusy)return;
+    setAutoBusy(true);setHistoryNote(null);
+    const histInterval=HISTORY_INTERVALS.includes(interval)?interval:'1m';
+    try{
+      if(!guideCandles){
+        setHistoryNote(`Автоматика · крок 1/5: збираю історію ${histInterval} основних монет…`);
+        const targets=featuredSymbols.includes(activeSymbol)?featuredSymbols:[...featuredSymbols,activeSymbol];
+        let added=0;const failed:string[]=[];
+        for(const target of targets){try{const data=await api.historyBackfill(target,histInterval);added+=data.results.reduce((sum,item)=>sum+item.added,0);if(data.failed.length)failed.push(...data.failed.map(item=>item.symbol))}catch(cause){failed.push(target+(cause instanceof Error&&cause.message?`: ${cause.message}`:''))}}
+        void loadHistory();
+        if(!added)throw new Error(`історію не зібрано (${failed.slice(0,3).join('; ')||'порожньо'})`);
+      }else{
+        setHistoryNote(`Автоматика · крок 1/5: історія ${histInterval} уже є (${guideCandles.toLocaleString('en-US')} свічок) — пропускаю.`);
+      }
+      // 0.2.25: автоматика готує ВСІ інтервали історії (1m, 3m, 5m, 15m, 1h), а не лише
+      // обраний на графіку — інакше перемикання інтервалу одразу світиться жовтим
+      // «не готово» (скарга користувача). Свіжі серії пропускаються всередині кроків.
+      let datasetStatus:string|null=null;let universeFailedCount=0;let universeSkippedCount=0;
+      for(const iv of HISTORY_INTERVALS){
+        const isSelected=iv===histInterval;
+        let collected=false;let exported=false;
+        let dEntry:{interval:string;error_count?:number;status?:string}|null=null;
+        try{const ds=await api.historyDatasetStatus();setDataset(ds);dEntry=ds.datasets.find(item=>item.interval===iv)??null;}catch{/* статус недоступний — вирішуємо без нього */}
+        const datasetHasErrors=(dEntry?.error_count??0)>0||dEntry?.status==='INCOMPLETE'||dEntry?.status==='INVALID';
+        // 0.2.39: історію докачуємо лише коли датасету інтервалу ще немає,
+        // він із помилками, або свічок узагалі немає. Раніше — для кожного
+        // невибраного інтервалу ЗАВЖДИ, а DEGRADED-датасет ніколи не вважався
+        // «готовим», тож автоматика вічно перекачувала вже завантажені свічки.
+        const historyCandlesIv=history?history.entries.filter(entry=>entry.interval===iv).reduce((sum,entry)=>sum+entry.candles,0):0;
+        const hasGapsIv=history?history.entries.some(entry=>entry.interval===iv&&entry.gaps_total>0):false;
+        const needsHistory=!dEntry||datasetHasErrors||historyCandlesIv===0||hasGapsIv;
+        if(needsHistory){
+          setHistoryNote(`Автоматика · інтервал ${iv}: докачую історію всього універсу Binance (відсутні й застарілі пари; свіжі пропускаються)…`);
+          const universeResult=await collectHistory('ALL',iv);
+          collected=true;
+          if(universeResult?.failed.length)universeFailedCount+=universeResult.failed.length;
+          if(universeResult?.skipped_unavailable?.length)universeSkippedCount+=universeResult.skipped_unavailable.length;
+          if(universeResult?.aborted)throw new Error('зв’язок з Binance перервався під час докачки універсу. Завантажені пари збережено — натисніть автоматику ще раз, докачаються лише відсутні.');
+        }
+        let pEntries:{rows:number;rows_behind?:number}[]=[];
+        try{const ps=await api.historyParquetStatus();setParquet(ps);pEntries=ps.entries.filter(entry=>entry.interval===iv);}catch{/* статус недоступний — експортуємо, як раніше */}
+        const staleRows=pEntries.reduce((sum,entry)=>sum+(entry.rows_behind??0),0);
+        // 0.2.32: датасет цього інтервалу з помилковими серіями — експорт
+        // примусово (інакше помилка Parquet лишається назавжди: для
+        // невибраних інтервалів експорт ішов лише за stale>=1000).
+        if(!pEntries.some(entry=>entry.rows>0)||staleRows>=1000||datasetHasErrors||(isSelected&&(collected||guideParquetStale))){
+          setHistoryNote(`Автоматика · інтервал ${iv}: експортую історію в Parquet…`);
+          const exportedRes=await api.historyParquetExport('ALL',iv);
+          exported=true;
+          void loadParquet();
+          if(!exportedRes.results.length)throw new Error(`Parquet не створився для інтервалу ${iv}: немає зібраних свічок або експорт завершився без файлів`);
+        }
+        if(!dEntry||collected||exported){
+          setHistoryNote(`Автоматика · інтервал ${iv}: збираю датасет…`);
+          const built=await api.historyDatasetBuild('ALL',iv);
+          if(isSelected)datasetStatus=built.status;
+          void loadDataset();
+          setHistoryNote(`Автоматика · інтервал ${iv}: датасет ${built.dataset_id} (${built.status}) зібрано.`);
+        }else{
+          setHistoryNote(`Автоматика · інтервал ${iv}: історія, Parquet і датасет уже готові — пропускаю.`);
+        }
+      }
+      setHistoryNote(`Автоматика · крок 4/5: міряю бейзлайн і walk-forward для ${activeSymbol}…`);
+      const base=await api.historyBaselines(activeSymbol,histInterval,5);
+      const wf=await api.historyBaselines(activeSymbol,histInterval,5,5);
+      // 0.2.41: навчання саме запускається останнім кроком автоматики —
+      // масовий прогін прогнозів по всіх монетах на обраному інтервалі
+      // (той самий фоновий job, що й кнопка «Прогнози по всіх монетах»;
+      // готові монети пропускаються без повторного тренування).
+      let trainingText='';
+      try{
+        const dsNow=await api.historyDatasetStatus();setDataset(dsNow);
+        const entry=dsNow.datasets.find(item=>item.interval===histInterval) as {total_rows?:number}|undefined;
+        if(entry&&(entry.total_rows??0)>0){
+          setHistoryNote(`Автоматика · крок 5/5: треную прогнози по всіх монетах (${histInterval}) — прогін іде у фоні програми, прогрес видно тут, а зупинити можна кнопкою «Зупинити масовий прогін» нижче…`);
+          setPerBarAllBusy(true);
+          let status=await api.historyPerBarAll(histInterval,5);
+          while(status?.running){
+            setHistoryNote(`Автоматика · крок 5/5 · Тренування (${histInterval}): ${status.done}/${status.total} монет — записано нових прогнозів: ${status.recorded}${status.skipped_done?` · готових пропущено: ${status.skipped_done}`:''}${status.failed.length?` · пропущено ${status.failed.length}`:''}${status.current?` · зараз ${status.current}`:''}…`);
+            await new Promise(resolve=>setTimeout(resolve,3000));
+            status=await api.historyPerBarAllStatus();
+          }
+          if(!status||typeof status!=='object')throw new Error('backend не повернув статус тренування');
+          trainingText=status.error?` Тренування зупинилося на монеті ${status.done}/${status.total}: ${status.error} Записано нових прогнозів: ${status.recorded}. Повторний запуск автоматики безпечний — готові монети пропустяться.`:status.cancelled?` Тренування зупинено вручну на монеті ${status.done}/${status.total}: записано нових прогнозів ${status.recorded}.`:` Тренування прогнозів завершено: ${status.done}/${status.total} монет, записано нових прогнозів ${status.recorded}${status.skipped_done?`, готових пропущено ${status.skipped_done}`:''}${status.failed.length?`, пропущено монет ${status.failed.length}`:''}.`;
+          void loadPredictionJournal();
+        }else{
+          trainingText=' Тренування пропущено: для цього інтервалу ще немає готового датасету.';
+        }
+      }catch(cause){
+        trainingText=` Тренування тимчасово не вдалося: ${cause instanceof Error&&cause.message?cause.message:'помилка'} — наступна автоматика сама дожене (готові монети пропускаються), або натисніть «Прогнози по всіх монетах» вручну.`;
+      }finally{setPerBarAllBusy(false)}
+      setHistoryNote(`Автоматика завершила всі кроки (${histInterval}): бейзлайн momentum ${base.strategies.momentum.accuracy_pct}% точності, walk-forward logistic ${wf.strategies.logistic?wf.strategies.logistic.accuracy_pct+'%':'немає даних'}, forest ${wf.strategies.forest?wf.strategies.forest.accuracy_pct+'%':'немає даних'}${wf.strategies.logistic?.advantage_verdict?`. Вердикт logistic: ${wf.strategies.logistic.advantage_verdict==='ADVANTAGE_CONFIRMED'?'перевагу ПІДТВЕРДЖЕНО':'перевагу НЕ підтверджено'}`:''}. Це довідкові цифри, не торгові сигнали.${trainingText}${datasetStatus&&datasetStatus!=='OK'?` Увага: датасет після перезбірки лишився ${datasetStatus} — прогалини ще є; натисніть автоматику ще раз або надішліть діагностику кнопкою «Логи» внизу меню.`:''}${universeFailedCount?` Увага: не вдалося завантажити історію для ${universeFailedCount} пар — повний список у діагностиці (кнопка «Логи» внизу меню), датасет може лишитися неповним, доки ці пари не завантажаться.`:''}${universeSkippedCount?` · Пар без історії на Binance пропущено: ${universeSkippedCount} — вони позначені в програмі, і автоматика пропускатиме їх протягом 7 днів без повторних запитів.`:''}`);
+    }catch(cause){
+      const message=cause instanceof Error&&cause.message?cause.message:'невідома помилка';
+      setHistoryNote(`Автоматика зупинилася: ${message}. Нічого самому не виправляти — або натисніть потрібну кнопку кроку в підказці ще раз вручну, або надішліть цей текст розробнику.`);
+    }finally{setAutoBusy(false)}
+  };
+  // 0.2.42: тренування саме стартує при запуску програми — масовий прогін
+  // прогнозів по всіх інтервалах по черзі (1m перша: AI5 для неї бере
+  // останню закриту 5m свічку з уже завантаженої історії). Готові монети
+  // пропускаються без повторного тренування, тож кожен наступний запуск
+  // програми — лише швидке сканування та дозапис нового. Зупинка —
+  // кнопкою «Зупинити масовий прогін».
+  const launchTrainingRef=useRef(false);
+  useEffect(()=>{
+    if(launchTrainingRef.current)return;
+    launchTrainingRef.current=true;
+    void (async()=>{
+      try{
+        const initial=await api.historyPerBarAllStatus();
+        if(!initial||typeof initial!=='object'||initial.running)return;
+        // 0.2.44: пауза 20 с перед стартом — свіжий backend і перші опитування
+        // графіка/цін не повинні конкурувати з тренуванням за CPU (на 0.2.42
+        // свічки ловили тайм-аути бюджету саме в перші секунди).
+        setHistoryNote('Автозапуск тренування почнеться за кілька секунд — програма спершу стабілізує графік і ціни…');
+        await new Promise(resolve=>setTimeout(resolve,20000));
+        const recheck=await api.historyPerBarAllStatus();
+        if(!recheck||typeof recheck!=='object'||recheck.running)return;
+        const summaries:string[]=[];
+        for(const iv of HISTORY_INTERVALS){
+          // пауза між інтервалами — інтерфейс отримує чистий час на поллінги
+          if(iv!==HISTORY_INTERVALS[0])await new Promise(resolve=>setTimeout(resolve,5000));
+          setPerBarAllBusy(true);
+          setHistoryNote(`Автозапуск тренування (${iv}): запускаю масовий прогін прогнозів по всіх монетах…`);
+          let status:Awaited<ReturnType<typeof api.historyPerBarAll>>;
+          try{
+            status=await api.historyPerBarAll(iv,5);
+          }catch{
+            summaries.push(`${iv}: пропущено (немає монет із щонайменше 300 свічок)`);
+            continue;
+          }
+          while(status?.running){
+            setHistoryNote(`Автозапуск тренування · ${iv}: ${status.done}/${status.total} монет — записано нових прогнозів: ${status.recorded}${status.skipped_done?` · готових пропущено: ${status.skipped_done}`:''}${status.failed.length?` · пропущено ${status.failed.length}`:''}${status.current?` · зараз ${status.current}`:''}… Зупинити можна кнопкою «Зупинити масовий прогін» нижче.`);
+            await new Promise(resolve=>setTimeout(resolve,3000));
+            status=await api.historyPerBarAllStatus();
+          }
+          if(!status||typeof status!=='object')break;
+          if(status.error){
+            setHistoryNote(`Автозапуск тренування (${iv}) зупинився: ${status.error} Записано нових прогнозів: ${status.recorded}. Повторний запуск безпечний — готові монети пропустяться.`);
+            return;
+          }
+          if(status.cancelled){
+            setHistoryNote(`Автозапуск тренування зупинено вручну на інтервалі ${iv} (${status.done}/${status.total} монет, записано нових прогнозів ${status.recorded}).`);
+            return;
+          }
+          summaries.push(`${iv}: ${status.done}/${status.total} монет, +${status.recorded} прогнозів${status.skipped_done?` (готових пропущено ${status.skipped_done})`:''}${status.failed.length?`, пропущено ${status.failed.length}`:''}`);
+        }
+        if(summaries.length)setHistoryNote(`Автозапуск тренування завершено: ${summaries.join(' · ')}.`);
+        void loadPredictionJournal();
+      }catch{/* backend недоступний на старті — автозапуск мовчки пропускається */}
+      finally{setPerBarAllBusy(false)}
+    })();
+  },[]);
+  useEffect(()=>{if(featuredSymbols.includes(activeSymbol))return;let cancelled=false;setPriceError(null);const load=async()=>{try{const quote=await api.price(activeSymbol);if(!cancelled){setPrices(previous=>({...previous,[activeSymbol]:quote}));setPriceError(null)}}catch(cause){if(!cancelled)setPriceError(cause instanceof Error&&cause.message?cause.message:'немає відповіді від локального сервера')}};void load();const timer=setInterval(()=>void load(),5000);return()=>{cancelled=true;clearInterval(timer)}},[activeSymbol]);
   const sortedCoins=useMemo(()=>coins,[]);
   const candleSelectionMatchesCurrent=candleResult&&candleSelectionMatches(candleResult.symbol,candleResult.interval,activeSymbol,interval);
   const visibleCandles=candleSelectionMatchesCurrent?candleResult.data.candles:[];
   const candlesReceivedAt=candleSelectionMatchesCurrent?candleResult.receivedAt:null;
   const candleErrorForSelection=candleError?.key===`${activeSymbol}:${interval}`?candleError.message:null;
+  // Локальні перевірки вибраної монети (бекенд вибір інтерфейсу не знає).
+  const localChecks: SelfCheckItem[] = [
+    ...(featuredSymbols.includes(activeSymbol) ? [] : [{
+      id: 'coin-price', title: `Ціна монети ${activeSymbol}`,
+      status: (selected?.price ? 'ok' : 'error') as SelfCheckItem['status'],
+      detail: selected?.price
+        ? `Остання ціна ${fmt(selected.price, Number(selected.price) < 1 ? 5 : 2)} USDT (${freshnessLabel(selected)})`
+        : (priceError ?? 'Ціну ще не отримано'),
+      advice: selected?.price ? '' : 'Програма повторює запит кожні 5 секунд сама; конкретну помилку видно над графіком.',
+    }]),
+    ...(candleErrorForSelection ? [{
+      id: 'coin-candles', title: `Свічки графіка ${activeSymbol}`,
+      status: 'error' as SelfCheckItem['status'],
+      detail: candleErrorForSelection,
+      advice: 'Зачекайте хвилину й натисніть «Оновити дані»; якщо повторюється — перевірте інтернет.',
+    }] : visibleCandles.length === 0 && !featuredSymbols.includes(activeSymbol) ? [{
+      id: 'coin-candles', title: `Свічки графіка ${activeSymbol}`,
+      status: 'warn' as SelfCheckItem['status'],
+      detail: 'Свічки ще завантажуються…', advice: 'Зачекайте кілька секунд.',
+    }] : []),
+  ];
+  const selfcheckOverall: SelfCheckItem['status'] = !selfcheck && localChecks.every(c => c.status === 'ok') ? 'ok'
+    : ([selfcheck?.status, ...localChecks.map(c => c.status)].includes('error') ? 'error'
+      : [selfcheck?.status, ...localChecks.map(c => c.status)].includes('warn') ? 'warn' : 'ok');
+  // 0.1.73: поки світиться жовте/червоне (або ще немає результату), кнопка
+  // «Перевірити ще раз» натискається сама кожні 30 секунд; при «ок» — стоп.
+  const selfcheckNeedsRecheck=!selfcheck||selfcheckOverall!=='ok';
+  useEffect(()=>{
+    if(!selfcheckNeedsRecheck){selfcheckCountdownRef.current=30;setSelfcheckCountdown(30);return;}
+    selfcheckCountdownRef.current=30;
+    setSelfcheckCountdown(30);
+    const timer=setInterval(()=>{
+      selfcheckCountdownRef.current-=1;
+      if(selfcheckCountdownRef.current<=0){
+        selfcheckCountdownRef.current=30;
+        void loadSelfcheck();
+      }
+      setSelfcheckCountdown(selfcheckCountdownRef.current);
+    },1000);
+    return()=>clearInterval(timer);
+  },[loadSelfcheck,selfcheckNeedsRecheck]);
   const candleSnapshot=candleSelectionMatchesCurrent?candleResult.data:null;
   const isStale=selected?.status==='CACHED'||selected?.status==='STALE';
   const cacheWarning=selected?.status==='CACHED'
@@ -135,30 +782,217 @@ export default function App() {
   const statusLabel=connection==='connected'?'BINANCE API ВІДПОВІДАЄ':connection==='degraded'?'ЧАСТКОВІ ДАНІ':connection==='loading'?'ПЕРЕВІРЯЄМО…':'НЕМАЄ ЗВ’ЯЗКУ';
   const statusSummary=connection==='connected'?'УСІ ВІДПОВІДІ ОТРИМАНО':connection==='degraded'?'НЕ ВСІ МОНЕТИ МАЮТЬ СВІЖУ ВІДПОВІДЬ':connection==='loading'?'ОЧІКУЄМО':'ДАНІ НЕДОСТУПНІ';
 
+  const [showLogs,setShowLogs]=useState(false);
+  const [logsCopied,setLogsCopied]=useState(false);
+  const [logsErrorsCopied,setLogsErrorsCopied]=useState(false);
+  const [logsProblemSnapshot,setLogsProblemSnapshot]=useState<string[]|null>(null);
+  const [logsChecksSnapshot,setLogsChecksSnapshot]=useState<string[]|null>(null);
+  const diagnosticsText=[
+    'Crypto AI Scalper Pro 2 Z — діагностика для розробника',
+    `Версія: ${APP_VERSION}`,
+    `Час: ${new Date().toLocaleString('uk-UA',{timeZone:'Europe/Kyiv',hour12:false})}`,
+    `Підключення Binance: ${statusLabel}`,
+    `Процесор: ${system?.cpu_percent??'—'}% · Пам’ять: ${system?.ram_used_gb??'—'} із ${system?.ram_total_gb??'—'} ГБ · Диск вільно (дані${system?.disk_drive?` ${system.disk_drive}`:''}): ${system?.disk_free_gb??'—'} ГБ${system?.program_disk_free_gb!=null?` · Диск програми${system.program_disk_drive?` ${system.program_disk_drive}`:''}: ${system.program_disk_free_gb} ГБ`:''} · GPU: ${system?.gpu||'немає даних'}${system?.vram_total_mb!=null?` · VRAM ${system.vram_used_mb!=null?`${system.vram_used_mb} із `:''}${system.vram_total_mb} МБ`:''}`,
+    `Універс: ${universe?`${universe.count} пар · джерело ${universe.source}${universe.error?` · помилка: ${universe.error}`:''}`:'немає даних'}`,
+    `Історія: ${history?`${history.entries.filter(entry=>entry.interval===historyInterval).reduce((sum,entry)=>sum+entry.candles,0)} свічок (${historyInterval}) · ${(history.total_bytes/1024/1024).toFixed(1)} МБ${history.last_error?` · last_error: ${history.last_error}`:''}`:'немає даних'}`,
+    `Parquet: ${parquet?`${parquet.files} файлів · ${parquet.total_rows} рядків · застарілих файлів: ${parquet.stale_files}`:'немає даних'}`,
+    `Датасет: ${guideDatasetEntry?`${guideDatasetEntry.status} · рядків: ${guideDatasetEntry.total_rows} · помилок серій: ${guideDatasetEntry.error_count}${guideDatasetEntry.skipped_count?` · виключено без Parquet: ${guideDatasetEntry.skipped_count}`:''} · невалідних серій: ${guideDatasetEntry.invalid_count}`:'не зібрано'}`,
+    `Журнал прогнозів: ${predictionJournal?`${predictionJournal.count} записів${predictionJournal.invalid_lines?` · пошкоджених рядків: ${predictionJournal.invalid_lines}`:''}`:'немає даних'}`,
+    `Прогнозів по свічках: ${predictionJournal?.prediction_log?`${predictionJournal.prediction_log.count} записів${predictionJournal.prediction_log.pending?` · очікує результат: ${predictionJournal.prediction_log.pending}`:''}${predictionJournal.prediction_log.invalid_lines?` · пошкоджених рядків: ${predictionJournal.prediction_log.invalid_lines}`:''}`:'немає даних'}`,
+    `Не завантажені пари історії (остання збірка): ${historyFailed.length?`${historyFailed.length}: ${historyFailed.join(', ')}`:'немає'}`,
+    `Перші помилки серій датасету: ${guideDatasetEntry?.first_errors?.length?guideDatasetEntry.first_errors.map(item=>`${item.symbol}: ${item.issue}`).join(' · '):'—'}`,
+    `Нота програми: ${historyNote||'—'}`,
+    'Самоперевірка:',
+    ...(showLogs&&logsChecksSnapshot?logsChecksSnapshot:selfcheck?selfcheck.checks.map(item=>`  [${item.status}] ${item.title}: ${item.detail}${item.advice&&item.status!=='ok'?` Що робити: ${item.advice}`:''}`):['  (ще завантажується…)']),
+  ].join('\n');
+  const copyLogs=async()=>{try{await navigator.clipboard.writeText(diagnosticsText);setLogsCopied(true)}catch{setLogsCopied(false)}};
+  const problemLines=[
+    ...(selfcheck?selfcheck.checks.filter(item=>item.status!=='ok').map(item=>`[${item.status}] ${item.title}: ${item.detail}${item.advice?` Що робити: ${item.advice}`:''}`):[]),
+    ...(historyFailed.length?[`Не завантажені пари історії: ${historyFailed.join(', ')}`]:[]),
+    ...(guideDatasetEntry?.first_errors?.length?guideDatasetEntry.first_errors.map(item=>`${item.symbol}: ${item.issue}`):[]),
+  ];
+  const displayedProblemLines=showLogs&&logsProblemSnapshot!==null?logsProblemSnapshot:problemLines;
+  const openLogs=()=>{
+    setLogsProblemSnapshot(problemLines);
+    setLogsChecksSnapshot(selfcheck?selfcheck.checks.map(item=>`  [${item.status}] ${item.title}: ${item.detail}${item.advice&&item.status!=='ok'?` Що робити: ${item.advice}`:''}`):['  (ще завантажується…)']);
+    setShowLogs(true);setLogsCopied(false);setLogsErrorsCopied(false);void loadSelfcheck();
+  };
+  const errorsText=[
+    'Помилки та проблеми — Crypto AI Scalper Pro 2 Z (копія для розробника)',
+    `Версія: ${APP_VERSION}`,
+    `Час: ${new Date().toLocaleString('uk-UA',{timeZone:'Europe/Kyiv',hour12:false})}`,
+    ...(displayedProblemLines.length?displayedProblemLines.map(line=>`• ${line}`):['Помилок не знайдено: усі перевірки самоперевірки — ок.']),
+  ].join('\n');
+  const copyErrors=async()=>{try{await navigator.clipboard.writeText(errorsText);setLogsErrorsCopied(true)}catch{setLogsErrorsCopied(false)}};
+  const statsQuery=statsSearch.trim().toUpperCase();
+  const statsRows=(statsReport?.coins??[])
+    .filter(row=>!statsQuery||row.symbol.includes(statsQuery))
+    .slice()
+    .sort((a,b)=>statsSort==='accuracy'?(b.accuracy_pct??-1)-(a.accuracy_pct??-1):statsSort==='candles'?b.candles-a.candles:b.predictions-a.predictions);
+  const statsPanel=(
+    <section className="panel table-panel">
+      <div className="panel-head compact"><div><h2>Статистика монет</h2><p>Скільки свічок зібрано, скільки прогнозів зроблено й наскільки вони виявилися вірними — по кожній монеті окремо. Точність рахується лише за вирішеними прогнозами зі справжнім рухом ціни: FLAT (ціна за горизонт не зрушилася) не є ні влучанням, ні промахом. Brier — середня похибка ймовірності, нижче значення краще.</p></div><input className="coin-search" type="search" value={statsSearch} onChange={event=>setStatsSearch(event.target.value)} placeholder="Пошук монети, напр. PEPE…" aria-label="Пошук монети в статистиці монет"/><button type="button" className="text-button" disabled={statsLoading} title="Перезібрати статистику з усіх сховищ" onClick={()=>void loadStatistics()}>Оновити</button></div>
+      <div className="table-filters" role="group" aria-label="Сортування статистики монет">{([['predictions','За прогнозами'],['accuracy','За точністю'],['candles','За свічками']] as const).map(([value,label])=><button type="button" key={value} className={statsSort===value?'active':''} title={value==='accuracy'?'Монети без вирішених прогнозів — внизу списку':''} onClick={()=>setStatsSort(value)}>{label}</button>)}</div>
+      <p className="table-filter-note">{statsReport?`Монет із даними: ${statsReport.totals.coins_with_data} · свічок у сховищі: ${fmt(statsReport.totals.candles,0)} · прогнозів по свічках: ${fmt(statsReport.totals.predictions,0)} · загальна точність: ${statsReport.totals.accuracy_pct==null?'—':statsReport.totals.accuracy_pct.toFixed(2)+'%'}${statsReport.totals.accuracy_ci95?` (95% ДІ ${statsReport.totals.accuracy_ci95[0].toFixed(1)}–${statsReport.totals.accuracy_ci95[1].toFixed(1)}%)`:''}${statsReport.totals.coins_scored?` · монет із прогнозами: ${statsReport.totals.coins_scored} — за чистої монетки випадково «значущими» були б ~${statsReport.totals.expected_false_positives??'—'}; після поправки на множинне порівняння значущих лишається ${statsReport.totals.significant_adjusted_coins??'—'} (без поправки: ${statsReport.totals.significant_coins??'—'})`:''} · очікує результату: ${statsReport.totals.pending} · прогонів оцінки в журналі: ${statsReport.totals.journal_runs}`:'Завантажуємо статистику з усіх сховищ…'}</p>
+      {statsError&&<p className="table-filter-note" role="alert">{statsError}</p>}
+      <div className="table-wrap"><table><thead><tr><th>МОНЕТА</th><th>СВІЧОК</th><th>PARQUET</th><th>ПРОГНОЗІВ</th><th>ВИРІШЕНО</th><th>ТОЧНІСТЬ</th><th>BRIER ↓</th><th>LOG-LOSS ↓</th><th>ОЧІКУЄ</th><th>ПРОГОНІВ</th><th>ОСТАННІЙ БЕКТЕСТ</th></tr></thead><tbody>{statsRows.map(row=>{const meta=coinMeta(row.symbol);return <tr key={row.symbol} onClick={()=>openCoin(row.symbol)} title="Відкрити графік монети"><td><span className="table-coin" style={{color:meta.color}}>{meta.icon}</span><b>{meta.ticker}</b><small>{meta.name}</small></td><td>{fmt(row.candles,0)}</td><td title={row.parquet_coverage_pct!=null?`У Parquet: ${fmt(row.parquet_rows,0)} рядків з ${fmt(row.candles,0)} свічок (${row.parquet_coverage_pct}%)`:undefined}>{fmt(row.parquet_rows,0)}</td><td>{fmt(row.predictions,0)}</td><td>{fmt(row.resolved,0)}</td><td className={row.accuracy_pct==null?'':changeClass(String(row.accuracy_pct))} title={row.accuracy_ci95?`95% довірчий інтервал точності: ${row.accuracy_ci95[0].toFixed(1)}–${row.accuracy_ci95[1].toFixed(1)}%${row.accuracy_ci95_adjusted?` · з поправкою на всі перевірені монети (Бонферроні): ${row.accuracy_ci95_adjusted[0].toFixed(1)}–${row.accuracy_ci95_adjusted[1].toFixed(1)}%`:''} · оцінено ${fmt(row.scored,0)} з ${fmt(row.resolved,0)} вирішених${row.resolved_rate_pct!=null?` (вирішено ${row.resolved_rate_pct}% від усіх прогнозів)`:''}`:undefined}>{row.accuracy_pct==null?'—':row.accuracy_pct.toFixed(2)+'%'}</td><td>{row.brier==null?'—':row.brier.toFixed(4)}</td><td title={row.log_loss!=null?'Середня втрата за імовірностями оцінених прогнозів; у монетки — 0.6931, нижче краще':undefined}>{row.log_loss==null?'—':row.log_loss.toFixed(4)}</td><td>{row.pending}</td><td>{row.journal_runs}</td><td title={row.last_backtest?`buy&hold ${row.last_backtest.buy_hold_return_pct??'—'}% · комісій сплачено ${row.last_backtest.fees_paid??'—'} USDT · макс. просадка ${row.last_backtest.max_drawdown_pct??'—'}%${row.last_backtest.data_sha256?` · відбиток даних #${row.last_backtest.data_sha256.slice(0,8)}`:''}${row.last_backtest.seq!=null?` · запис журналу №${row.last_backtest.seq}`:''}`:undefined}>{row.last_backtest?`${row.last_backtest.strategy??'—'} ${row.last_backtest.total_return_pct!=null?row.last_backtest.total_return_pct+'%':'—'} · у ринку ${row.last_backtest.exposure_pct??'—'}%`:'—'}</td></tr>})}{statsRows.length===0&&<tr><td colSpan={11}>{statsLoading?'Збираємо статистику…':'Поки немає монет із даними: зберіть історію свічок і запустіть оцінку або live-прогнози — рядки зʼявляться тут автоматично.'}</td></tr>}</tbody></table></div>
+      <div className="table-more-row"><span>Показано {statsRows.length} монет · клік по монеті відкриває графік</span></div>
+      <p className="table-filter-note">Формули й знаменники (COINSTATS-001): точність = влучних / оцінених (лише UP/DOWN-результати; FLAT не оцінюється); Brier і log-loss — середні за тими самими оціненими прогнозами (монетка: Brier 0.25, log-loss 0.6931 — нижче краще); «Parquet» — рядків із свічок монети (підказка до комірки показує відсоток покриття з обома числами); «Вирішено» — закритих прогнозів із усіх записаних (підказка до точності показує частку). «—» означає чесне «невідомо/0 даних», а не нуль.</p>
+    </section>
+  );
+  const arenaModelName=(strategy:string)=>strategy==='logistic'?'AI1 · Logistic':strategy==='forest'?'AI2 · Forest (дерева)':strategy==='knn'?'AI3 · k-NN (сусіди)':strategy==='regression'?'AI4 · Відстань (% ходу)':strategy==='multi_1m5m'?'AI5 · 1m+5m (спільна)':strategy;
+  // STAT-002 (0.2.12): людські назви видів прогонів для реєстру експериментів.
+  const experimentKindName=(kind:string)=>kind==='baseline_run'?'Оцінка моделі':kind==='backtest_run'?'Бектест':kind==='per_bar_predictions'?'Прогнози по свічках':kind==='triple_barrier_model'?'Модель міток':kind==='horizon_comparison'?'Порівняння горизонтів':kind==='triple_barrier_labels'?'Мітки':kind==='live_predictions'?'Live-прогнози':kind;
+  const arenaLeader=(arenaReport?.models??[]).find(row=>row.scored>0);
+  const arenaVerdict=arenaLeader
+    ?(arenaLeader.accuracy_ci95&&arenaLeader.accuracy_ci95[0]>50
+      ?`Попереду ${arenaModelName(arenaLeader.strategy)}: її 95% довірчий інтервал (${arenaLeader.accuracy_ci95[0].toFixed(1)}–${arenaLeader.accuracy_ci95[1].toFixed(1)}%) не накриває 50% — на записаних даних вона статистично краща за монетку.`
+      :`Формальний лідер — ${arenaModelName(arenaLeader.strategy)}, але її 95% довірчий інтервал накриває 50%: статистично від монетки ще не відрізняється, треба більше прогнозів.`)
+    :null;
+  const predQuery=predSearch.trim().toUpperCase();
+  const predRows=(predReport?.predictions??[])
+    .filter(row=>!predQuery||row.symbol.includes(predQuery))
+    .filter(row=>predFilter==='all'||(predFilter==='pending'?!row.resolved:predFilter==='correct'?row.correct===true:row.resolved&&row.correct===false));
+  const predictionsPanel=(
+    <section className="panel table-panel">
+      <div className="panel-head compact"><div><h2>Прогнози</h2><p>Кожен прогноз моделі по свічках: куди, на її думку, піде ціна за горизонт, і що сталося насправді. «Очікує» — горизонт ще не настав, результат підтягнеться сам, коли свічки доростуть. FLAT (ціна за горизонт не зрушилася) — ні влучання, ні промах. Це записи моделі для перевірки її якості, не торгові сигнали.</p></div><input className="coin-search" type="search" value={predSearch} onChange={event=>setPredSearch(event.target.value)} placeholder="Пошук монети, напр. PEPE…" aria-label="Пошук монети в прогнозах"/><button type="button" className="text-button" disabled={predLoading} title="Перезавантажити список прогнозів" onClick={()=>{void loadPredictions();void loadArena();void loadExperiments();}}>Оновити</button></div>
+      {arenaReport&&arenaReport.models.length>0&&(<div><h3>Арена моделей — хто краще вгадує</h3><p className="table-filter-note">AI1 (logistic), AI2 (forest) і AI3 (k-NN) кажуть шанс угору, а AI4 (відстань) — очікуваний рух у % зі знаком, а AI5 (1m+5m, лише на хвилинках) — шанс угору й очікуваний рух разом, із підказкою закритих 5m свічок; усі на одних і тих самих свічках, по всіх записаних монетах разом. Щоб у AI2, AI3 та AI4 була своя статистика на ваших даних — натисніть «Прогнози по свічках» на сторінці «Навчання ШІ»: записи допишуться для всіх моделей (на 1m — включно з AI5, якщо є історія 5m; повторно натискати безпечно, дублів не буде).</p><div className="table-wrap"><table><thead><tr><th>МОДЕЛЬ</th><th>ПРОГНОЗІВ</th><th>МОНЕТ</th><th>ТОЧНІСТЬ (95% ДІ)</th><th>ПОМИЛКА ВІДСТАНІ</th><th>BRIER ↓</th><th>LOG-LOSS ↓</th></tr></thead><tbody>{arenaReport.models.map((row,index)=><tr key={row.strategy}><td><b>{arenaModelName(row.strategy)}</b>{index===0&&row.scored>0&&<span> ★ найточніша</span>}</td><td>{fmt(row.predictions,0)}</td><td>{fmt(row.coins,0)}</td><td title={row.accuracy_ci95?`95% довірчий інтервал: ${row.accuracy_ci95[0].toFixed(1)}–${row.accuracy_ci95[1].toFixed(1)}%`:undefined}>{row.accuracy_pct==null?'—':row.accuracy_pct.toFixed(2)+'%'} {row.accuracy_ci95?`(${row.accuracy_ci95[0].toFixed(1)}–${row.accuracy_ci95[1].toFixed(1)}%)`:''}</td><td>{row.mae_return_pct==null?'—':row.mae_return_pct.toFixed(2)+'%'}</td><td>{row.brier==null?'—':row.brier.toFixed(4)}</td><td>{row.log_loss==null?'—':row.log_loss.toFixed(4)}</td></tr>)}</tbody></table></div>{arenaVerdict&&<p className="table-filter-note">{arenaVerdict}</p>}</div>)}
+      <div className="table-filters" role="group" aria-label="Фільтр прогнозів за результатом">{([['all','Всі'],['pending','Очікують'],['correct','Влучили'],['wrong','Промахнулися']] as const).map(([value,label])=><button type="button" key={value} className={predFilter===value?'active':''} onClick={()=>setPredFilter(value)}>{label}</button>)}</div>
+      <p className="table-filter-note">{predReport?`Прогнозів у журналі: ${fmt(predReport.totals.count,0)} · очікує результату: ${fmt(predReport.totals.pending,0)} · вирішено: ${fmt(predReport.totals.resolved,0)} · влучень: ${fmt(predReport.totals.correct,0)} з ${fmt(predReport.totals.scored,0)} оцінених (${predReport.totals.accuracy_pct==null?'—':predReport.totals.accuracy_pct.toFixed(2)+'%'}${predReport.totals.accuracy_ci95?` · 95% ДІ ${predReport.totals.accuracy_ci95[0].toFixed(1)}–${predReport.totals.accuracy_ci95[1].toFixed(1)}%`:''}${predReport.totals.accuracy_ci95_adjusted?` · з поправкою за ${predReport.totals.symbols_scored??'—'} монет(у): ${predReport.totals.accuracy_ci95_adjusted[0].toFixed(1)}–${predReport.totals.accuracy_ci95_adjusted[1].toFixed(1)}%`:''}${predReport.totals.brier!=null?` · Brier ${predReport.totals.brier.toFixed(4)}`:''}${predReport.totals.log_loss!=null?` · log-loss ${predReport.totals.log_loss.toFixed(4)}`:''})`:'Завантажуємо прогнози…'}</p>
+      {predError&&<p className="table-filter-note" role="alert">{predError}</p>}
+      <div className="table-wrap"><table><thead><tr><th>МОНЕТА</th><th>СВІЧКА</th><th>ГОРИЗОНТ</th><th>ПРОГНОЗ МОДЕЛІ</th><th>ІМОВІРНІСТЬ УГОРУ</th><th>ФАКТ</th><th>РЕЗУЛЬТАТ</th></tr></thead><tbody>{predRows.map(row=>{const meta=coinMeta(row.symbol);return <tr key={row.record_id} onClick={()=>openCoin(row.symbol)} title="Відкрити графік монети"><td><span className="table-coin" style={{color:meta.color}}>{meta.icon}</span><b>{meta.ticker}</b><small>{meta.name}</small></td><td>{row.bar_open_time_ms?new Intl.DateTimeFormat('uk-UA',{timeZone:'Europe/Kyiv',day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}).format(new Date(row.bar_open_time_ms)):'—'}</td><td>{row.horizon_bars??'—'}</td><td>{row.predicted_direction==='UP'?'▲ угору':row.predicted_direction==='DOWN'?'▼ униз':(row.predicted_direction??'—')}{row.predicted_return_pct!=null?` (${row.predicted_return_pct>0?'+':''}${row.predicted_return_pct.toFixed(2)}%)`:''}</td><td>{row.predicted_probability_up!=null?(row.predicted_probability_up*100).toFixed(1)+'%':'—'}</td><td>{!row.resolved?'ще не настав':row.actual_direction==='UP'?'▲ угору':row.actual_direction==='DOWN'?'▼ униз':(row.actual_direction??'—')}{row.actual_return_pct!=null?` (${row.actual_return_pct>0?'+':''}${row.actual_return_pct.toFixed(2)}%)`:''}</td><td>{!row.resolved?'○ очікує':row.actual_direction==='FLAT'?'— FLAT, не оцінено':row.correct?'✓ влучив':'✗ промах'}</td></tr>})}{predRows.length===0&&<tr><td colSpan={7}>{predLoading?'Завантажуємо прогнози…':predReport&&predReport.totals.count===0?'Прогнозів ще немає: на сторінці «Навчання ШІ» натисніть «Прогнози по свічках» або «Live з історії» для монети графіка — записи зʼявляться тут.':'За цим фільтром нічого немає.'}</td></tr>}</tbody></table></div>
+      <div className="table-more-row"><span>Показано {predRows.length} прогнозів · клік по монеті відкриває графік</span>{predReport&&predReport.totals.count>predLimit&&predLimit<500&&<button type="button" className="text-button" disabled={predLoading} onClick={()=>setPredLimit(Math.min(500,predLimit+100))}>{`Показати ще (зараз ${predLimit})`}</button>}</div>
+      {predReport?.reliability?.some(bin=>bin.count>0)&&(<div><h3>Калібрування ймовірностей</h3><p className="table-filter-note">Лише вирішені прогнози (поза навчанням моделі). Кожен рядок — прогнози, яким модель дала імовірність угору в цьому діапазоні: «модель каже» — її середня імовірність, «насправді угору» — фактична частка зростання ціни. Близькі значення колонок = модель каже правду; «модель каже 80%, насправді 55%» = завищена впевненість.</p><div className="table-wrap"><table><thead><tr><th>ІМОВІРНІСТЬ МОДЕЛІ</th><th>ПРОГНОЗІВ</th><th>МОДЕЛЬ КАЖЕ</th><th>НАСПРАВДІ УГОРУ</th></tr></thead><tbody>{(predReport.reliability??[]).filter(bin=>bin.count>0).map(bin=><tr key={bin.bin}><td>{bin.low_pct}–{bin.high_pct}%</td><td>{fmt(bin.count,0)}</td><td>{bin.predicted_pct!=null?bin.predicted_pct.toFixed(1)+'%':'—'}</td><td>{bin.actual_pct!=null?bin.actual_pct.toFixed(1)+'%':'—'}</td></tr>)}</tbody></table></div>{predReport.calibration_correction&&<p className="table-filter-note">Калібрувальне виправлення (Platt; чесна перевірка: налаштоване на першій половині журналу, виміряне на другій половині): log-loss {predReport.calibration_correction.eval_log_loss_raw?.toFixed(4)??'—'} → {predReport.calibration_correction.eval_log_loss_calibrated?.toFixed(4)??'—'}, Brier {predReport.calibration_correction.eval_brier_raw?.toFixed(4)??'—'} → {predReport.calibration_correction.eval_brier_calibrated?.toFixed(4)??'—'}, похибка калібрування {predReport.calibration_correction.eval_ece_raw?.toFixed(4)??'—'} → {predReport.calibration_correction.eval_ece_calibrated?.toFixed(4)??'—'}. Параметри виправлення за всім журналом: a={predReport.calibration_correction.suggested_a??'—'}, b={predReport.calibration_correction.suggested_b??'—'} (виправлена імовірність = σ(a·logit(p)+b) — так можна було б звузити завищену впевненість моделі).</p>}</div>)}
+      {expReport&&expReport.experiments.length>0&&(<div><h3>Реєстр експериментів</h3><p className="table-filter-note">Усі прогони журналу, згруповані за експериментами — включно з негативними результатами: вони зберігаються нарівні з позитивними, щоб не можна було «вибрати вдалі» і сховати невдалі. Експериментів: {expReport.totals.experiments} · прогонів у реєстрі: {expReport.totals.experiment_runs} (записів журналу: {expReport.totals.journal_records}) · негативних прогонів: {expReport.totals.negative_runs} у {expReport.totals.experiments_with_negatives} експеримент(ах). Негативний прогін — за власним чесним критерієм: вердикт «перевагу не підтверджено» для ймовірнісних моделей, точність &lt;50% для правил і погорових підсумків, точність не вища за більшість класу для моделі міток, від'ємна дохідність для бектестів.</p><div className="table-wrap"><table><thead><tr><th>ЕКСПЕРИМЕНТ</th><th>ПРОГОНІВ</th><th>НАЙКРАЩИЙ</th><th>НАЙГІРШИЙ</th><th>НЕГАТИВНИХ</th><th>ОСТАННІЙ ПРОГІН</th></tr></thead><tbody>{expReport.experiments.map(row=><tr key={`${row.kind}|${row.symbol}|${row.strategy}|${row.variant}`}><td><b>{experimentKindName(row.kind)} · {row.symbol}</b><small>{row.strategy||'—'} · {row.variant} · {row.interval}</small></td><td>{fmt(row.runs,0)}</td><td>{row.best_pct==null?'—':`${row.metric_label} ${row.best_pct}%`}</td><td>{row.worst_pct==null?'—':`${row.metric_label} ${row.worst_pct}%`}</td><td>{row.negative_runs>0?`✗ ${row.negative_runs}`:'—'}</td><td>{row.last_seq!=null?`№${row.last_seq}`:'—'}</td></tr>)}</tbody></table></div></div>)}
+    </section>
+  );
+  const scannerPeriodButtons=([['24h','24г','Зміна ціни за останні 24 години (ticker Binance)'],['7d','7д','Зміна ціни за 7 закритих денних свічок (сканер, Stage 09)'],['30d','30д','Зміна ціни за 30 закритих денних свічок (сканер, Stage 09)'],['1h','1г','Зміна ціни за останні 60 закритих хвилинних свічок (сканер, Stage 09)']] as const).map(([value,label,title])=><button type="button" key={value} className={scanPeriod===value?'active':''} title={title} disabled={scanLoadingPeriod===value} onClick={()=>selectScanPeriod(value)}>{scanLoadingPeriod===value?'…':label}</button>);
+  const scanChangeHeader=scanPeriod==='24h'?'ЗМІНА ЗА ДОБУ':scanPeriod==='1h'?'ЗМІНА ЗА ГОДИНУ':scanPeriod==='7d'?'ЗМІНА ЗА 7 ДНІВ':'ЗМІНА ЗА 30 ДНІВ';
+  const scannerRows:{symbol:string;price:string;changePct:number;quoteVolume24h?:string|null}[]=scanPeriod==='24h'
+    ?Object.entries(universeTickers??{}).map(([symbol,ticker])=>({symbol,price:ticker.price,changePct:Number(ticker.change_24h_pct)||0,quoteVolume24h:ticker.quote_volume_24h}))
+    :(activeScanReport?.coins??[]).map(coin=>({symbol:coin.symbol,price:coin.price,changePct:coin.change_pct,quoteVolume24h:coin.quote_volume_24h}));
+  const scannerQuery=scanSearch.trim().toUpperCase();
+  const scannerVisibleRows=scannerRows
+    .filter(row=>!scannerQuery||row.symbol.includes(scannerQuery))
+    .filter(row=>scanDirection==='all'||(scanDirection==='gainers'?row.changePct>0:scanDirection==='losers'?row.changePct<0:true))
+    .slice()
+    .sort((a,b)=>scanDirection==='losers'?a.changePct-b.changePct:scanDirection==='volume'?(Number(b.quoteVolume24h??0)||0)-(Number(a.quoteVolume24h??0)||0):b.changePct-a.changePct)
+    .slice(0,100);
+  const scannerStatusLine=scanPeriod==='24h'
+    ?(universeTickers?`Джерело: Binance ticker/24hr · пар: ${Object.keys(universeTickers).length} · оновлено ${tickersFetchedAt?new Date(tickersFetchedAt).toLocaleTimeString('uk-UA'):''}`:'Завантажуємо 24-годинні дані Binance по всьому універсу…')
+    :activeScanReport?`Джерело: закриті свічки Binance (${activeScanReport.interval}) · пар в універсі: ${activeScanReport.symbols_total} · з ціною за період: ${activeScanReport.count} · не вдалося: ${activeScanReport.failed} · замало історії: ${activeScanReport.insufficient} · оновлено ${new Date(activeScanReport.fetched_at).toLocaleTimeString('uk-UA')}${activeScanReport.cached?' (кеш)':''}`
+    :'Збираємо сканер по всьому універсу Binance — кілька секунд…';
+  const scannerPanel=(
+    <section className="panel table-panel">
+      <div className="panel-head compact"><div><h2>Сканер монет</h2><p>Найцікавіші рухи по всьому універсу Binance. Зміна рахується лише за закритими свічками — це пошук монет для перегляду, не сигнал і не рекомендація.</p></div><input className="coin-search" type="search" value={scanSearch} onChange={event=>setScanSearch(event.target.value)} placeholder="Пошук монети, напр. PEPE…" aria-label="Пошук монети в сканері монет"/><button type="button" className="text-button" disabled={scanLoadingPeriod===scanPeriod||(scanPeriod==='24h'&&!universeTickers)} title="Перезібрати сканер зараз (запит до Binance по всьому універсу)" onClick={()=>{if(scanPeriod!=='24h')void loadScanner(scanPeriod,true);}}>Оновити</button></div>
+      <div className="table-filters" role="group" aria-label="Період і напрям сканера монет">{scannerPeriodButtons}<span className="table-filter-sep"/>{([['all','Усі'],['gainers','▲ Зростання'],['losers','▼ Падіння'],['volume','За обсягом']] as const).map(([value,label])=><button type="button" key={value} className={scanDirection===value?'active':''} onClick={()=>setScanDirection(value)}>{label}</button>)}</div>
+      <p className="table-filter-note">{scannerStatusLine}</p>
+      {scanError&&scanPeriod!=='24h'&&<p className="table-filter-note" role="alert">{scanError}</p>}
+      <div className="table-wrap"><table><thead><tr><th>#</th><th>МОНЕТА</th><th>ЦІНА</th><th>{scanChangeHeader}</th><th>ОБСЯГ 24Г</th></tr></thead><tbody>{scannerVisibleRows.map((row,index)=>{const meta=coinMeta(row.symbol);return <tr key={row.symbol} onClick={()=>openCoin(row.symbol)} title="Відкрити графік монети"><td>{index+1}</td><td><span className="table-coin" style={{color:meta.color}}>{meta.icon}</span><b>{meta.ticker}</b><small>{meta.name}</small></td><td>{fmtPrice(row.price)}</td><td className={changeClass(String(row.changePct))}>{formatChange(String(row.changePct))}</td><td>{row.quoteVolume24h?fmt(Number(row.quoteVolume24h),0)+' USDT':'—'}</td></tr>})}{scannerVisibleRows.length===0&&<tr><td colSpan={5}>{scanLoadingPeriod?'Збираємо дані сканера…':scanPeriod!=='24h'&&scanError?'Помилка сканера — текст угорі; натисніть «Оновити».':'Немає монет за цим фільтром і пошуком.'}</td></tr>}</tbody></table></div>
+      <div className="table-more-row"><span>Показано {scannerVisibleRows.length} з {scannerRows.length}{scannerRows.length>100?' (перші 100)':''} · клік по монеті відкриває графік</span></div>
+    </section>
+  );
+  const trainingCandles=history?.entries.find(entry=>entry.symbol===activeSymbol&&entry.interval===historyInterval)?.candles??0;
+  const trainingLiveReady=guideDatasetReady||trainingCandles>=95; // мінімум бекенду live: 60 розмічених + горизонт 5 + 30 запасу
+  const trainingPanel=(
+    <section className="panel system-panel training-panel">
+      <div className="panel-head compact"><div><h2>Навчання ШІ</h2><p>Моделі тренуються та перевіряються на історії монети з графіка ({activeSymbol} · {historyInterval}). Кожна кнопка рахує результат на минулих даних і записує його в журнал прогнозів — це оцінки моделей, не торгові сигнали.</p></div><button type="button" className="text-button" title="Відкрити сторінку «Стан системи», де збираються історія, Parquet і датасет" onClick={()=>setActivePage('Стан системи')}>Підготувати дані</button></div>
+      <p className="table-filter-note">{guideDatasetReady?`Датасет готовий (${guideDatasetEntry?.status} · рядків ${guideDatasetEntry?.total_rows?.toLocaleString('en-US')??'—'}) — кнопки навчання активні для ${activeSymbol} (${historyInterval}).`:`Датасет ще не готовий: натисніть «Підготувати дані» або кнопку автоматики на сторінці «Стан системи» (історія → Parquet → датасет). Кнопка «Live з історії» доступна раніше — їй потрібна лише зібрана історія ${activeSymbol}.`}</p>
+      <div className="history-block">
+        <button type="button" onClick={()=>void collectBaselines()} disabled={!guideDatasetReady||baselinesBusy} title="Базові правила руху ціни на тестових даних — точка відліку для моделей">{baselinesBusy?'Міряємо…':`Бейзлайн ${activeSymbol}`}</button>
+        <button type="button" onClick={()=>void collectWalkForward()} disabled={!guideDatasetReady||wfBusy} title="Кілька часових вікон поспіль: тренування росте, тестовий блок бачиться вперше; включно з logistic і forest">{wfBusy?'Міряємо…':`Walk-forward ${activeSymbol}`}</button>
+        <button type="button" onClick={()=>void collectHorizonComparison()} disabled={!guideDatasetReady||wfBusy}>{wfBusy?'Порівнюємо…':`Порівняти горизонти ${activeSymbol}`}</button>
+        <button type="button" onClick={()=>void collectTripleBarrier()} disabled={!guideDatasetReady||wfBusy}>{wfBusy?'Міряємо…':`Мітки triple-barrier ${activeSymbol}`}</button>
+        <button type="button" onClick={()=>void collectTripleBarrierModel()} disabled={!guideDatasetReady||wfBusy} title="Модель вчиться передбачати самі мітки: що швидше настане після свічки — тейк чи стоп">{wfBusy?'Міряємо…':`Модель міток ${activeSymbol}`}</button>
+        <button type="button" onClick={()=>void collectPerBarPredictions()} disabled={!guideDatasetReady||perBarBusy||perBarAllBusy}>{perBarBusy?'Пишемо прогнози…':`Прогнози по свічках ${activeSymbol}`}</button><button type="button" onClick={()=>void collectPerBarPredictionsAll()} disabled={!guideDatasetReady||perBarBusy||perBarAllBusy} title="PRED-002 масовий прогін: прогнози по свічках (AI1+AI2+AI3+AI4, на 1m ще AI5 1m+5m) для всіх монет із щонайменше 300 свічок на поточному інтервалі; прогрес — у ноті нижче; прогін іде у фоні в програмі, готові монети пропускаються без повторного тренування">{perBarAllBusy?'Рахуємо по всіх монетах…':'Прогнози по всіх монетах'}</button>{perBarAllBusy&&<button type="button" onClick={()=>{void api.historyPerBarAllCancel()}}>Зупинити масовий прогін</button>}
+        <button type="button" onClick={()=>void collectLivePredictions()} disabled={!guideDatasetReady||liveBusy}>{liveBusy?'Пишемо прогнози…':`Live-прогнози ${activeSymbol}`}</button>
+        <button type="button" onClick={()=>void collectLivePredictions(true)} disabled={!trainingLiveReady||liveBusy} title="Прогнози для найновіших свічок напряму з історії, без Parquet і датасету">{liveBusy?'Пишемо прогнози…':`Live з історії ${activeSymbol}`}</button>
+        <label>Стратегія бектесту <select aria-label="Стратегія бектесту" value={backtestStrategy} onChange={event=>setBacktestStrategy(event.target.value)}><option value="momentum">momentum (рух за 5 свічок)</option><option value="mean_reversion">mean_reversion (проти руху)</option><option value="rsi_rule">rsi_rule (RSI + знак ret_1)</option></select></label>
+        <button type="button" onClick={()=>void collectBacktest()} disabled={!guideDatasetReady||backtestBusy}>{backtestBusy?'Рахуємо…':`Бектест ${activeSymbol}`}</button>
+        <label>Модель бектесту <select aria-label="Модель бектесту" value={backtestModelKind} onChange={event=>setBacktestModelKind(event.target.value)}><option value="logistic">logistic</option><option value="forest">forest (дерева)</option></select></label>
+        <label>Stop-loss бектесту, % <input aria-label="Stop-loss бектесту, %" inputMode="decimal" placeholder="порожньо = без стопа" value={backtestStopLoss} onChange={event=>setBacktestStopLoss(event.target.value)} /></label>
+        <label>Take-profit бектесту, % <input aria-label="Take-profit бектесту, %" inputMode="decimal" placeholder="порожньо = без тейка" value={backtestTakeProfit} onChange={event=>setBacktestTakeProfit(event.target.value)} /></label>
+        <label>Горизонт моделі <select aria-label="Горизонт бектесту моделі" value={backtestHorizon} onChange={event=>setBacktestHorizon(event.target.value)}><option value="1">1 бар</option><option value="5">5 барів</option><option value="15">15 барів</option><option value="30">30 барів</option></select></label>
+        <button type="button" onClick={()=>void collectBacktestModel()} disabled={!guideDatasetReady||backtestBusy} title="Навчена модель із перетренуванням на зростаючому вікні торгує на минулих свічках із комісією">{backtestBusy?'Рахуємо…':`Бектест моделі ${activeSymbol}`}</button>
+        <span>Історія {activeSymbol}: <b>{trainingCandles?`${trainingCandles.toLocaleString('en-US')} свічок (${historyInterval})`:'ще не зібрано'}</b></span>
+        <span>Датасет: <b>{guideDatasetEntry?`${guideDatasetEntry.status} · ${guideDatasetEntry.total_rows.toLocaleString('en-US')} рядків`:'ще не зібрано'}</b></span>
+        <span>Журнал прогнозів: <b>{predictionJournal?`${predictionJournal.count} записів`:'—'}</b></span>
+        <span>Прогнозів по свічках: <b>{predictionJournal?.prediction_log?`${predictionJournal.prediction_log.count} · очікує результату: ${predictionJournal.prediction_log.pending}`:'—'}</b></span>
+        {historyNote&&<small>{historyNote}</small>}
+        <small>Що натискати: спочатку «Бейзлайн» і «Walk-forward» — базові перевірки руху ціни; «Модель міток» — окреме навчання на розмітці тейк/стоп; «Бектест моделі» — торгівля навченої моделі на минулих свічках із комісією. Монета й інтервал беруться з головного графіка — зміни їх на панелі керування.</small>
+      </div>
+    </section>
+  );
+  const settingsPanel=(
+<div className="panel settings-panel"><div className="panel-head compact"><div><h2>Налаштування</h2><p>Параметри програми</p></div></div><label className="keep-awake-row has-tooltip" data-tooltip="Під час довгого навчання моделей ПК не засне сам, але екран може гаснути. Вимкнеться саме при закритті програми."><input type="checkbox" checked={keepAwake} onChange={event=>toggleKeepAwake(event.target.checked)}/> Не давати ПК засинати (екран може гаснути)</label><div className="data-dir-block"><b>Папка даних програми</b><span>Зараз дані лежать тут: <b>{dataDirInfo?.current??system?.data_dir??'—'}</b>{dataDirInfo?` (${dataDirInfo.source==='pointer'?'папка біля програми':dataDirInfo.source==='env'?'задано змінною середовища':'стандартна папка AppData'})`:''}</span><small>Тут зберігаються історія свічок, Parquet, датасети, журнали прогнозів і гаманець. Можна тримати дані в папці програми (на тому самому диску, що й програма) або обрати іншу папку: програма зупинить сервер, скопіює та перевірить дані й перезапуститься. Стара папка не видаляється — лишається резервною копією.</small><span><button type="button" disabled={dataDirBusy||!dataDirInfo||dataDirInfo.current===dataDirInfo.programDataDir} onClick={()=>void migrateDataDir('program')}>Дані — у папці програми</button><button type="button" disabled={dataDirBusy} onClick={()=>void migrateDataDir('custom')}>Обрати іншу папку…</button>{dataDirInfo?.source==='pointer'&&<button type="button" disabled={dataDirBusy} onClick={()=>void migrateDataDir('default')}>Повернути стандартну папку (AppData)</button>}</span>{dataDirBusy&&<small>Перенесення… програма може ненадовго зависнути — іде копіювання даних.</small>}{dataDirNote&&<small>{dataDirNote}</small>}</div><p className="settings-note">Підготовка даних для аналізу та самоперевірка комп’ютера — на сторінці «Стан системи». Інші налаштування з’являтимуться в наступних етапах разом із можливостями, до яких вони належать.</p></div>
+  );
+  // 0.2.24: тонка лінія процесу + бейдж процесу, поки йде будь-яка важка/фонова задача; 0.2.28: бейдж перейменовано на «ЗАГРУЗКА» за запитом користувача
+  // (скарга користувача: під час завантаження/рахунку «Стан системи» світилося «ГОТОВО»).
+  const anyTaskBusy=autoBusy||historyBusy||parquetBusy||datasetBusy||baselinesBusy||wfBusy||perBarBusy||perBarAllBusy||liveBusy||backtestBusy;
+  const systemPanel=(
+<div className="panel system-panel"><div className="panel-head compact"><div><h2>Стан системи</h2><p>Ваш комп’ютер і підключення</p></div><span className={`status-check ${system?'':'offline'}`} title={system?'Системні метрики оновлюються':'Не вдалося отримати системні метрики'}>{system?<Check size={13}/>:<AlertCircle size={13}/>}</span></div>{anyTaskBusy&&<div className="system-busy-line" role="progressbar" aria-label="Іде фонова задача" title="Іде фонова задача — зачекайте"><span/></div>}<div className="system-compact-rows"><span>Процесор <b>{system?.cpu_percent!=null?fmt(system.cpu_percent,1)+'%':'—'}</b></span><span>Пам’ять <b>{system?.ram_used_gb!=null&&system?.ram_total_gb?`${fmt(system.ram_used_gb,1)} із ${fmt(system.ram_total_gb,0)} ГБ`:system?.ram_used_gb!=null?fmt(system.ram_used_gb,1)+' ГБ':'—'}</b></span><span>Диск вільно (дані{system?.disk_drive?` ${system.disk_drive}`:''}) <b>{system?.disk_free_gb!=null?fmt(system.disk_free_gb,1)+' ГБ':'—'}</b></span>{system?.program_disk_free_gb!=null&&<span>Диск програми{system.program_disk_drive?` ${system.program_disk_drive}`:''} <b>{fmt(system.program_disk_free_gb,1)} ГБ</b></span>}<span>GPU <b>{system?.gpu||'Не перевірено'}{system?.vram_total_mb!=null?` · VRAM ${system.vram_used_mb!=null?`${system.vram_used_mb.toLocaleString('en-US')} із `:''}${system.vram_total_mb.toLocaleString('en-US')} МБ`:''}</b></span><span>Binance API <b>{statusLabel}</b></span>{fetchTimings&&(fetchTimings.ticker||fetchTimings.klines)&&<span title="Локальні виміри тривалості НАШИХ запитів до Binance (мережа + TLS + час сервера + обробка відповіді). Це НЕ RTT і не затримка вашої мережі окремо.">Запити Binance (локально, не RTT) <b>{fetchTimings.ticker?`котирування ~${Math.round(fetchTimings.ticker.avg_ms)} мс`:''}{fetchTimings.ticker&&fetchTimings.klines?' · ':''}{fetchTimings.klines?`свічки ~${Math.round(fetchTimings.klines.avg_ms)} мс`:''}</b></span>}</div><div className="history-block"><span>Ресурсний профіль: <b>{resProfile?`${resProfile.profiles[resProfile.profile]?.label_uk??resProfile.profile} (${resProfile.background_workers} важкі задачі паралельно, резерв памʼяті ${fmt(resProfile.ram_reserve_gb,1)} ГБ${resProfile.profile_source==='auto'?' · авто за залізом':''})`:'—'}</b></span><span>{Object.entries(resProfile?.profiles??{}).map(([name,info])=>(<button key={name} type="button" className="data-guide-btn" aria-pressed={resProfile?.profile===name} title={info.description_uk} onClick={()=>void chooseResourceProfile(name)}>{resProfile?.profile===name?'✓ ':''}{info.label_uk}</button>))}</span><small>Важкі задачі ({resProfile?resProfile.background_tasks.join(', '):'експорт, датасет, моделі, бектести'}) мають нижчий пріоритет: ціни, гаманець і продажі ніколи не чекають за ними в черзі. Якщо вільної памʼяті менше за резерв профілю, важка задача зупиниться з підказкою [RESOURCE_GUARD]. {resProfile?.gpu_note??''}</small>{resProfile?.ram_guard_blocked&&<small className="history-error">Зараз RAM-guard зупинить важкі задачі: вільно менше резерву профілю.</small>}{resNote&&<small>{resNote}</small>}</div><div className="history-block"><span>Реєстр інструментів: <b>{instStatus?(instStatus.records?`відомо символів ${instStatus.symbols_known} · снапшотів ${instStatus.snapshots} · останній запис ${instStatus.last_recorded_at_ms?new Date(instStatus.last_recorded_at_ms).toLocaleString('uk-UA'):''}`:'ще немає синхронізацій'):'—'}</b></span><button type="button" className="data-guide-btn" disabled={instBusy} onClick={()=>void syncInstruments()}>{instBusy?'Синхронізуємо…':'Синхронізувати реєстр інструментів'}</button><span><input type="text" value={instSymbol} onChange={event=>setInstSymbol(event.target.value)} placeholder="Монета, напр. BTCUSDT" aria-label="Монета для пошуку в реєстрі інструментів" /> <button type="button" className="data-guide-btn" onClick={()=>void lookupInstrument()}>Показати в реєстрі</button></span><small>Реєстр фіксує статуси й торгові фільтри Binance (tick/step/мінімуми) лише в моменти синхронізацій: лістинги, зупинки та зміни фільтрів видно як різницю між снапшотами. Дата першого лістингу, якої Binance публічно не дає, не вигадується.</small>{instInfo&&<small>{`${instInfo.symbol}: вперше побачено ${new Date(instInfo.first_seen.recorded_at_ms).toLocaleString('uk-UA')}; останній запис: статус ${instInfo.latest.status??'—'}, tick ${instInfo.latest.tick_size??'—'}, step ${instInfo.latest.step_size??'—'}, мін. кількість ${instInfo.latest.min_qty??'—'}, мін. нотишнл ${instInfo.latest.min_notional??'—'} (записів: ${instInfo.history.length}).`}</small>}{instResult&&<small>{instResult}</small>}</div><div className="history-block"><span>Історія свічок {historyInterval}: <b>{history?`${history.entries.filter(entry=>entry.interval===historyInterval).reduce((sum,entry)=>sum+entry.candles,0).toLocaleString('en-US')} свічок · ${(history.total_bytes/1024/1024).toFixed(1)} МБ усього`:'—'}</b></span><div className="data-guide" role="note" aria-label="Підготовка даних: порядок кнопок"><b>Як зібрати дані для аналізу — натисніть кнопку автоматики: вона зробить усе по черзі для ВСІХ інтервалів (1m, 3m, 5m, 15m, 1h), щоб перемикання графіка не світилося жовтим «не готово», а наприкінці сама натренує прогнози по всіх монетах на обраному інтервалі графіка:</b><button type="button" className={`data-guide-auto${guideDatasetComplete?'':' pulse-attention'}`} disabled={autoBusy||historyBusy||parquetBusy||datasetBusy||baselinesBusy||wfBusy||perBarBusy||liveBusy} onClick={()=>void runAutoPipeline()}>{autoBusy?'Автоматика працює…':'Зробити все автоматично (усі інтервали): історія → Parquet → датасет → бейзлайн → тренування'}</button>{historyProgress&&(<span className="auto-progress"><span className="auto-progress-label">Іде прогін, зачекайте: інтервал {historyProgress.interval} — завантажено {historyProgress.done} з {historyProgress.total} пар…</span><span className="auto-progress-track"><span className="auto-progress-fill" style={{width:`${historyProgress.total?Math.round(historyProgress.done/historyProgress.total*100):0}%`}}/></span></span>)}<span>{guideCandles?'✓':'○'} 1 · Історія свічок з Binance{guideCandles?` (${guideCandles.toLocaleString('en-US')} свічок для ${historyInterval})`:''} <button type="button" className="data-guide-btn" disabled={historyBusy} onClick={()=>void collectHistory('FEATURED')}>{guideCandles?'Оновити історію':'Зібрати історію'}</button></span><span>{guideParquetEntries.length&&!guideParquetStale?'✓':guideParquetStale?'!':'○'} 2 · Експорт у Parquet{guideParquetEntries.length?` (${guideParquetEntries.length} файлів${guideParquetStale?', є застарілі — бажано оновити':''})`:''} <button type="button" className="data-guide-btn" disabled={parquetBusy||!guideCandles} onClick={()=>void collectParquet()}>Експортувати</button></span><span>{guideDatasetComplete?'✓':guideDatasetEntry?'!':'○'} 3 · Датасет{guideDatasetEntry?` (${guideDatasetEntry.status}, помилок серій: ${guideDatasetEntry.error_count})`:''} <button type="button" className="data-guide-btn" disabled={datasetBusy||guideParquetEntries.length===0} onClick={()=>void collectDataset()}>Зібрати датасет</button></span><span>○ 4 · Бейзлайн, Walk-forward, горизонти, мітки, прогнози, live і бектест (після датасету) <button type="button" className="data-guide-btn" disabled={!guideDatasetReady||baselinesBusy} title={!guideDatasetReady?'Спочатку зберіть датасет (крок 3)':''} onClick={()=>void collectBaselines()}>Бейзлайн {activeSymbol}</button> <button type="button" className="data-guide-btn" disabled={!guideDatasetReady||wfBusy} title={!guideDatasetReady?'Спочатку зберіть датасет (крок 3)':''} onClick={()=>void collectWalkForward()}>Walk-forward</button> <button type="button" className="data-guide-btn" disabled={!guideDatasetReady||wfBusy} title={!guideDatasetReady?'Спочатку зберіть датасет (крок 3)':''} onClick={()=>void collectHorizonComparison()}>Горизонти</button> <button type="button" className="data-guide-btn" disabled={!guideDatasetReady||wfBusy} title={!guideDatasetReady?'Спочатку зберіть датасет (крок 3)':''} onClick={()=>void collectTripleBarrier()}>Мітки</button> <button type="button" className="data-guide-btn" disabled={!guideDatasetReady||perBarBusy} title={!guideDatasetReady?'Спочатку зберіть датасет (крок 3)':''} onClick={()=>void collectPerBarPredictions()}>Прогнози</button> <button type="button" className="data-guide-btn" disabled={!guideDatasetReady||liveBusy} title={!guideDatasetReady?'Спочатку зберіть датасет (крок 3)':''} onClick={()=>void collectLivePredictions()}>Live</button> <button type="button" className="data-guide-btn" disabled={!guideDatasetReady||liveBusy} title={!guideDatasetReady?'Спочатку зберіть датасет (крок 3)':''} onClick={()=>void collectLivePredictions(true)}>Live-історія</button> <button type="button" className="data-guide-btn" disabled={!guideDatasetReady||wfBusy} title={!guideDatasetReady?'Спочатку зберіть датасет (крок 3)':''} onClick={()=>void collectTripleBarrierModel()}>Модель</button> <button type="button" className="data-guide-btn" disabled={!guideDatasetReady||backtestBusy} title={!guideDatasetReady?'Спочатку зберіть датасет (крок 3)':''} onClick={()=>void collectBacktest()}>Бектест</button> <button type="button" className="data-guide-btn" disabled={!guideDatasetReady||backtestBusy} title={!guideDatasetReady?'Спочатку зберіть датасет (крок 3)':''} onClick={()=>void collectBacktestModel()}>Бектест-модель</button></span><small>Що робити кнопками кроку 4: Бейзлайн і Walk-forward — перевіряють моделі руху ціни; Горизонти — ті самі на 1/5/15/30 свічок уперед; Мітки — показують, що було далі після кожної свічки; Прогнози — прогноз по кожній тестовій свічці з її результатом; Live — прогноз для найновіших свічок, чий результат ще не настав (Live-історія бере свічки напряму з історії, без експорту в Parquet); Модель — вчиться вгадувати самі мітки (спочатку тейк чи стоп). Бектест — торгує правилом на минулих свічках із комісією й порівнює з buy&hold; Бектест-модель — те саме, але угодами керує навчена logistic-модель. Усі кнопки кроку 4 — лише перевірки на даних, не торгові сигнали.</small></div><button type="button" onClick={()=>void collectHistory('FEATURED')} disabled={historyBusy}>{historyBusy?'Завантажуємо…':'Історія основних 5 монет'}</button><button type="button" onClick={()=>void collectHistory('ALL')} disabled={historyBusy} title="Усі USDT-пари універсу Binance (300+ монет, включно зі щойно випущеними): може тривати кілька хвилин, частину пар може відхилити ліміт Binance — буде показано чесно">{historyBusy?'Завантажуємо…':`Історія всього універсу${universe?` (${universe.count})`:''}`}</button><button type="button" onClick={()=>void collectParquet()} disabled={parquetBusy} title="Створює колонкові Parquet-файли з уже збереженої історії — для майбутніх етапів аналізу. Вихідна історія (JSONL) не змінюється">{parquetBusy?'Експортуємо…':`Експорт у Parquet (${historyInterval})`}</button><button type="button" onClick={()=>void collectDataset()} disabled={datasetBusy} title="DATA-003: перевіряє Parquet-копію (ціни, прогалини, дисципліну received_at) і записує версійний маніфест датасету для майбутніх етапів. Вихідні дані не змінюються">{datasetBusy?'Перевіряємо…':`Зібрати датасет (${historyInterval})`}</button><button type="button" onClick={()=>void collectBaselines()} disabled={baselinesBusy} title="ML-003: міряє найпростіші правила прогнозу руху (momentum тощо) на тестових даних із чесним часовим розділенням. Це точка відліку для майбутніх моделей, не торговий сигнал">{baselinesBusy?'Міряємо…':`Бейзлайн ${activeSymbol}`}</button><button type="button" onClick={()=>void collectWalkForward()} disabled={wfBusy} title="ML-002: та сама оцінка, але кількома часовими вікнами поспіль (walk-forward із захисним проміжком): тренування росте, кожен тестовий блок бачиться вперше. Включно з логістичною регресією (ML-001 старт). Надійніше за один спліт, але це все ще не торговий сигнал">{wfBusy?'Міряємо…':`Walk-forward ${activeSymbol}`}</button><button type="button" onClick={()=>void collectHorizonComparison()} disabled={wfBusy} title="Stage 08: ті самі моделі на горизонтах прогнозу 1, 5, 15 і 30 свічок уперед (walk-forward). Показує, на якій дистанції моделі тримаються краще за наївне правило. Це порівняння, не торговий сигнал">{wfBusy?'Порівнюємо…':`Порівняти горизонти ${activeSymbol}`}</button><button type="button" onClick={()=>void collectTripleBarrier()} disabled={wfBusy} title="LABEL-001: кожну свічку розмальовано за тим, що було далі — спочатку тейк, спочатку стоп, час вийшов або обидві межі в одній свічці (бар'єри в ATR). Це розмітка для майбутніх моделей, не торговий сигнал">{wfBusy?'Міряємо…':`Мітки triple-barrier ${activeSymbol}`}</button><button type="button" onClick={()=>void collectPerBarPredictions()} disabled={perBarBusy} title="PRED-002: логістична модель прогнозує кожну тестову свічку (імовірність зростання на горизонті 5 барів), і кожен прогноз із фактичним результатом пишеться в append-only журнал по свічках. Це історична перевірка, не торговий сигнал">{perBarBusy?'Пишемо прогнози…':`Прогнози по свічках ${activeSymbol}`}</button><button type="button" onClick={()=>void collectLivePredictions()} disabled={liveBusy} title="PRED-002 live: модель прогнозує найновіші закриті свічки, результат яких ще не настав. Прогноз пишеться в журнал очікуваним (pending), а пізніше — коли дані доростуть — закривається фактичним результатом окремим resolution-записом. Це оцінка моделі, не торговий сигнал">{liveBusy?'Пишемо прогнози…':`Live-прогнози ${activeSymbol}`}</button><button type="button" onClick={()=>void collectLivePredictions(true)} disabled={liveBusy} title="PRED-002 live з історії: ті самі прогнози для найновіших закритих свічок, але дані беруться напряму з JSONL-історії (графік її постійно дописує) — експорт у Parquet не потрібен. Старі pending закриваються фактичними результатами. Це оцінка моделі, не торговий сигнал">{liveBusy?'Пишемо прогнози…':`Live з історії ${activeSymbol}`}</button><button type="button" onClick={()=>void collectTripleBarrierModel()} disabled={wfBusy} title="LABEL-001 модель: логістична модель на причинних ознаках вчиться передбачати самі triple-barrier мітки — що швидше настане після свічки, тейк (2×ATR) чи стоп (1×ATR). Таймаут і неоднозначні свічки в навчання не входять. Це оцінка розмітки, не торговий сигнал">{wfBusy?'Міряємо…':`Модель міток ${activeSymbol}`}</button><button type="button" onClick={()=>void collectBacktest()} disabled={backtestBusy} title="BACKTEST-001: симуляція правила momentum (довга позиція, поки рух за 5 свічок угору) на всій історії монети — сигнал на закритті, угода за відкриттям наступної свічки, комісія 0.1% за бік. Порівняння з buy&hold на тому самому періоді. Це вимірювання на минулому, не торговий сигнал">{backtestBusy?'Рахуємо…':`Бектест ${activeSymbol}`}</button><button type="button" onClick={()=>void collectBacktestModel()} disabled={backtestBusy} title="BACKTEST-001 модель: логістична модель із перетренуванням на зростаючому вікні (кожні 100 розмічених свічок, ембарго = горизонт) торгує на невидимих їй свічках із комісією 0.1% за бік; порівняння з buy&hold на тому самому тестовому періоді. Це вимірювання на минулому, не торговий сигнал">{backtestBusy?'Рахуємо…':`Бектест моделі ${activeSymbol}`}</button><span>Parquet: <b>{parquet?`${parquet.files} файлів · ${parquet.total_rows.toLocaleString('en-US')} рядків · ${(parquet.total_bytes/1024/1024).toFixed(1)} МБ`:'—'}</b>{parquet&&(parquet.stale_rows_behind??0)>=1000&&<span className="history-error">{` · застарілих файлів: ${parquet.stale_files} (відставання ~${parquet.stale_rows_behind?.toLocaleString('en-US')} рядків; оновиться автоматично у фоні)`}</span>}</span><span>Датасет: <b>{dataset?.count?`${dataset.datasets[0]?.status??'—'} · ${dataset.datasets[0]?.total_rows?.toLocaleString('en-US')??0} рядків${dataset.datasets[0]?.total_labeled_rows!=null?` · міток: ${dataset.datasets[0]?.total_labeled_rows?.toLocaleString('en-US')}`:''}`:'ще не зібрано'}</b></span><span>Журнал прогнозів: <b>{predictionJournal?`${predictionJournal.count} записів`:'—'}</b>{predictionJournal&&predictionJournal.invalid_lines>0&&<span className="history-error">{` · пошкоджених рядків: ${predictionJournal.invalid_lines}`}</span>}</span><span>Прогнозів по свічках: <b>{predictionJournal?.prediction_log?`${predictionJournal.prediction_log.count}`:'—'}</b>{predictionJournal?.prediction_log&&predictionJournal.prediction_log.pending>0&&<span>{` · очікує результат: ${predictionJournal.prediction_log.pending}`}</span>}{predictionJournal?.prediction_log&&predictionJournal.prediction_log.invalid_lines>0&&<span className="history-error">{` · пошкоджених рядків: ${predictionJournal.prediction_log.invalid_lines}`}</span>}</span>{historyNote&&<small>{historyNote}</small>}{history?.last_error&&<small className="history-error">{history.last_error}</small>}{universe?.error&&<small className="history-error">{universe.source==='FALLBACK_FEATURED_5'?'Універс Binance недоступний: ':'Список монет застарів (показано кеш): '}{universe.error}</small>}<button type="button" onClick={()=>{const next=!historyDetailsOpen;setHistoryDetailsOpen(next);if(next)void loadHistory()}} aria-expanded={historyDetailsOpen}>{historyDetailsOpen?'Сховати деталі':'Деталі історії'}</button>{historyDetailsOpen&&(<div className="history-details">{!history||history.entries.every(entry=>entry.candles===0)?<small>Історія ще порожня — натисніть «Історія основних 5 монет».</small>:(<div className="table-wrap"><table><thead><tr><th>МОНЕТА</th><th>ІНТЕРВАЛ</th><th>СВІЧОК</th><th>ОСТАННЯ СВІЧКА</th><th>ПРОГАЛИНИ</th></tr></thead><tbody>{[...history.entries].filter(entry=>entry.candles>0).sort((a,b)=>a.symbol.localeCompare(b.symbol)||a.interval.localeCompare(b.interval)).map(entry=>(<tr key={`${entry.symbol}_${entry.interval}`}><td><b>{entry.symbol}</b></td><td>{entry.interval}</td><td>{entry.candles.toLocaleString('en-US')}</td><td>{entry.last_open_time_ms?new Intl.DateTimeFormat('uk-UA',{timeZone:'Europe/Kyiv',day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}).format(new Date(entry.last_open_time_ms)):'—'}</td><td className={entry.gaps_total?'down':''}>{entry.gaps_total||'—'}</td></tr>))}</tbody></table></div>)}</div>)}</div><div className="selfcheck-block"><div className="selfcheck-head"><span>Самоперевірка: <b className={`selfcheck-overall ${selfcheck?selfcheckOverall:'pending'}`}>{!selfcheck?'перевіряємо…':selfcheckOverall==='ok'?'все працює':selfcheckOverall==='warn'?'є зауваження':'є проблеми'}</b></span><button type="button" onClick={()=>void loadSelfcheck()} disabled={selfcheckBusy}>{selfcheckBusy?'Перевіряємо…':'Перевірити ще раз'}</button>{selfcheckNeedsRecheck&&<small className="selfcheck-auto-note">сама повториться через {selfcheckCountdown} с</small>}</div>{selfcheck?[...selfcheck.checks,...localChecks].map(item=>(<div key={item.id} className="selfcheck-row"><span className={`selfcheck-dot ${item.status}`}/><div><b>{item.title}</b><small>{item.detail}</small>{item.advice&&item.status!=='ok'&&<small className="selfcheck-advice">Що робити: {item.advice}</small>}</div></div>)):<small className="selfcheck-pending">Завантажуємо результати самоперевірки…</small>}</div></div>
+  );
+  // «Готово» = дані зібрано й немає критичних помилок; warn-дрібниці (1 застарілий файл) статус не тримають (0.1.72).
+  const dataReady=guideDatasetReady&&connection==='connected'&&!history?.last_error&&!parquet?.last_error&&!universe?.error&&!(selfcheck?.checks.some(item=>item.status==='error'));
   return <div className="app-shell">
     <aside className={`sidebar ${sidebarOpen?'':'collapsed'}`}>
-      <div className="brand"><div className="brand-mark"><Activity size={19}/></div>{sidebarOpen&&<div className="brand-copy"><b>CRYPTO<span>AI</span></b><small>SCALPER PRO 2 Z</small></div>}<button className="sidebar-toggle" onClick={()=>setSidebarOpen(!sidebarOpen)} aria-label="Згорнути меню"><Menu size={17}/></button></div>
+      <div className="brand"><div className="brand-mark"><Activity size={19}/></div>{sidebarOpen&&<div className="brand-copy"><b>CRYPTO<span>AI</span></b><small>SCALPER PRO 2 Z</small><span className="brand-clock" title="Поточний час (Київ)"><KyivClock/></span></div>}<button className="sidebar-toggle has-tooltip" data-tooltip={sidebarOpen?'Згорнути меню: лишити тільки значки.':'Розгорнути меню з назвами розділів.'} onClick={()=>setSidebarOpen(!sidebarOpen)} aria-label={sidebarOpen?'Згорнути меню':'Розгорнути меню'}><Menu size={17}/></button></div>
       <div className="demo-indicator"><span className="pulse-dot"/>{sidebarOpen&&<><span>РЕЖИМ СПОСТЕРЕЖЕННЯ</span><CircleHelp size={14} onClick={()=>setHelp(true)}/></>}</div>
-      <nav>{menuItems.map(section=><div className="nav-section" key={section.label}>{sidebarOpen&&<div className="nav-label">{section.label}</div>}{section.items.map(([label,Icon])=><button key={label} className={`nav-item ${activePage===label?'selected':''}`} onClick={()=>setActivePage(label)} title={sidebarOpen?'':label}><Icon size={17}/>{sidebarOpen&&<span>{label}</span>}{activePage===label&&sidebarOpen&&<i/>}</button>)}</div>)}</nav>
-      <div className="sidebar-bottom"><div className="safety-card"><ShieldCheck size={17}/>{sidebarOpen&&<div><b>Торгівля вимкнена</b><small>Тільки публічні дані</small></div>}</div><button className="nav-item help-link" onClick={()=>setHelp(true)}><BookOpen size={17}/>{sidebarOpen&&<span>Проста інструкція</span>}</button><div className="version">{sidebarOpen?'Версія 0.1.14 · ранній доступ':'0.1.14'}</div></div>
+      <nav>{menuItems.map(section=><div className="nav-section" key={section.label}>{sidebarOpen&&<div className="nav-label">{section.label}</div>}{section.items.map(([label,Icon,description])=><button key={label} className={`nav-item has-tooltip ${activePage===label?'selected':''}${label==='Стан системи'&&!dataReady?' needs-attention':''}`} data-tooltip={description} onClick={()=>setActivePage(label)}><Icon size={17}/>{sidebarOpen&&<span>{label}</span>}{label==='Стан системи'&&sidebarOpen&&<span className={`nav-status-chip ${anyTaskBusy?'busy':dataReady?'ok':'warn'}`} title={anyTaskBusy?'Іде фонова задача (завантаження або рахунок) — зачекайте':dataReady?'Дані готові, зауважень немає':'Дані ще не готові або є зауваження — відкрийте розділ «Стан системи»'}>{anyTaskBusy?'ЗАГРУЗКА':dataReady?'ГОТОВО':'НЕ ГОТОВО'}</span>}{activePage===label&&sidebarOpen&&<i/>}</button>)}</div>)}</nav>
+      <div className="sidebar-bottom"><div className="safety-card"><ShieldCheck size={17}/>{sidebarOpen&&<div><b>Віртуальні угоди</b><small>Реальні кошти не використовуються</small></div>}</div><button type="button" className={`nav-item side-action${activePage==='Налаштування'?' selected':''}`} onClick={()=>setActivePage('Налаштування')} title="Налаштування програми"><Settings size={17}/>{sidebarOpen&&<span>Налаштування</span>}</button><button type="button" className="nav-item side-action" onClick={openLogs} title="Діагностика та логи: скопіювати текст і надіслати розробнику"><ScrollText size={17}/>{sidebarOpen&&<span>Логи</span>}{problemLines.length>0&&<span className="side-alert-dot"/>}</button><button className="nav-item help-link has-tooltip" data-tooltip="Проста інструкція: що вміє програма і як нею користуватись." onClick={()=>setHelp(true)}><BookOpen size={17}/>{sidebarOpen&&<span>Проста інструкція</span>}</button><div className="version">{sidebarOpen?`Версія ${APP_VERSION} · ранній доступ`:APP_VERSION}</div></div>
     </aside>
 
     <main className="main-area">
-      <header className="topbar"><div className="crumb"><span>ПАНЕЛЬ</span><b>/</b>{activePage.toUpperCase()}</div><div className="top-right"><div className={`connection ${connection}`}><span className="pulse-dot"/>{statusLabel}</div><div className="clock"><Clock3 size={15}/><KyivClock/></div><button className="icon-btn" onClick={()=>setHelp(true)} aria-label="Допомога"><HelpCircle size={18}/></button><div className="avatar">К</div></div></header>
+      <header className="topbar"><div className="top-left"><div className="crumb"><span>ПАНЕЛЬ</span><b>/</b>{activePage.toUpperCase()}</div><div className="system-widget" title="Система: процесор, пам’ять, відеокарта, диск і підключення Binance">
+<SysBar label="CPU" percent={system?.cpu_percent??null} color="#2ee06f"/>
+<SysBar label="RAM" percent={system?.ram_used_gb!=null&&system?.ram_total_gb?(system.ram_used_gb/system.ram_total_gb*100):null} color="#1f9d55"/>
+<SysBar label="GPU" percent={system?.gpu_percent??null} color="#3b82f6"/>
+<SysBar label="VRAM" percent={system?.vram_percent??null} color="#60a5fa"/>
+<SysBar label="HDD" percent={system?.disk_free_gb!=null&&system?.disk_total_gb?((system.disk_total_gb-system.disk_free_gb)/system.disk_total_gb*100):null} color="#a855f7"/>
+<div className="sys-item"><span className={`glow-dot ${connection}`}/><span className="sys-label">BINANCE API</span></div>
+</div></div><div className="top-right"><span className="topbar-safety" title="Віртуальна платформа: реальні кошти не використовуються. Програма читає відкриті ринкові дані та виконує лише віртуальні (paper) угоди у гаманці; реальні біржові ордери вона розміщувати не може."><ShieldCheck size={13}/><span className="topbar-safety-text">БЕЗПЕЧНИЙ РЕЖИМ</span></span><button type="button" className="refresh-circle has-tooltip tooltip-left" data-tooltip={retryAfterSeconds>0?`Binance тимчасово обмежив запити. Зачекайте ще приблизно ${retryAfterSeconds} с.`:'Запитати свіжі ціни п’яти основних монет у Binance зараз.'} onClick={()=>void loadPrices()} disabled={refreshing||retryAfterSeconds>0} aria-label="Оновити дані" title="Оновити дані"><RefreshCw size={15} className={refreshing?'spin':''}/>{(connection!=='connected'||priceError||universe?.error)&&<span className="refresh-alert" title="Дані зараз не оновлюються">!</span>}</button></div></header>
       <div className="workspace">
-        <section className="page-heading"><div><div className="eyebrow"><span className="eyebrow-line"/>ВАША КРИПТОПАНЕЛЬ</div><h1>Доброго дня <span className="wave">✦</span></h1><p>Ось що відбувається на ринку. Поки що ми лише спостерігаємо.</p></div><button className="refresh-button" onClick={()=>void loadPrices()} disabled={refreshing||retryAfterSeconds>0} title={retryAfterSeconds>0?`Зачекайте ще приблизно ${retryAfterSeconds} с`:undefined}><RefreshCw size={15} className={refreshing?'spin':''}/>{retryAfterSeconds>0?`Зачекайте ${retryAfterSeconds} с`:'Оновити дані'}</button></section>
-        <div className="safety-banner"><div className="safety-shield"><ShieldCheck size={19}/></div><div><b>ВІРТУАЛЬНА ПЛАТФОРМА — РЕАЛЬНІ КОШТИ НЕ ВИКОРИСТОВУЮТЬСЯ</b><span>Зараз програма лише читає відкриті ринкові дані. Вона не може розміщувати біржові ордери.</span></div><span className="banner-tag">БЕЗПЕЧНИЙ РЕЖИМ</span></div>
+        
 
-        {activePage!=='Панель керування'&&<div className="coming-notice"><div className="notice-icon"><Sparkles size={18}/></div><div><b>Цей розділ ще готується</b><p>Поки доступні огляд ринку та графік. Інші інструменти з'являтимуться після перевірки безпеки та точності.</p></div><button onClick={()=>setActivePage('Панель керування')}>Повернутися до огляду</button></div>}
+        {activePage!=='Віртуальний гаманець'&&walletPositions.length>0&&(
+          <section className="positions-bar" aria-label="Відкриті позиції">
+            <div className="positions-bar-head"><b>Відкриті позиції</b><span>{walletPositions.length} · натисніть назву монети — відкриється її графік</span></div>
+            {walletPositions.map(position=>{
+              const currentRaw=prices[position.symbol]?.price??universeTickers?.[position.symbol]?.price;
+              const current=Number(currentRaw);const cost=Number(position.cost_usdt);const quantity=Number(position.quantity);
+              const pnlUsdt=currentRaw&&Number.isFinite(current)&&Number.isFinite(cost)&&cost>0?quantity*current-cost:null;
+              const order=protectiveOrders.find(item=>item.symbol===position.symbol);
+              return <div key={position.symbol} className="positions-bar-row">
+                <button type="button" className="positions-close-btn" disabled={sellingSymbol===position.symbol} title="Закрити позицію: продати всю кількість за поточним Bid" onClick={()=>void closePosition(position)}>Закрити</button>
+                <button type="button" className="coin-link" onClick={()=>openCoin(position.symbol)} title="Відкрити графік монети">{position.symbol}</button>
+                <span>{fmt(position.quantity,8)} · середня {position.average_cost_usdt?fmtPrice(position.average_cost_usdt):'—'}</span>
+                <span>собівартість ≈ {fmt(position.cost_usdt,2)} USDT</span>
+                {currentRaw?<span>зараз ≈ <span className="position-current-price">{fmtPrice(currentRaw)}</span></span>:<span>зараз: немає даних</span>}
+                {pnlUsdt!=null&&<span className={pnlUsdt>0?'up':pnlUsdt<0?'down':''}>{pnlUsdt>0?'+':pnlUsdt<0?'-':''}{fmt(Math.abs(pnlUsdt),2)} USDT ({pnlUsdt>0?'+':pnlUsdt<0?'-':''}{fmt(Math.abs(pnlUsdt/cost*100),2)}%)</span>}
+                <span>{order?`стоп ${fmtPrice(order.stop_loss_price)} · тейк ${fmtPrice(order.take_profit_price)}`:'без захисного ордера'}</span>
+              </div>;
+            })}
+            {positionsNote&&<div className="positions-note">{positionsNote}</div>}
+          </section>
+        )}
 
+        {activePage==='Віртуальний гаманець'
+          ? <WalletPanel symbols={allSymbols} activeSymbol={activeSymbol} onTradeSymbolChange={setActiveSymbol} onOpenCoin={openCoin}/>
+          : activePage==='Історія операцій'
+            ? <TradeHistoryPanel onOpenCoin={openCoin}/>
+            : activePage==='Стан системи'?systemPanel:activePage==='Налаштування'?settingsPanel:activePage==='Статистика монет'?statsPanel:activePage==='Сканер монет'?scannerPanel:activePage==='Навчання ШІ'?trainingPanel:activePage==='Прогнози'?predictionsPanel:activePage!=='Панель керування'&&<div className="coming-notice"><div className="notice-icon"><Sparkles size={18}/></div><div><b>Цей розділ ще готується</b><p>Поки доступні огляд ринку, графік і віртуальний гаманець. Інші інструменти з'являтимуться після перевірки безпеки та точності.</p></div><button onClick={()=>setActivePage('Панель керування')}>Повернутися до огляду</button></div>}
+
+        {activePage==='Панель керування'&&(<>
         <section className="market-overview"><div className="section-head"><div><h2>Ринок зараз</h2><p>П’ять основних монет · запит приблизно кожні 5 секунд</p></div><div className={`live-label ${connection}`}><span className="pulse-dot"/>{statusSummary}</div></div>
           {connection!=='connected'&&error&&<div className="error-note"><AlertCircle size={17}/><div><b>{connection==='degraded'?'Частина даних неповна':'Дані наразі не підтверджені'}</b><span>{error}</span></div><button onClick={()=>void loadPrices()}>Спробувати знову</button></div>}
-          <div className="coin-grid">{sortedCoins.map(c=>{const p=prices[c.symbol];const active=c.symbol===activeSymbol;return <button key={c.symbol} onClick={()=>setActiveSymbol(c.symbol)} className={`coin-card ${active?'active':''}`} style={{'--coin-color':c.color} as CSSProperties}><div className="coin-top"><div className="coin-identity"><span className="coin-icon">{c.icon}</span><div><b>{c.ticker}<i>/USDT</i></b><small>{c.name}</small></div></div><span className={`change ${changeClass(p?.change_24h_pct)}`}>{formatChange(p?.change_24h_pct)}</span></div><div className="coin-price">{p?.price?money(p.price,Number(p.price)<1?5:2):'—'}</div><div className="coin-footer"><span>Обсяг 24г <b>{p?.quote_volume_24h?fmt(p.quote_volume_24h,0)+' USDT':'—'}</b></span><span title={freshnessTitle(p)} className={`data-status ${p?.status==='TIME_UNVERIFIED'?'unknown':p?.status==='CACHED'||p?.status==='STALE'?'stale':'off'}`}><i/>{freshnessLabel(p)}</span></div></button>})}</div>
+          <div className="coin-grid">{sortedCoins.map(c=>{const p=prices[c.symbol];const active=c.symbol===activeSymbol;return <button key={c.symbol} onClick={()=>openCoin(c.symbol)} className={`coin-card ${active?'active':''}`} style={{'--coin-color':c.color} as CSSProperties}><div className="coin-top"><div className="coin-identity"><span className="coin-icon">{c.icon}</span><div><b>{c.ticker}<i>/USDT</i></b><small>{c.name}</small></div></div><span className={`change ${changeClass(p?.change_24h_pct)}`}>{formatChange(p?.change_24h_pct)}</span></div><div className="coin-price">{fmtPrice(p?.price)}</div><div className="coin-footer"><span>Обсяг 24г <b>{p?.quote_volume_24h?fmt(p.quote_volume_24h,0)+' USDT':'—'}</b></span><span title={freshnessTitle(p)} className={`data-status ${p?.status==='TIME_UNVERIFIED'?'unknown':p?.status==='CACHED'||p?.status==='STALE'?'stale':'off'}`}><i/>{freshnessLabel(p)}</span></div></button>})}</div>
         </section>
 
-        <section className="content-grid"><div className="panel chart-panel"><div className="panel-head"><div className="asset-title"><span className="chart-coin" style={{background:coin.color}}>{coin.icon}</span><div><h2>{coin.name} <small>{coin.ticker}/USDT</small></h2><div className="chart-current">{selected?.price?money(selected.price,Number(selected.price)<1?5:2):'—'} {selected?.change_24h_pct&&<span className={changeClass(selected.change_24h_pct)}>{formatChange(selected.change_24h_pct)}</span>}</div></div></div><div className="chart-actions">{intervals.map(i=><button key={i} className={interval===i?'active':''} onClick={()=>setIntervalValue(i)}>{intervalLabels[i]}</button>)}</div></div>
+        <section className="content-grid"><div className="panel chart-panel" id="coin-chart"><div className="panel-head"><div className="asset-title"><span className="chart-coin" style={{background:coin.color}}>{coin.icon}</span><div><h2>{coin.name} <small>{coin.ticker}/USDT</small></h2><div className="chart-current">{selected?.price?fmtPrice(selected.price):'—'} {selected?.change_24h_pct&&<span className={changeClass(selected.change_24h_pct)}>{formatChange(selected.change_24h_pct)}</span>}</div></div></div><div className="chart-actions">{intervals.map(i=><button key={i} className={interval===i?'active':''} onClick={()=>setIntervalValue(i)}>{intervalLabels[i]}</button>)}</div></div>
             {isStale&&<div className="stale-note"><AlertCircle size={14}/>{cacheWarning}</div>}
             {candleErrorForSelection&&<div className="stale-note"><AlertCircle size={14}/>{visibleCandles.length?'Не вдалося оновити свічки. Показано останні отримані дані. ':'Не вдалося завантажити свічки. '}{candleErrorForSelection}</div>}
+            {!selected&&!featuredSymbols.includes(activeSymbol)&&<div className="stale-note"><AlertCircle size={14}/>{priceError?`Не вдалося отримати свіжу ціну ${activeSymbol}: ${priceError} Повторні спроби — кожні 5 секунд.`:`Завантажуємо ціну ${activeSymbol}…`}</div>}
+            {visibleCandles.length===0&&!candleErrorForSelection&&<div className="stale-note"><AlertCircle size={14}/>{`Завантажуємо свічки ${activeSymbol} (${interval}) з Binance…`}</div>}
             <MarketChart candles={visibleCandles} interval={interval}/>
             <div className="chart-legend"><span><i className="legend-blue"/>Свічки з відповіді Binance</span><span>Час події свічки — час відкриття</span>{candleSnapshot&&<span>{`Кількість ${candleSnapshot.received_count}/${candleSnapshot.expected_count} · вік останньої ${fmt(candleSnapshot.latest_age_seconds,1)} с`}</span>}{candlesReceivedAt&&<span>{formatReceivedTime(candlesReceivedAt)}</span>}</div>
           </div>
@@ -166,17 +1000,18 @@ export default function App() {
             {isStale&&<div className="stale-note"><AlertCircle size={14}/>{cacheWarning}</div>}
             <div className="quote-values"><div className="quote-value"><span>Покупці готові купити за</span><b className="bid">{selected?.bid?money(selected.bid,6):'—'}</b><small>Bid · найвища ціна покупця</small></div><div className="quote-value"><span>Продавці готові продати за</span><b className="ask">{selected?.ask?money(selected.ask,6):'—'}</b><small>Ask · найнижча ціна продавця</small></div></div>
             <div className="spread-box"><div><span>Різниця між цінами</span><CircleHelp size={13} onClick={()=>setHelp(true)}/></div><b>{selected?.spread?money(selected.spread,Number(selected.spread)<1?6:4):'—'}</b><small>{selected?.spread_bps?fmt(selected.spread_bps,2)+' базисних пунктів':'Bid − Ask'}</small></div>
-            <div className="high-low"><div><span>Найвища ціна за добу</span><b>{selected?.high_24h?money(selected.high_24h,Number(selected.high_24h)<1?5:2):'—'}</b></div><div><span>Найнижча ціна за добу</span><b>{selected?.low_24h?money(selected.low_24h,Number(selected.low_24h)<1?5:2):'—'}</b></div></div>
+            <div className="high-low"><div><span>Найвища ціна за добу</span><b>{fmtPrice(selected?.high_24h)}</b></div><div><span>Найнижча ціна за добу</span><b>{fmtPrice(selected?.low_24h)}</b></div></div>
             <div className="plain-tip"><span className="tip-spark">✦</span><p><b>Підказка:</b> різниця Bid та Ask — це не комісія. Це проміжок між ціною покупця і продавця.</p></div>
           </div></section>
 
-        <section className="bottom-grid"><div className="panel table-panel"><div className="panel-head compact"><div><h2>Огляд монет</h2><p>Натисніть на монету, щоб змінити графік</p></div><button className="text-button" onClick={()=>setActivePage('Сканер монет')}>Детальніше <ExternalLink size={13}/></button></div><div className="table-wrap"><table><thead><tr><th>МОНЕТА</th><th>ОСТАННЯ ЦІНА</th><th>ЗМІНА ЗА ДОБУ</th><th>ОБСЯГ 24Г</th><th>СТАН ДАНИХ</th></tr></thead><tbody>{coins.map(c=>{const p=prices[c.symbol];return <tr key={c.symbol} onClick={()=>setActiveSymbol(c.symbol)}><td><span className="table-coin" style={{color:c.color}}>{c.icon}</span><b>{c.ticker}</b><small>{c.name}</small></td><td>{p?.price?money(p.price,Number(p.price)<1?5:2):'—'}</td><td className={p?.change_24h_pct?changeClass(p.change_24h_pct):''}>{formatChange(p?.change_24h_pct)}</td><td>{p?.quote_volume_24h?fmt(p.quote_volume_24h,0)+' USDT':'—'}</td><td><span title={freshnessTitle(p)} className={`data-status ${p?.status==='TIME_UNVERIFIED'?'unknown':p?.status==='CACHED'||p?.status==='STALE'?'stale':'off'}`}><i/>{freshnessLabel(p)}</span></td></tr>})}</tbody></table></div></div>
-          <div className="panel system-panel"><div className="panel-head compact"><div><h2>Стан системи</h2><p>Ваш комп’ютер і підключення</p></div><span className={`status-check ${system?'':'offline'}`} title={system?'Системні метрики оновлюються':'Не вдалося отримати системні метрики'}>{system?<Check size={13}/>:<AlertCircle size={13}/>}</span></div><div className="system-metrics"><Metric icon={<Cpu size={15}/>} label="Процесор" value={system?.cpu_percent!=null?fmt(system.cpu_percent,0)+'%':'—'} detail="використання"/><Metric icon={<Gauge size={15}/>} label="Пам’ять" value={system?.ram_used_gb!=null?fmt(system.ram_used_gb,1)+' ГБ':'—'} detail={system?.ram_total_gb?`із ${fmt(system.ram_total_gb,0)} ГБ`: 'не визначено'}/><Metric icon={<HardDrive size={15}/>} label="Вільне місце" value={system?.disk_free_gb!=null?fmt(system.disk_free_gb,1)+' ГБ':'—'} detail="на диску з програмою"/><Metric icon={<Wifi size={15}/>} label="Binance API" value={statusLabel} detail={`відповіді · ${statusSummary.toLowerCase()}`}/></div><div className="gpu-note"><span className="gpu-icon">▰</span><span>Відеокарта / GPU</span><b>{system?.gpu||'Не перевірено'}</b></div></div></section>
-        <footer className="footer"><span>Crypto AI Scalper Pro  2 Z <b>0.1.14</b></span><span>Дані для дослідження, не фінансова порада.</span><button onClick={()=>setHelp(true)}>Як користуватися?</button></footer>
+        <section className="bottom-grid"><div className="panel table-panel"><div className="panel-head compact"><div><h2>Огляд монет</h2><p>Натисніть на монету, щоб змінити графік{universe?(universe.source==='FALLBACK_FEATURED_5'?' · Універс тимчасово недоступний — показано основні 5':` · Універс Binance: ${universe.count} USDT-пар${universe.source==='BINANCE_EXCHANGEINFO_CACHE'?' (кеш — список може бути застарілим)':''}`):''}</p></div><input className="coin-search" type="search" value={coinSearch} onChange={event=>{setCoinSearch(event.target.value);setVisibleCount(20)}} placeholder="Пошук монети, напр. PEPE…" aria-label="Пошук монети в універсі Binance"/><button className="text-button" onClick={()=>setActivePage('Сканер монет')}>Детальніше <ExternalLink size={13}/></button></div><div className="table-filters" role="group" aria-label="Напрям і період фільтра огляду монет">{([['all','Усі'],['gainers','▲ Зростання'],['losers','▼ Падіння'],['volume','За обсягом']] as const).map(([value,label])=><button type="button" key={value} className={tableFilter===value?'active':''} onClick={()=>{setTableFilter(value);setVisibleCount(20)}}>{label}</button>)}<span className="table-filter-sep"/>{scannerPeriodButtons}{scanPeriod==='24h'?(universe&&<span className="table-filter-note">Універс Binance: {universe.count} пар</span>):activeScanReport?<span className="table-filter-note">Сканер за закритими свічками · пар з даними: {activeScanReport.count} · не вдалося: {activeScanReport.failed} · оновлено {new Date(activeScanReport.fetched_at).toLocaleTimeString('uk-UA')}{activeScanReport.cached?' (кеш)':''} <button type="button" className="text-button" disabled={scanLoadingPeriod===scanPeriod} onClick={()=>void loadScanner(scanPeriod,true)}>Оновити</button></span>:scanLoadingPeriod?<span className="table-filter-note">Сканер збирає дані по всьому універсу — кілька секунд…</span>:null}{scanError&&scanPeriod!=='24h'&&<span className="table-filter-note" role="alert">{scanError}</span>}</div><div className="table-wrap"><table><thead><tr><th>МОНЕТА</th><th>ОСТАННЯ ЦІНА</th><th>{scanChangeHeader}</th><th>ОБСЯГ 24Г</th><th>СТАН ДАНИХ</th></tr></thead><tbody>{visibleTableCoins.map(c=>{const p=displayQuote(c.symbol);const scan=scanCoinBySymbol[c.symbol];const periodPrice=scanPeriod!=='24h'?scan?.price:p?.price;const periodChange=scanPeriod!=='24h'?(scan?String(scan.change_pct):undefined):p?.change_24h_pct;const periodVolume=scanPeriod!=='24h'?(scan?.quote_volume_24h??p?.quote_volume_24h):p?.quote_volume_24h;return <tr key={c.symbol} onClick={()=>openCoin(c.symbol)} title="Відкрити графік монети"><td><span className="table-coin" style={{color:c.color}}>{c.icon}</span><b>{c.ticker}</b><small>{c.name}</small></td><td>{fmtPrice(periodPrice)}</td><td className={periodChange?changeClass(periodChange):''}>{formatChange(periodChange)}</td><td>{periodVolume?fmt(Number(periodVolume),0)+' USDT':'—'}</td><td>{scanPeriod!=='24h'?<span className="data-status unknown" title="Ціна і зміна — за закритими свічками Binance на момент сканування"><i/>Закриті свічки</span>:<span title={freshnessTitle(p)} className={`data-status ${p?.status==='TIME_UNVERIFIED'?'unknown':p?.status==='CACHED'||p?.status==='STALE'?'stale':'off'}`}><i/>{freshnessLabel(p)}</span>}</td></tr>})}</tbody></table></div><div ref={tableSentinelRef} className="table-sentinel" aria-hidden="true"/><div className="table-more-row"><span>{scanPeriod!=='24h'?(scanLoadingPeriod&&!activeScanReport?'Збираємо сканер по всьому універсу…':scanError&&!activeScanReport?scanError:`Показано ${visibleTableCoins.length} з ${tableCoins.length}${visibleTableCoins.length<tableCoins.length?' · крутіть коліщатком униз — підвантажиться ще':''}`):tableFilter!=='all'&&!universeTickers?'Завантажуємо ринкові дані для фільтра…':`Показано ${visibleTableCoins.length} з ${tableCoins.length}${visibleTableCoins.length<tableCoins.length?' · крутіть коліщатком униз — підвантажиться ще':''}`}</span></div></div>
+          </section>
+        </>)}
+        <footer className="footer"><span>Crypto AI Scalper Pro  2 Z <b>{APP_VERSION}</b></span><span>Дані для дослідження, не фінансова порада.</span><button onClick={()=>setHelp(true)}>Як користуватися?</button></footer>
       </div>
     </main>
-    {help&&<div className="modal-backdrop" onClick={()=>setHelp(false)}><section className="help-modal" onClick={e=>e.stopPropagation()}><button className="modal-close" onClick={()=>setHelp(false)}><X size={18}/></button><div className="modal-icon"><BookOpen size={22}/></div><div className="eyebrow">ПОЯСНЮЄМО ПРОСТО</div><h2>Перша прогулянка програмою</h2><p className="modal-intro">Це інструмент, який показує ринок. Він не бере ваші гроші й не може торгувати на біржі.</p><div className="help-steps"><HelpStep n="1" title="Виберіть монету" text="Натисніть на картку BTC, ETH, SOL, BNB або XRP — графік нижче переключиться."/><HelpStep n="2" title="Подивіться відповідь джерела" text="Програма оновлює відповідь приблизно кожні 5 секунд. Це не гарантує точного часу ринкової події."/><HelpStep n="3" title="Bid та Ask — це просто" text="Bid — скільки зараз готовий заплатити покупець. Ask — за скільки продавець готовий продати. Різниця між ними не є комісією."/><HelpStep n="4" title="Якщо даних немає" text="Перевірте інтернет і натисніть «Оновити дані». Програма не вигадує ціни, коли джерело недоступне."/></div><div className="modal-warning"><ShieldCheck size={17}/><span>Усі функції торгівлі поки вимкнені. Жодні реальні кошти не використовуються.</span></div><button className="modal-done" onClick={()=>setHelp(false)}>Зрозуміло</button></section></div>}
+    {showLogs&&<div className="modal-backdrop" onClick={()=>setShowLogs(false)}><div className="help-modal logs-modal" role="dialog" aria-label="Діагностика та логи" onClick={event=>event.stopPropagation()}><button type="button" className="modal-close" onClick={()=>setShowLogs(false)} aria-label="Закрити діагностику"><X size={16}/></button><h2>Діагностика для розробника</h2><p className="modal-intro">Тут зібрано стан програми: версія, підключення, історія, Parquet, датасет і самоперевірка. Натисніть «Копіювати діагностику» та надішліть текст у чат — за ним видно проблему і без скріншотів.</p><textarea className="logs-text" readOnly value={diagnosticsText} aria-label="Текст діагностики"/>{displayedProblemLines.length>0&&<div className="logs-problems"><b>Проблеми в програмі (стан на момент відкриття):</b>{displayedProblemLines.map((line,index)=><p key={index}>{line}</p>)}</div>}<div className="logs-actions"><button type="button" className="modal-done" onClick={()=>void copyLogs()}>{logsCopied?'Скопійовано ✓ — вставте текст у чат':'Копіювати діагностику'}</button><button type="button" className="logs-copy-errors" onClick={()=>void copyErrors()}>{logsErrorsCopied?'Скопійовано ✓ — тільки помилки':'Копіювати тільки помилки'}</button></div></div></div>}{help&&<div className="modal-backdrop" onClick={()=>setHelp(false)}><section className="help-modal" onClick={e=>e.stopPropagation()}><button className="modal-close" onClick={()=>setHelp(false)}><X size={18}/></button><div className="modal-icon"><BookOpen size={22}/></div><div className="eyebrow">ПОЯСНЮЄМО ПРОСТО</div><h2>Перша прогулянка програмою</h2><p className="modal-intro">Це інструмент, який показує ринок. Він не бере ваші гроші й не може торгувати на біржі.</p><div className="help-steps"><HelpStep n="1" title="Виберіть монету" text="Натисніть на картку BTC, ETH, SOL, BNB або XRP — графік нижче переключиться."/><HelpStep n="2" title="Подивіться відповідь джерела" text="Програма оновлює відповідь приблизно кожні 5 секунд. Це не гарантує точного часу ринкової події."/><HelpStep n="3" title="Bid та Ask — це просто" text="Bid — скільки зараз готовий заплатити покупець. Ask — за скільки продавець готовий продати. Різниця між ними не є комісією."/><HelpStep n="4" title="Якщо даних немає" text="Перевірте інтернет і натисніть «Оновити дані». Програма не вигадує ціни, коли джерело недоступне."/></div><div className="modal-warning"><ShieldCheck size={17}/><span>Доступні лише віртуальні (paper) угоди у гаманці. Реальні кошти не використовуються.</span></div><button className="modal-done" onClick={()=>setHelp(false)}>Зрозуміло</button></section></div>}
   </div>;
 }
-function Metric({icon,label,value,detail}:{icon:ReactNode;label:string;value:string;detail:string}){return <div className="metric"><span className="metric-icon">{icon}</span><div className="metric-copy"><span>{label}</span><b>{value}</b><small>{detail}</small></div></div>}
+function SysBar({label,percent,color}:{label:string;percent:number|null;color:string}){const value=percent==null?null:Math.max(0,Math.min(100,percent));return <div className="sys-item"><span className="sys-label">{label}</span><span className="sys-track"><span className="sys-fill" style={{width:`${value??0}%`,background:color}}/></span><span className="sys-value">{value==null?'—':`${Math.round(value)}%`}</span></div>}
 function HelpStep({n,title,text}:{n:string;title:string;text:string}){return <div className="help-step"><span>{n}</span><div><b>{title}</b><p>{text}</p></div></div>}
