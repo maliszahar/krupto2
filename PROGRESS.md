@@ -23,6 +23,13 @@
 - `npm run typecheck`, `npm run build`, syntax checks; живий backend у sandbox: health 200, без токена 401, ціни без доступу до Binance — чесний DISCONNECTED/UNAVAILABLE.
 - Binance live, Electron binary/runtime, Windows GUI та installer не перевірені.
 
+## 0.2.19 — EXEC-001: формальні стани ордерів
+
+- Нове ядро `execution.py`: `OrderState` (RECEIVED/RISK_CHECKED/PARTIALLY_FILLED/FILLED/REJECTED/CANCELLED) + карта `ALLOWED_TRANSITIONS` (термінальні FILLED/REJECTED/CANCELLED без виходів; PARTIALLY_FILLED лише після RISK_CHECKED), `Order` із записом історії переходів (мітка часу + причина, reject_reason) та `InvalidTransitionError` на заборонених стрибках; окрема машина `ProtectiveState` (PLACED → TRIGGERED/CANCELLED/DROPPED).
+- `main.py`: реєстр ордерів (кеш на ключ ідемпотентності, replay не плодить фантомних переходів); `_execute_buy`/`_execute_sell` обгорнуто в реєстрацію ордера — RISK_CHECKED після ризик-гейту, FILLED після виконання, REJECTED із причиною при будь-якій відмові гейтів/цін (буккіпінг ніколи не ламає угоду). Захисні вузли: upsert → PLACED (нова інкарнація), cancel → CANCELLED, drop-on-close/POSITION_GONE → DROPPED, тригер evaluate — формальний SELL-ордер RECEIVED→FILLED/REJECTED + TRIGGERED. Ендпоінт `GET /api/wallet/orders` (+Electron allowlist).
+- UI: секція «Стани ордерів» у гаманці (ордери з історіями переходів і причинами відмов + стани захисних).
+- EXEC-001 → TESTED. Тести: Python 529, Vitest 122, Node 35, build OK (sandbox).
+
 ## 0.2.18 — WALLET-002: ізоляція середовищ гаманця
 
 - Нове ядро `environments.py`: `ENVIRONMENT_SPECS` (spot/futures/experiment — драйвери SpotPaperWallet на окремих файлах `paper-ledger.sqlite3`/`futures-ledger.sqlite3`/`experiment-ledger.sqlite3`; bnb — сирий Ledger, актив BNB, журнал `bnb-ledger.sqlite3`), `environment_paths` + `assert_isolated` (унікальність розв'язаних шляхів), строгі `validate_environment_name`/`validate_amount`, `BnbReserve` (одне відкриття, аудит балансу; комісії Spot лишаються USDT — конверсії немає).

@@ -236,6 +236,17 @@ export type EnvironmentsReport = {
   environments: WalletEnvironment[];
   isolated: boolean; active_trading_environment: string; note: string;
 };
+// EXEC-001 (0.2.19): формальні стани ордерів.
+export type WalletOrderRecord = {
+  key: string; symbol: string; side: string; amount: string | null;
+  state: string; terminal: boolean; reject_reason: string | null;
+  history: {state: string; at: string; reason: string}[];
+};
+export type WalletOrdersReport = {
+  orders: WalletOrderRecord[];
+  protective: {symbol: string; state: string}[];
+  order_states: string[]; protective_states: string[]; note: string;
+};
 export type InstrumentRegistryStatus = {
   version: string; symbols_known: number; records: number; snapshots: number;
   first_recorded_at_ms: number | null; last_recorded_at_ms: number | null; invalid_lines: number;
@@ -859,6 +870,7 @@ export const api = {
   walletStatus: () => get<WalletStatus>('/api/wallet/status'),
   walletSnapshots: () => get<WalletSnapshots>('/api/wallet/snapshots'),
   walletEnvironments: () => get<EnvironmentsReport>('/api/wallet/environments'),
+  walletOrders: () => get<WalletOrdersReport>('/api/wallet/orders'),
   walletEnvironmentInitialize: (env: string, amount: string) =>
     post<EnvironmentsReport>(`/api/wallet/environments/${env}/initialize`, {amount}),
   walletRestore: (snapshot:string) => post<WalletRestoreResult>('/api/wallet/restore', {snapshot}),

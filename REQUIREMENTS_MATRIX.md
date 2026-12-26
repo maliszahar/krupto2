@@ -54,7 +54,7 @@
 | WALLET-002 | P0 / 04–05 | Spot/Futures/BNB/експерименти ізольовані між собою | TESTED | `backend/app/environments.py` (0.2.18): окремі ledger-файли на середовище (ізоляція доводиться тестами перехресного незабруднення), Spot — єдиний торговий; Futures/Експерименти — ініціалізація у свої журнали без угодових маршрутів (FUTURES-001 DEFERRED), BNB — окремий сирий Ledger в активі BNB; `backend/tests/test_environments.py` |
 | FEE-002 | P0 / 04 | Maker/Taker, fill-level fee, BNB conversion, rounding | IN_PROGRESS | Conditional per-fill Decimal calculations; Golden Cases 01–06, 09 пройдено; venue rounding/precision за конкретним інструментом ще не змодельовано |
 | FEE-003 | P0 / 04 | Funding/BNB discount та подвійне списання не змішуються | IN_PROGRESS | BNB discount modeled on per-fill fee; funding and official no-double-charge vectors pending |
-| EXEC-001 | P0 / 05,08 | Формальні стани ордера, неможливі переходи заблоковані | NOT_STARTED | — |
+| EXEC-001 | P0 / 05,08 | Формальні стани ордера, неможливі переходи заблоковано | TESTED | `backend/app/execution.py` (0.2.19): карта дозволених переходів + `InvalidTransitionError`, термінальні FILLED/REJECTED/CANCELLED; підключено до `_execute_buy`/`_execute_sell` і захисних ордерів (PLACED→TRIGGERED/CANCELLED/DROPPED), `GET /api/wallet/orders`; `backend/tests/test_execution.py` |
 | EXEC-002 | P0 / 05,08 | Partial fills, queue/market impact та безпечне скасування | NOT_STARTED | — |
 | RISK-002 | P0 / 06 | Нові входи зупиняються за лімітами; виходи доступні | TESTED | Купівля при порушенні → 403 із причинами; продаж і CLOSE_ALL не гейтяться; ідемпотентний replay не блокується; повідомлення блокування містить суми ризику/ліміту (0.1.23); тести `test_risk_api.py` + `test_risk.py` (0.1.21). Windows UNVERIFIED |
 | RISK-003 | P0 / 06 | Daily loss, HWM drawdown, external flow adjustment | TESTED | Скоригований капітал (equity − external net) для денного якоря (Europe/Kyiv; з 0.1.39 якір = останнє значення попереднього дня, fallback без tzdata за DST-правилом) і HWM; межові тести рівно на лімітах 2%/10% та зовнішніх рухів; у гаманці зовнішніх рухів після відкриття ще немає (механіка готова і протестована). Windows UNVERIFIED |
@@ -118,5 +118,5 @@
 Підсумок нижче генерується та перевіряється `scripts/check_requirements.py`; не редагуйте його вручну.
 
 <!-- generated-requirements-summary:start -->
-**Згенеровано перевіркою:** 101 унікальних ID. IMPLEMENTED 16; TESTED 41; IN_PROGRESS 18; NOT_STARTED 2; DEFERRED 20; BLOCKED 2; VERIFIED 2.
+**Згенеровано перевіркою:** 101 унікальних ID. IMPLEMENTED 16; TESTED 42; IN_PROGRESS 18; NOT_STARTED 1; DEFERRED 20; BLOCKED 2; VERIFIED 2.
 <!-- generated-requirements-summary:end -->

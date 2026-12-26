@@ -63,6 +63,14 @@ from .prediction_journal import (
     build_triple_barrier_model_record,
 )
 from .recovery import reconcile as _reconcile_stores
+from .execution import (
+    PROTECTIVE_TRANSITIONS,
+    InvalidTransitionError,
+    Order,
+    OrderState,
+    ProtectiveState,
+    validate_transition as _validate_protective_transition,
+)
 from .environments import (
     ENVIRONMENT_SPECS,
     BnbReserve,
@@ -195,7 +203,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         await service.client.close()
 
 
-app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.2.18", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.2.19", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
 logger = logging.getLogger(__name__)
 
@@ -1614,6 +1622,96 @@ async def wallet_restore(payload: WalletRestoreRequest):
     return {**result, "mode": "PAPER_ONLY"}
 
 
+# --- Формальні стани ордерів (EXEC-001, 0.2.19) ---
+# Кожна спроба виконання — Order із формальною машиною станів; переходи
+# виконує лише execution.py (неможливі — InvalidTransitionError, тут
+# ковтаються: буккіпінг ніколи не ламає саму угоду).
+_orders: dict[str, Order] = {}
+_orders_lock = threading.Lock()
+_MAX_ORDERS = 200
+_protective_states: dict[str, str] = {}
+
+
+def _register_order(key: str, symbol: str, side: str, amount: str | None = None) -> Order:
+    with _orders_lock:
+        existing = _orders.get(key)
+        if existing is not None:
+            return existing
+        order = Order(key=key, symbol=symbol, side=side, amount=amount)
+        _orders[key] = order
+        while len(_orders) > _MAX_ORDERS:
+            _orders.pop(next(iter(_orders)))
+        return order
+
+
+def _order_transition(order: Order, new_state: OrderState, reason: str = "") -> None:
+    with _orders_lock:
+        if order.is_terminal:
+            return
+        try:
+            order.transition(new_state, reason)
+        except InvalidTransitionError:
+            pass
+
+
+def _reject_reason(exc: Exception) -> str:
+    detail = getattr(exc, "detail", None)
+    if isinstance(detail, str) and detail:
+        return detail[:500]
+    return f"{type(exc).__name__}: {exc}"[:500]
+
+
+def _set_protective_state(symbol: str, new_state: ProtectiveState) -> None:
+    with _orders_lock:
+        current = _protective_states.get(symbol)
+        if current is None:
+            _protective_states[symbol] = new_state.value
+            return
+        try:
+            _validate_protective_transition(
+                PROTECTIVE_TRANSITIONS, ProtectiveState(current), new_state)
+        except (InvalidTransitionError, ValueError):
+            return
+        _protective_states[symbol] = new_state.value
+
+
+def _place_protective_state(symbol: str) -> None:
+    """Новий захисний ордер = нова інкарнація життєвого циклу (PLACED)."""
+    with _orders_lock:
+        _protective_states[symbol] = ProtectiveState.PLACED.value
+        while len(_protective_states) > _MAX_ORDERS:
+            _protective_states.pop(next(iter(_protective_states)))
+
+
+@app.get("/api/wallet/orders")
+async def wallet_orders():
+    """EXEC-001 (0.2.19): формальні стани ордерів і захисних ордерів."""
+    with _orders_lock:
+        orders = [record.to_payload() for record in reversed(list(_orders.values()))][:50]
+        tracked = dict(_protective_states)
+    protective: list[dict] = []
+    try:
+        for standing in _get_protective_store().list_orders():
+            protective.append({
+                "symbol": standing.symbol,
+                "state": tracked.get(standing.symbol, ProtectiveState.PLACED.value),
+            })
+    except Exception:
+        pass  # проблеми сховища чесно показує /api/protective/status
+    seen = {item["symbol"] for item in protective}
+    for symbol, state in tracked.items():
+        if symbol not in seen:
+            protective.append({"symbol": symbol, "state": state})
+    return {
+        "orders": orders,
+        "protective": protective,
+        "order_states": [state.value for state in OrderState],
+        "protective_states": [state.value for state in ProtectiveState],
+        "note": ("Стани формальні: перехід, якого немає в машині, записати неможливо. "
+                 "PARTIALLY_FILLED — стан для часткових виконань (EXEC-002)."),
+    }
+
+
 _buy_lock = asyncio.Lock()
 
 # REC-001 (0.2.15): emergency-recovery reconciliation verdict, cached in
@@ -1719,53 +1817,62 @@ async def _execute_buy(symbol: str, amount: Decimal, key: str, *,
     the same rules as manual ones: fresh Binance ask only, Stage 06
     risk gate under the buy lock, idempotent ledger journal.
     """
-    price, bid_now, _ask_now = await _fresh_execution_prices(symbol, "BUY")
-    if stop_loss is not None and stop_loss >= bid_now:
-        # AUD-19: тригер стопа працює від Bid — SL у спреді Bid..Ask був би
-        # «пробитий» уже першою оцінкою; валідуємо від Bid, як і окреме встановлення.
-        raise HTTPException(
-            status_code=422,
-            detail=f"Стоп-лос ({format(stop_loss, 'f')}) має бути нижчим за поточний Bid ({format(bid_now, 'f')}).",
-        )
-    if take_profit is not None and take_profit <= price:
-        raise HTTPException(
-            status_code=422,
-            detail=f"Тейк-профіт ({format(take_profit, 'f')}) має бути вищим за ціну купівлі ({format(price, 'f')}).",
-        )
-    # Оцінка ризику для ліміту 0.5%: кількість без урахування комісії —
-    # навмисно трохи консервативна (верхня межа) оцінка до виконання.
-    proposed_risk = (amount / price) * (price - stop_loss) if stop_loss is not None else None
-    wallet = _get_wallet()
-    executed: list[PaperTradeResult] = []
-
-    def _buy_call() -> PaperTradeResult:
-        result = wallet.buy_market(symbol, amount, price, _simulation_fee_policy(), key)
-        executed.append(result)
-        return result
-
-    # AUD-21: гейт (snapshot → equity → рішення) і виконання — під одним
-    # локом, щоб паралельні купівлі не проходили за одним застарілим станом.
-    async with _buy_lock:
-        # REC-001 (0.2.15): після аварійного відновлення нові входи чекають
-        # чистої звірки — раніше за ризик-гейт, щоб блок було видно одразу.
-        _enforce_recovery_gate()
-        # Stage 06: модуль ризиків може заблокувати НОВИЙ вхід (403).
-        # Продажі цим шлюзом не проходять — захисні виходи доступні завжди.
-        await _enforce_risk_gate(symbol, amount, key, proposed_risk_usdt=proposed_risk)
-        result_payload = _run_wallet_trade(_buy_call)
-    result = executed[0] if executed else None
-    if result is not None and not result.replayed and (stop_loss is not None or take_profit is not None):
-        store = _get_protective_store()
-        try:
-            store.upsert(new_order(symbol, stop_loss, take_profit, price))
-        except (ProtectiveError, OSError) as exc:
-            # AUD-22: купівля ВЖЕ в журналі — не маскуємо успіх під 503;
-            # повертаємо угоду з явним попередженням для UI.
-            result_payload["protective_warning"] = (
-                "Купівлю виконано, але захисний ордер зберегти не вдалося; "
-                "встановіть його вручну для цієї позиції."
+    order = _register_order(key, symbol, "BUY", amount=str(amount))
+    try:
+        price, bid_now, _ask_now = await _fresh_execution_prices(symbol, "BUY")
+        if stop_loss is not None and stop_loss >= bid_now:
+            # AUD-19: тригер стопа працює від Bid — SL у спреді Bid..Ask був би
+            # «пробитий» уже першою оцінкою; валідуємо від Bid, як і окреме встановлення.
+            raise HTTPException(
+                status_code=422,
+                detail=f"Стоп-лос ({format(stop_loss, 'f')}) має бути нижчим за поточний Bid ({format(bid_now, 'f')}).",
             )
-    return result_payload
+        if take_profit is not None and take_profit <= price:
+            raise HTTPException(
+                status_code=422,
+                detail=f"Тейк-профіт ({format(take_profit, 'f')}) має бути вищим за ціну купівлі ({format(price, 'f')}).",
+            )
+        # Оцінка ризику для ліміту 0.5%: кількість без урахування комісії —
+        # навмисно трохи консервативна (верхня межа) оцінка до виконання.
+        proposed_risk = (amount / price) * (price - stop_loss) if stop_loss is not None else None
+        wallet = _get_wallet()
+        executed: list[PaperTradeResult] = []
+
+        def _buy_call() -> PaperTradeResult:
+            result = wallet.buy_market(symbol, amount, price, _simulation_fee_policy(), key)
+            executed.append(result)
+            return result
+
+        # AUD-21: гейт (snapshot → equity → рішення) і виконання — під одним
+        # локом, щоб паралельні купівлі не проходили за одним застарілим станом.
+        async with _buy_lock:
+            # REC-001 (0.2.15): після аварійного відновлення нові входи чекають
+            # чистої звірки — раніше за ризик-гейт, щоб блок було видно одразу.
+            _enforce_recovery_gate()
+            # Stage 06: модуль ризиків може заблокувати НОВИЙ вхід (403).
+            # Продажі цим шлюзом не проходять — захисні виходи доступні завжди.
+            await _enforce_risk_gate(symbol, amount, key, proposed_risk_usdt=proposed_risk)
+            _order_transition(order, OrderState.RISK_CHECKED)
+            result_payload = _run_wallet_trade(_buy_call)
+        result = executed[0] if executed else None
+        if result is not None and not result.replayed and (stop_loss is not None or take_profit is not None):
+            store = _get_protective_store()
+            try:
+                store.upsert(new_order(symbol, stop_loss, take_profit, price))
+                _place_protective_state(symbol)
+            except (ProtectiveError, OSError) as exc:
+                # AUD-22: купівля ВЖЕ в журналі — не маскуємо успіх під 503;
+                # повертаємо угоду з явним попередженням для UI.
+                result_payload["protective_warning"] = (
+                    "Купівлю виконано, але захисний ордер зберегти не вдалося; "
+                    "встановіть його вручну для цієї позиції."
+                )
+        if not order.is_terminal:
+            _order_transition(order, OrderState.FILLED)
+        return result_payload
+    except Exception as exc:
+        _order_transition(order, OrderState.REJECTED, _reject_reason(exc))
+        raise
 
 
 @app.post("/api/wallet/trades/buy")
@@ -1789,11 +1896,18 @@ async def _execute_sell(symbol: str, quantity: Decimal, key: str) -> dict:
     Sells are never risk-gated; a full exit cleans up the standing
     protective order exactly like a manual sell.
     """
-    price = await _fresh_execution_price(symbol, "SELL")
-    wallet = _get_wallet()
-    payload = _run_wallet_trade(lambda: wallet.sell_market(symbol, quantity, price, _simulation_fee_policy(), key))
-    _drop_protective_if_position_closed(wallet, symbol)
-    return payload
+    order = _register_order(key, symbol, "SELL", amount=str(quantity))
+    try:
+        price = await _fresh_execution_price(symbol, "SELL")
+        wallet = _get_wallet()
+        payload = _run_wallet_trade(lambda: wallet.sell_market(symbol, quantity, price, _simulation_fee_policy(), key))
+        _drop_protective_if_position_closed(wallet, symbol)
+        if not order.is_terminal:
+            _order_transition(order, OrderState.FILLED)
+        return payload
+    except Exception as exc:
+        _order_transition(order, OrderState.REJECTED, _reject_reason(exc))
+        raise
 
 
 @app.post("/api/wallet/trades/sell")
@@ -1817,7 +1931,8 @@ def _drop_protective_if_position_closed(wallet: SpotPaperWallet, symbol: str) ->
     try:
         snapshot = wallet.snapshot()
         if snapshot.initialized and all(position.symbol != symbol for position in snapshot.positions):
-            _get_protective_store().remove(symbol)
+            if _get_protective_store().remove(symbol):
+                _set_protective_state(symbol, ProtectiveState.DROPPED)
     except (WalletError, ProtectiveError, OSError):
         pass
 
@@ -2295,6 +2410,7 @@ async def protective_place(payload: ProtectiveOrderRequest):
     store = _get_protective_store()
     try:
         store.upsert(new_order(symbol, stop_loss, take_profit, reference))
+        _place_protective_state(symbol)
     except ProtectiveError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except OSError as exc:
@@ -2314,6 +2430,8 @@ async def protective_cancel(payload: ProtectiveCancelRequest):
         removed = _get_protective_store().remove(symbol)
     except (ProtectiveError, OSError) as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
+    if removed:
+        _set_protective_state(symbol, ProtectiveState.CANCELLED)
     return {"symbol": symbol, "removed": removed, "mode": "PAPER_ONLY"}
 
 
@@ -2351,7 +2469,8 @@ async def _evaluate_protective_locked() -> dict:
         position = positions.get(order.symbol)
         if position is None:
             try:
-                store.remove(order.symbol)
+                if store.remove(order.symbol):
+                    _set_protective_state(order.symbol, ProtectiveState.DROPPED)
             except (ProtectiveError, OSError):
                 pass  # status чесно покаже POSITION_GONE, поки файл доступний
             cleaned.append({"symbol": order.symbol, "reason": "POSITION_GONE"})
@@ -2364,19 +2483,27 @@ async def _evaluate_protective_locked() -> dict:
         trigger = order.trigger_for(bid)
         if trigger is None:
             continue
+        trigger_key = f"protective-{uuid4().hex}"
+        trigger_order = _register_order(
+            trigger_key, order.symbol, "SELL", amount=str(position.quantity))
         try:
             result = wallet.sell_market(
                 order.symbol, position.quantity, bid,
-                _simulation_fee_policy(), f"protective-{uuid4().hex}",
+                _simulation_fee_policy(), trigger_key,
             )
         except WalletError as exc:
+            _order_transition(trigger_order, OrderState.REJECTED, str(exc))
             failed.append({"symbol": order.symbol, "detail": str(exc)})
             continue
         except OSError:
+            _order_transition(trigger_order, OrderState.REJECTED,
+                                "Не вдалося записати локальний журнал віртуального гаманця.")
             failed.append({"symbol": order.symbol, "detail": "Не вдалося записати локальний журнал віртуального гаманця."})
             continue
+        _order_transition(trigger_order, OrderState.FILLED, f"trigger={trigger}")
         try:
-            store.remove(order.symbol)
+            if store.remove(order.symbol):
+                _set_protective_state(order.symbol, ProtectiveState.TRIGGERED)
         except (ProtectiveError, OSError):
             pass  # позиція вже закрита; evaluate прибере залишок наступного разу
         executed.append({"symbol": order.symbol, "trigger": trigger, "trade": _trade_payload(result)})

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertCircle, CheckCircle2, RefreshCw, ShieldCheck, Wallet } from 'lucide-react';
-import { api, fmt, type EnvironmentsReport, type PaperCycleStatus, type Price, type ProtectiveOrderInfo, type RecoveryStatus, type RiskCloseAllResult, type RiskStatus, type WalletSnapshotItem, type WalletStatus } from '../lib/api';
+import { api, fmt, type EnvironmentsReport, type WalletOrdersReport, type PaperCycleStatus, type Price, type ProtectiveOrderInfo, type RecoveryStatus, type RiskCloseAllResult, type RiskStatus, type WalletSnapshotItem, type WalletStatus } from '../lib/api';
 import { fmtPrice, freshnessLabel } from '../lib/presentation';
 
 const AMOUNT_PATTERN = /^\d+(\.\d+)?$/;
@@ -45,6 +45,55 @@ function equityBasisText(basis: string): string {
 // REC-001 (0.2.15): звірка сховищ після відновлення; поки BLOCKED — нові купівлі (ручні й paper-циклу) гейт відхиляє з [RECONCILIATION_REQUIRED]. Продажі не блокуються ніколи.
 // WALLET-002 (0.2.18): ізоляція середовищ — окремі журнали Spot/Futures/BNB/Експерименти.
 // Spot лишається єдиним торговим контуром; решта ініціалізується у своїх журналах і баланс Spot не чіпає.
+// EXEC-001 (0.2.19): формальні стани ордерів — кожна спроба виконання має стан
+// RECEIVED → RISK_CHECKED → FILLED (продажі напряму) або REJECTED з причиною;
+// перехід поза машиною станів записати неможливо. Захисні ордери: PLACED →
+// TRIGGERED/CANCELLED/DROPPED.
+function OrdersSection() {
+  const [report, setReport] = useState<WalletOrdersReport | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const load = useCallback(async () => {
+    try {
+      const current = await api.walletOrders();
+      if (current) setReport(current);
+    } catch (cause) {
+      setError(errorText(cause, 'Не вдалося прочитати стани ордерів.'));
+    }
+  }, []);
+  useEffect(() => { void load(); }, [load]);
+  return (
+    <div className="wallet-backups">
+      <h3>Стани ордерів</h3>
+      <p className="wallet-price-hint">
+        Кожна спроба купівлі/продажу проходить формальні стани: RECEIVED →
+        (для купівлі) RISK_CHECKED → FILLED, або REJECTED із причиною гейта.
+        Перехід, якого машина станів не дозволяє, записати неможливо.
+      </p>
+      {error && <p className="wallet-result">{error}</p>}
+      {report && report.orders.length === 0 && <p className="wallet-note">Ордерів у цій сесії ще не було.</p>}
+      {report?.orders.map(order => (
+        <p className="wallet-note" key={order.key}>
+          {order.side === 'BUY' ? 'Купівля' : 'Продаж'} {order.symbol}
+          {order.amount ? ` · ${order.amount}` : ''} — <b>{order.state}</b>
+          {order.reject_reason ? ` · причина відмови: ${order.reject_reason}` : ''}
+          {' · '}{order.history.map(step => step.state).join(' → ')}
+        </p>
+      ))}
+      {report && report.protective.length > 0 && (
+        <div>
+          <p className="wallet-note"><b>Захисні ордери:</b></p>
+          {report.protective.map(item => (
+            <p className="wallet-note" key={item.symbol}>{item.symbol} — {item.state}</p>
+          ))}
+        </div>
+      )}
+      <button type="button" className="refresh-button" onClick={() => void load()}>
+        <RefreshCw size={14} /> Оновити стани ордерів
+      </button>
+    </div>
+  );
+}
+
 function EnvironmentsSection() {
   const [report, setReport] = useState<EnvironmentsReport | null>(null);
   const [amounts, setAmounts] = useState<Record<string, string>>({});
@@ -1124,6 +1173,7 @@ export function WalletPanel({symbols, activeSymbol, onTradeSymbolChange, onOpenC
           </p>
           <RecoverySection />
           <EnvironmentsSection />
+          <OrdersSection />
           <PaperCycleSection />
           <div className="wallet-backups">
             <h3>Резервні копії журналу</h3>

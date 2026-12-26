@@ -24,6 +24,7 @@ const ALLOWED_API_ROUTES = [
   /^\/api\/market\/universe$/,
   /^\/api\/wallet\/status$/,
   /^\/api\/wallet\/environments$/, // WALLET-002 (0.2.18): ізоляція середовищ
+  /^\/api\/wallet\/orders$/, // EXEC-001 (0.2.19): формальні стани ордерів
   /^\/api\/wallet\/snapshots$/,
   /^\/api\/wallet\/trades$/,
   /^\/api\/risk\/status$/,
