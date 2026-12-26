@@ -5,6 +5,11 @@
 
 
 
+## 0.2.48 — мітки напряму не перетинають прогалини свічок (RA-02)
+
+- Python 590 passed (нові: синтетична серія з 60-хвилинною дірою після бара 149 — рівно 5 барів, чиє вікно горизонту перетинає діру, вилучено з міток split/live/per-bar із лічильником `excluded_gap_rows=5`; `known_outcomes` живих прогнозів їх не містить; на суцільній серії лічильник 0, поведінка незмінна); Vitest 127 passed; Node-security 35 passed; typecheck/build OK.
+- Застосовано до `_build_labeled` (split/walk-forward/per-bar/backtest-модель), `_build_rows` (live-мітки + `known_outcomes`) і `_actual_return_pct` (regression/AI5). Патерн `bad_step` — той самий, що в triple-barrier (`labels.py`): крок сітки ≠ `step_ms` у вікні → виключення з окремим рахунком.
+
 ## 0.2.47 — стратегія сигналу paper-циклу закріплена в налаштуваннях (RA-01)
 
 - Python 588 passed (нові: `latest_predictions(strategy)` не перебивається новішою чужою моделлю — у пам'яті, з журналу й після перезапуску із сайдкаром v2; валідація `signal_strategy` відкидає regression/невідомі імена; старий `paper_cycle.json` без поля → logistic, невідома стратегія у файлі → fail-closed вимкнено; цикл за сценарієм RA-01: knn 0.95 при logistic 0.5 не купує, logistic 0.9 купує з позначкою стратегії в рішенні); Vitest 127 passed; Node-security 35 passed; typecheck/build OK.

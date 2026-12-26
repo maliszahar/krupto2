@@ -326,7 +326,7 @@ def backtest_model_columns(columns: dict, *, horizon: int = 5,
         if len(highs) != n or len(lows) != n:
             raise BacktestError("Колонки high/low різної довжини — бар'єри не рахуються.")
     try:
-        labeled, excluded_flat, _total = _build_labeled(columns, horizon, step_ms)
+        labeled, excluded_flat, excluded_gap_rows, _total = _build_labeled(columns, horizon, step_ms)
     except BaselineError as exc:
         raise BacktestError(str(exc)) from exc
 
@@ -376,6 +376,7 @@ def backtest_model_columns(columns: dict, *, horizon: int = 5,
         "retrains": retrains,
         "labeled_rows": total,
         "excluded_flat_rows": excluded_flat,
+        "excluded_gap_rows": excluded_gap_rows,
         "train_initial_rows": initial - horizon,
         "test_bars": total - initial,
         **result,

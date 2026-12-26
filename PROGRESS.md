@@ -4,6 +4,12 @@
 
 
 
+## 0.2.48 — RA-02: горизонт міток рахується часом, не позиціями масиву
+
+- baselines: `_bad_step_flags`/`_span_has_gap` (патерн `bad_step` із `labels.py`); `_build_labeled` повертає `excluded_gap_rows` і не мітить бари, чиє вікно містить прогалину; `_build_rows` — ті самі виключення для labeled і `known_outcomes` (live не закриває pending через діру); `_actual_return_pct` → `None` через прогалину.
+- Звіти: `excluded_gap_rows` додано в split, walk-forward, per-bar (основна й `skipped_complete` гілки), live і бектест моделі (`backtest.py`); frontend-тип звіту доповнено опційним полем.
+- Тести: Python 590 passed (2 нові регресійні), Vitest 127 passed, Node-security 35 passed, typecheck/build OK.
+
 ## 0.2.47 — RA-01: сигнал paper-циклу лише від закріпленої стратегії
 
 - paper_cycle: `SIGNAL_STRATEGIES=(logistic, forest, knn, multi_1m5m)` (regression виключено — імовірності вгору не має), `DEFAULT_SETTINGS.signal_strategy=logistic`; `validate_settings`: відсутнє поле → default (сумісність старих файлів), невідоме значення → помилка → fail-closed вимкнення в `_load`.

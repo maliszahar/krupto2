@@ -810,6 +810,7 @@ export type BaselineReport = {
   rows_total: number;
   labeled_rows: number;
   excluded_flat_rows: number;
+  excluded_gap_rows?: number;
   train_rows: number;
   embargo_rows: number;
   test_rows: number;

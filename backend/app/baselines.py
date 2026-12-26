@@ -335,6 +335,35 @@ def _with_probability_metrics(metrics: dict, brier_terms: list[float], prob_pair
     return metrics
 
 
+def _bad_step_flags(columns: dict, n: int, step_ms: int | None) -> list[bool]:
+    """0.2.48 (RA-02): bad_step[j] — крок сітки перед баром j не дорівнює step_ms.
+
+    Той самий патерн, що bad_step у labels.py (triple-barrier): там ним
+    виключають lookahead через прогалину, тут — напрямні мітки. Без
+    step_ms або без коректних open_time_ms прогалину довести не можна:
+    усі False (ознаки за compute_features при сітці сегментуються чесно
+    і без цього фільтра).
+    """
+    flags = [False] * n
+    if step_ms is None:
+        return flags
+    opens = columns.get("open_time_ms") or []
+    if len(opens) != n:
+        return flags
+    try:
+        times = [int(value) for value in opens]
+    except (TypeError, ValueError):
+        return flags
+    for j in range(1, n):
+        flags[j] = times[j] - times[j - 1] != step_ms
+    return flags
+
+
+def _span_has_gap(bad_step: list[bool], index: int, horizon: int) -> bool:
+    """Чи містить вікно [index, index+horizon] не-step крок сітки (RA-02)."""
+    return any(bad_step[index + 1: index + horizon + 1])
+
+
 def _build_labeled(columns: dict, horizon: int, step_ms: int | None):
     closes: list[float] = []
     for i, value in enumerate(columns.get("close") or []):
@@ -355,11 +384,18 @@ def _build_labeled(columns: dict, horizon: int, step_ms: int | None):
         feature_rows = compute_features(columns, step_ms=step_ms)
     except (FeatureError, KeyError, TypeError, ValueError) as exc:
         raise BaselineError(f"Не вдалося обчислити ознаки для цієї серії: {exc}") from exc
+    bad_step = _bad_step_flags(columns, n, step_ms)
     labeled: list[tuple[int, dict, int]] = []  # (bar index, features, actual ±1)
     excluded_flat = 0
+    excluded_gap_rows = 0
     for row in feature_rows:
         i = row["index"]
         if i + horizon >= n:
+            continue
+        # 0.2.48 (RA-02): горизонт через прогалину сітки — не мітка, а
+        # підмінене вікно; виключаємо й рахуємо окремо (як triple-barrier).
+        if _span_has_gap(bad_step, i, horizon):
+            excluded_gap_rows += 1
             continue
         forward = closes[i + horizon] / closes[i] - 1.0
         if forward == 0:
@@ -368,7 +404,7 @@ def _build_labeled(columns: dict, horizon: int, step_ms: int | None):
         labeled.append((i, row["features"], _sign(forward)))
     if len(labeled) < _MIN_LABELED:
         raise BaselineError(f"Замало розмічених рядків ({len(labeled)}); треба ≥ {_MIN_LABELED}.")
-    return labeled, excluded_flat, n
+    return labeled, excluded_flat, excluded_gap_rows, n
 
 
 def _majority(rows: list) -> int:
@@ -391,7 +427,7 @@ def evaluate_columns(columns: dict, *, horizon: int = 5, test_fraction: float = 
     if folds == 0 and not 0.05 < test_fraction < 0.9:
         raise BaselineError("Частка тестової частини має бути між 0.05 і 0.9.")
 
-    labeled, excluded_flat, n = _build_labeled(columns, horizon, step_ms)
+    labeled, excluded_flat, excluded_gap_rows, n = _build_labeled(columns, horizon, step_ms)
 
     if folds == 0:
         split = int(len(labeled) * (1 - test_fraction))
@@ -415,6 +451,7 @@ def evaluate_columns(columns: dict, *, horizon: int = 5, test_fraction: float = 
             "rows_total": n,
             "labeled_rows": len(labeled),
             "excluded_flat_rows": excluded_flat,
+            "excluded_gap_rows": excluded_gap_rows,
             "train_rows": len(train),
             "embargo_rows": split - len(train),
             "test_rows": len(test),
@@ -518,6 +555,7 @@ def evaluate_columns(columns: dict, *, horizon: int = 5, test_fraction: float = 
         "rows_total": n,
         "labeled_rows": total,
         "excluded_flat_rows": excluded_flat,
+        "excluded_gap_rows": excluded_gap_rows,
         "train_rows": last_train_rows,
         "embargo_rows": horizon,
         "test_rows": pooled_test_rows,
@@ -724,7 +762,7 @@ def evaluate_columns_per_bar(columns: dict, *, horizon: int = 5, test_fraction: 
     if not 0.05 < test_fraction < 0.9:
         raise BaselineError("Частка тестової частини має бути між 0.05 і 0.9.")
 
-    labeled, excluded_flat, n = _build_labeled(columns, horizon, step_ms)
+    labeled, excluded_flat, excluded_gap_rows, n = _build_labeled(columns, horizon, step_ms)
     split = int(len(labeled) * (1 - test_fraction))
     train = labeled[:max(0, split - horizon)]  # embargo, як у спліті
     test = labeled[split:]
@@ -743,9 +781,13 @@ def evaluate_columns_per_bar(columns: dict, *, horizon: int = 5, test_fraction: 
             closes_ok = False
             break
 
+    # 0.2.48 (RA-02): фактичний рух через прогалину сітки не рахується.
+    bad_step = _bad_step_flags(columns, len(closes), step_ms)
+
     def _actual_return_pct(bar_index: int) -> float | None:
         if (not closes_ok or bar_index < 0 or bar_index + horizon >= len(closes)
-                or closes[bar_index] <= 0):
+                or closes[bar_index] <= 0
+                or _span_has_gap(bad_step, bar_index, horizon)):
             return None
         return (closes[bar_index + horizon] / closes[bar_index] - 1.0) * 100.0
 
@@ -800,6 +842,7 @@ def evaluate_columns_per_bar(columns: dict, *, horizon: int = 5, test_fraction: 
                 "rows_total": n,
                 "labeled_rows": len(labeled),
                 "excluded_flat_rows": excluded_flat,
+                "excluded_gap_rows": excluded_gap_rows,
                 "train_rows": len(train),
                 "embargo_rows": split - len(train),
                 "test_rows": len(test),
@@ -954,6 +997,7 @@ def evaluate_columns_per_bar(columns: dict, *, horizon: int = 5, test_fraction: 
         "rows_total": n,
         "labeled_rows": len(labeled),
         "excluded_flat_rows": excluded_flat,
+        "excluded_gap_rows": excluded_gap_rows,
         "train_rows": len(train),
         "embargo_rows": split - len(train),
         "test_rows": len(test),
@@ -1000,12 +1044,19 @@ def _build_rows(columns: dict, horizon: int, step_ms: int | None) -> dict:
         feature_rows = compute_features(columns, step_ms=step_ms)
     except (FeatureError, KeyError, TypeError, ValueError) as exc:
         raise BaselineError(f"Не вдалося обчислити ознаки для цієї серії: {exc}") from exc
+    bad_step = _bad_step_flags(columns, n, step_ms)
     labeled: list[tuple[int, dict, int]] = []
     excluded_flat = 0
+    excluded_gap = 0
     known_outcomes: dict[int, str] = {}
     for index in range(n):
         if index + horizon >= n:
             break
+        # 0.2.48 (RA-02): результат через прогалину невідомий чесно —
+        # такий бар не закриває pending-прогнози й не навчає live-модель.
+        if _span_has_gap(bad_step, index, horizon):
+            excluded_gap += 1
+            continue
         forward = closes[index + horizon] / closes[index] - 1.0
         if forward == 0:
             excluded_flat += 1
@@ -1015,6 +1066,8 @@ def _build_rows(columns: dict, horizon: int, step_ms: int | None) -> dict:
     for row in feature_rows:
         i = row["index"]
         if i + horizon >= n:
+            continue
+        if _span_has_gap(bad_step, i, horizon):
             continue
         forward = closes[i + horizon] / closes[i] - 1.0
         if forward == 0:
@@ -1028,6 +1081,7 @@ def _build_rows(columns: dict, horizon: int, step_ms: int | None) -> dict:
         "feature_rows": feature_rows,
         "labeled": labeled,
         "excluded_flat": excluded_flat,
+        "excluded_gap": excluded_gap,
         "known_outcomes": known_outcomes,
     }
 
@@ -1141,6 +1195,7 @@ def evaluate_columns_live_predictions(columns: dict, *, horizon: int = 5,
         "rows_total": n,
         "labeled_rows": len(labeled),
         "excluded_flat_rows": built["excluded_flat"],
+        "excluded_gap_rows": built["excluded_gap"],
         "train_rows": len(train),
         "embargo_rows": split - len(train),
         "live_bars": n - first_live,

@@ -340,3 +340,58 @@ def test_journal_baseline_record_carries_verdict():
     record = build_baseline_record(report, app_version="0.1.96")
     assert record["strategies"]["logistic"]["advantage_verdict"] == "ADVANTAGE_CONFIRMED"
     assert record["strategies"]["logistic"]["advantage_margin_pct"] == 20.0
+
+
+def _columns_with_hole(closes, hole_after=149, missing_bars=59):
+    """Серія з дірою: після бара hole_after бракує missing_bars свічок."""
+    cols = _columns(closes)
+    cols["open_time_ms"] = [
+        t if i <= hole_after else t + missing_bars * STEP
+        for i, t in enumerate(cols["open_time_ms"])
+    ]
+    return cols
+
+
+def _hole_closes():
+    # До діри ціна зростає, після — різко нижча: наївна мітка барів
+    # 145..149 (горизонт 5 через діру) була б DOWN за закриттям ~65 хв потому.
+    return ([100.0 + 0.5 * i for i in range(150)]
+            + [50.0 + 0.5 * (i - 150) for i in range(150, 300)])
+
+
+def test_direction_labels_exclude_gap_crossing_rows():
+    # 0.2.48 (RA-02): бари, чиє lookahead-вікно містить не-step крок,
+    # виключаються з окремим лічильником; без діри поведінка незмінна.
+    from backend.app.baselines import _build_labeled
+
+    closes = _hole_closes()
+    labeled, _flat, gap_rows, _n = _build_labeled(
+        _columns_with_hole(closes), horizon=5, step_ms=STEP)
+    assert gap_rows == 5
+    labeled_indexes = {i for i, _f, _a in labeled}
+    assert labeled_indexes.isdisjoint(range(145, 150))
+
+    _l2, _f2, gap_rows_clean, _n2 = _build_labeled(
+        _columns(closes), horizon=5, step_ms=STEP)
+    assert gap_rows_clean == 0
+
+    report = evaluate_columns(_columns_with_hole(closes), horizon=5, step_ms=STEP)
+    assert report["excluded_gap_rows"] == 5
+    assert report["excluded_flat_rows"] == 0
+
+
+def test_live_and_per_bar_reports_count_gap_rows():
+    from backend.app.baselines import (
+        evaluate_columns_live_predictions,
+        evaluate_columns_per_bar,
+    )
+
+    closes = _hole_closes()
+    live = evaluate_columns_live_predictions(
+        _columns_with_hole(closes), horizon=5, step_ms=STEP)
+    assert live["excluded_gap_rows"] == 5
+    assert all(str(i) not in live["known_outcomes"] for i in range(145, 150))
+
+    per_bar = evaluate_columns_per_bar(
+        _columns_with_hole(closes), horizon=5, step_ms=STEP)
+    assert per_bar["excluded_gap_rows"] == 5
