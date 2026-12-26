@@ -5,6 +5,10 @@
 
 
 
+## 0.2.44 — бюджет свічок і старт автозапуску
+
+- Python 578 passed (бюджетний тест перераховано під 10 с: затримки 2→200, 6→503, 11→503); Vitest 127 passed (launch-тест із fake-таймерами: пауза 20 с + інтервали); Node-security 35 passed (бюджет 10 с < інтерактивний IPC 30 с); typecheck/build OK.
+
 ## 0.2.43 — unavailable-пари в самоперевірці датасету
 
 - Python 578 passed (новий тест: DEGRADED-датасет + SKIPPED SNDKBUSDT у маніфесті + позначка unavailable → warn лишається через прогалини, але примітка про пару — «це нормально, дій не треба», без «виключено без Parquet»); Vitest 127 passed; Node-security 35 passed; typecheck/build OK.

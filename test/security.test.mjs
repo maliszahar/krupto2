@@ -46,8 +46,11 @@ test('candle HTTP operation budget is shorter than Electron IPC timeout', () => 
   assert.match(preload, /migrateDataDir/);
   // 0.2.31: саму папку програми перенаправляємо в підпапку data.
   assert.match(main, /sameFsPath\(target, info\.programDir\)/);
-  assert.match(market, /CANDLE_OPERATION_BUDGET_SECONDS = 6\.5/);
-  assert.ok(6500 < 8000, 'the backend deadline must leave time for its controlled HTTP error to reach Electron');
+  // 0.2.44: бюджет свічок піднято 6.5 -> 10 с (стабільність під фоновим
+  // тренуванням); свічки йдуть інтерактивним маршрутом 30 с, тож запас
+  // для контрольної HTTP-помилки лишається втричі.
+  assert.match(market, /CANDLE_OPERATION_BUDGET_SECONDS = 10\.0/);
+  assert.ok(10000 < 30000, 'the backend deadline must leave time for its controlled HTTP error to reach Electron');
 });
 
 test('local backend requests connect directly to loopback and parse bounded JSON responses', async () => {

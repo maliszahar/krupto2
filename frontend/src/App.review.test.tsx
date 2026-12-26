@@ -937,8 +937,8 @@ describe('0.1.62 topbar cleanup, sidebar settings/logs, auto dataset rebuild', (
     await act(async () => { logsButton.click(); });
     const area = container.querySelector<HTMLTextAreaElement>('.logs-text')!;
     expect(area).toBeTruthy();
-    expect(area.value).toContain('Версія: 0.2.43');
-    expect(container.querySelector('footer.footer')?.textContent).toContain('0.2.43'); // футер без застарілої 0.1.47
+    expect(area.value).toContain('Версія: 0.2.44');
+    expect(container.querySelector('footer.footer')?.textContent).toContain('0.2.44'); // футер без застарілої 0.1.47
     expect(area.value).toContain('Самоперевірка:');
     const copyButton = [...container.querySelectorAll<HTMLButtonElement>('button')]
       .find(button => button.textContent?.includes('Копіювати діагностику'))!;
@@ -1612,8 +1612,13 @@ describe('0.2.42 launch auto-training', () => {
       started_at: '2026-12-26T10:00:00Z', finished_at: '2026-12-26T10:01:00Z',
       cancelled: false, cancel_requested: false, error: null,
     } as never);
-    await renderApp();
-    await act(async () => {});
+    vi.useFakeTimers();
+    try{
+      await renderApp();
+      await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    }finally{
+      vi.useRealTimers();
+    }
     for(const iv of ['1m','3m','5m','15m','1h']){
       expect(mockedApi.historyPerBarAll).toHaveBeenCalledWith(iv, 5);
     }

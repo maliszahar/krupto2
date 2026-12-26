@@ -7,7 +7,7 @@ import { api, candleSelectionMatches, fmt, type CandleSnapshot, type CoinStatist
 import { fmtPrice, formatReceivedTime, freshnessLabel, freshnessTitle, loadWorkspaceSettings, saveWorkspaceSettings, type WorkspaceSettings } from './lib/presentation';
 
 // Єдина версія інтерфейсу: футер колись лишився на 0.1.47, бо магія чисел не оновлювалася разом із бампами.
-const APP_VERSION = '0.2.43';
+const APP_VERSION = '0.2.44';
 const coins = [
   {symbol:'BTCUSDT', name:'Bitcoin', ticker:'BTC', color:'#f7931a', icon:'₿'},
   {symbol:'ETHUSDT', name:'Ethereum', ticker:'ETH', color:'#8b9eff', icon:'◆'},
@@ -685,8 +685,17 @@ export default function App() {
       try{
         const initial=await api.historyPerBarAllStatus();
         if(!initial||typeof initial!=='object'||initial.running)return;
+        // 0.2.44: пауза 20 с перед стартом — свіжий backend і перші опитування
+        // графіка/цін не повинні конкурувати з тренуванням за CPU (на 0.2.42
+        // свічки ловили тайм-аути бюджету саме в перші секунди).
+        setHistoryNote('Автозапуск тренування почнеться за кілька секунд — програма спершу стабілізує графік і ціни…');
+        await new Promise(resolve=>setTimeout(resolve,20000));
+        const recheck=await api.historyPerBarAllStatus();
+        if(!recheck||typeof recheck!=='object'||recheck.running)return;
         const summaries:string[]=[];
         for(const iv of HISTORY_INTERVALS){
+          // пауза між інтервалами — інтерфейс отримує чистий час на поллінги
+          if(iv!==HISTORY_INTERVALS[0])await new Promise(resolve=>setTimeout(resolve,5000));
           setPerBarAllBusy(true);
           setHistoryNote(`Автозапуск тренування (${iv}): запускаю масовий прогін прогнозів по всіх монетах…`);
           let status:Awaited<ReturnType<typeof api.historyPerBarAll>>;

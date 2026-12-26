@@ -817,7 +817,7 @@ def test_single_ticker_route_surfaces_stale_exchange_age(monkeypatch):
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("delay_seconds, expected_status", [(3, 200), (5, 503), (7, 503)])
+@pytest.mark.parametrize("delay_seconds, expected_status", [(2, 200), (6, 503), (11, 503)])
 def test_candle_endpoint_obeys_one_budget_across_delayed_exchange_calls(
     monkeypatch, delay_seconds, expected_status,
 ):
@@ -870,9 +870,9 @@ def test_candle_endpoint_obeys_one_budget_across_delayed_exchange_calls(
             assert requested_paths == ["/api/v3/time", "/api/v3/klines"]
             assert elapsed < CANDLE_OPERATION_BUDGET_SECONDS + 0.5
         else:
-            assert "загальний бюджет 6.5 с" in response.json()["detail"]
-            assert elapsed < 8.0, "Backend error must reach Electron before its 8-second IPC timeout"
-            if delay_seconds == 7:
+            assert f"загальний бюджет {CANDLE_OPERATION_BUDGET_SECONDS:.1f} с" in response.json()["detail"]
+            assert elapsed < CANDLE_OPERATION_BUDGET_SECONDS + 1.0, "Backend error must reach Electron well before its 30-second interactive IPC timeout"
+            if delay_seconds == 11:
                 assert requested_paths == ["/api/v3/time"]
             else:
                 assert requested_paths == ["/api/v3/time", "/api/v3/klines"]
