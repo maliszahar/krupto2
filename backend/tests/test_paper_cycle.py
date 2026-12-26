@@ -162,7 +162,10 @@ def test_cycle_disabled_is_complete_noop(monkeypatch, tmp_path):
     wallet, predictions, _store = _cycle_env(monkeypatch, tmp_path, enabled=False)
     predictions.append_many([_prediction()])
     summary = asyncio.run(main_module._paper_cycle_once())
-    assert summary == {"enabled": False, "decisions": 0, "skipped": 0, "skipped_stale": 0}
+    assert summary["enabled"] is False and summary["decisions"] == 0
+    assert summary["skipped"] == 0 and summary["skipped_stale"] == 0
+    # FUNNEL-001 (0.3.0): навіть вимкнений цикл називає причину у воронці.
+    assert summary["funnel"]["counts"] == {"CYCLE_DISABLED": 1}
     assert not wallet.snapshot().positions
 
 
@@ -350,3 +353,53 @@ def test_cycle_fails_closed_without_server_time(monkeypatch, tmp_path):
     _settings, state = cycle_store.get()
     assert state["buys"] == 0 and state["sells"] == 0
     assert "Серверний час" in (state.get("last_error") or "")
+
+
+def test_funnel_hold_reasons_are_recorded_per_series(monkeypatch, tmp_path):
+    # FUNNEL-001 (0.3.0): HOLD більше не мовчить — кожна серія проходу
+    # отримує фактичний код причини у воронці стану циклу.
+    _wallet, predictions, cycle_store = _cycle_env(monkeypatch, tmp_path)
+    predictions.append_many([_prediction(predicted_probability_up=0.5)])
+    summary = asyncio.run(main_module._paper_cycle_once())
+    assert summary["decisions"] == 0
+    funnel = cycle_store.get()[1]["funnel"]
+    assert funnel["counts"] == {"HOLD_NEUTRAL_ZONE": 1}
+    assert funnel["series"][0]["symbol"] == "BTCUSDT"
+    assert funnel["series"][0]["reason_code"] == "HOLD_NEUTRAL_ZONE"
+
+    # Сигнал продажу без позиції — своя причина, не "нічого не відбулося".
+    _w2, predictions2, store2 = _cycle_env(monkeypatch, tmp_path / "sellzone")
+    predictions2.append_many([_prediction(
+        predicted_probability_up=0.1, predicted_direction="DOWN")])
+    asyncio.run(main_module._paper_cycle_once())
+    assert store2.get()[1]["funnel"]["counts"] == {"HOLD_NO_POSITION": 1}
+
+
+def test_funnel_already_long_after_executed_buy(monkeypatch, tmp_path):
+    # FUNNEL-001 (0.3.0): цикл купив, наступного проходу та сама сильна
+    # імовірність — HOLD_ALREADY_LONG (цикл не докуповує в позицію).
+    _wallet, predictions, cycle_store = _cycle_env(monkeypatch, tmp_path)
+    predictions.append_many([_prediction()])  # p=0.9
+    asyncio.run(main_module._paper_cycle_once())
+    assert cycle_store.get()[1]["funnel"]["counts"] == {"EXECUTED_BUY": 1}
+    asyncio.run(main_module._paper_cycle_once())
+    assert cycle_store.get()[1]["funnel"]["counts"] == {"HOLD_ALREADY_LONG": 1}
+
+
+def test_funnel_risk_blocked_and_stale_reasons(monkeypatch, tmp_path):
+    # FUNNEL-001 (0.3.0): BLOCKED-рішення несе reason_code разом із деталлю
+    # гейту; застарілий сигнал у воронці — STALE_SIGNAL, а не тиша.
+    _wallet, predictions, cycle_store = _cycle_env(
+        monkeypatch, tmp_path,
+        gate=main_module.HTTPException(status_code=403, detail="Модуль ризиків блокує новий вхід [MAX_POSITIONS]: ліміт."))
+    predictions.append_many([_prediction()])
+    asyncio.run(main_module._paper_cycle_once())
+    state = cycle_store.get()[1]
+    assert state["decisions"][0]["reason_code"] == "RISK_BLOCKED"
+    assert state["funnel"]["counts"] == {"RISK_BLOCKED": 1}
+
+    _w2, predictions2, store2 = _cycle_env(
+        monkeypatch, tmp_path / "stale", server_now_ms=600_000 + 100 * 60_000)
+    predictions2.append_many([_prediction()])
+    asyncio.run(main_module._paper_cycle_once())
+    assert store2.get()[1]["funnel"]["counts"] == {"STALE_SIGNAL": 1}

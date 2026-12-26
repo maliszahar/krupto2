@@ -937,8 +937,8 @@ describe('0.1.62 topbar cleanup, sidebar settings/logs, auto dataset rebuild', (
     await act(async () => { logsButton.click(); });
     const area = container.querySelector<HTMLTextAreaElement>('.logs-text')!;
     expect(area).toBeTruthy();
-    expect(area.value).toContain('Версія: 0.2.51');
-    expect(container.querySelector('footer.footer')?.textContent).toContain('0.2.51'); // футер без застарілої 0.1.47
+    expect(area.value).toContain('Версія: 0.3.0');
+    expect(container.querySelector('footer.footer')?.textContent).toContain('0.3.0'); // футер без застарілої 0.1.47
     expect(area.value).toContain('Самоперевірка:');
     const copyButton = [...container.querySelectorAll<HTMLButtonElement>('button')]
       .find(button => button.textContent?.includes('Копіювати діагностику'))!;

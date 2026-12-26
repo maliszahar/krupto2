@@ -31,12 +31,20 @@ export type ScannerCoin = {
   price: string;
   change_pct: number;
   quote_volume_24h?: string | null;
+  // SCAN-002 (0.3.0): оцінка можливості сканера (не імовірність моделі).
+  opportunity_score?: number | null;
+  opportunity_components?: {
+    score?: number | null; momentum?: number | null;
+    consistency?: number | null; volume?: number | null;
+  } | null;
 };
 export type ScannerReport = {
   period: ScannerPeriod;
   interval: string;
   bars_back: number;
   coins: ScannerCoin[];
+  opportunity_weights?: Record<string, number> | null;
+  opportunity_score_note?: string | null;
   count: number;
   symbols_total: number;
   failed: number;
@@ -159,18 +167,33 @@ export type PaperCycleSettings = {
 export type PaperCycleDecision = {
   at: string; symbol: string; interval: string; horizon_bars: number;
   action: string; probability_up: number; strategy?: string;
+  // FUNNEL-001 (0.3.0): машинний код причини рішення (BLOCKED тощо).
+  reason_code?: string | null;
   bar_open_time_ms: number | null; bar_index: number | null; detail: string;
+};
+// FUNNEL-001 (0.3.0): «чому не торгує» — фактичні коди причин проходу.
+export type PaperCycleFunnelEntry = {
+  symbol?: string | null; interval?: string | null;
+  horizon_bars?: number | null; probability_up?: number | null;
+  has_position?: boolean | null; reason_code: string;
+};
+export type PaperCycleFunnel = {
+  counts: Record<string, number>;
+  series: PaperCycleFunnelEntry[];
+  labels: Record<string, string>;
 };
 export type PaperCycleState = {
   cycles: number; buys: number; sells: number; blocked: number;
   last_cycle_at: string | null; last_error: string | null;
   decisions: PaperCycleDecision[];
   last_by_series: Record<string, { bar_id: string; action: string }>;
+  funnel?: PaperCycleFunnel | null;
 };
 export type PaperCycleStatus = {
   settings: PaperCycleSettings;
   state: PaperCycleState;
   mode: string;
+  funnel?: PaperCycleFunnel | null;
 };
 export type PriceSnapshot = {
   quotes: Price[];

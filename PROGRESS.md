@@ -4,6 +4,11 @@
 
 
 
+## 0.3.0 — SCAN-002 Opportunity Score + FUNNEL-001 «чому не торгує»
+
+- SCAN-002 (market): кожній монеті сканера додано `opportunity_score` 0–100 і прозорі `opportunity_components` (momentum — лінійна шкала зміни −10%…+10%; consistency — частка зростаючих закритих барів вікна; volume — персентиль quote_volume_24h по поточному скану; ваги 0.5/0.2/0.3, недоступні компоненти чесно None із перерозподілом ваги). У звіті — `opportunity_weights`/`opportunity_score_note`; UI сканера показує колонку «МОЖЛИВІСТЬ» із розкладом компонентів у підказці. Оцінка — лише ранг перегляду: не імовірність моделі, не сигнал, цикл нею не торгує.
+- FUNNEL-001 (paper_cycle/main): кожен прохід циклу записує воронку фактичних кодів причин у стан (`funnel.counts/series/labels`) і summary/status: HOLD_NEUTRAL_ZONE / HOLD_ALREADY_LONG / HOLD_NO_POSITION, STALE_SIGNAL, ALREADY_DECIDED, RISK_BLOCKED (із деталлю гейту), INSUFFICIENT_CASH, EXECUTION_ERROR, EXECUTED_BUY/SELL та рівні проходу (CYCLE_DISABLED, STATE_UNAVAILABLE, WALLET_NOT_INITIALIZED, NO_SERVER_TIME, NO_SERIES). Панель гаманця показує «Чому цикл не торгував» людськими підписами; рішення отримали `reason_code`. HOLD і stale більше не мовчать.
+
 ## 0.2.51 — RA-11…RA-22: межі журналів, персистентні стани ордерів, чесні превʼю та live-тренування
 
 - RA-11 (prediction_log): дедуп під `_lock` у `_append_bodies` за RA-10-ключем проти кешу та всередині батчу; резолюції поза дедупом (їхній гард — resolved_ids).

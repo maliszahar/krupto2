@@ -5,6 +5,10 @@
 
 
 
+## 0.3.0 — сканер (SCAN-002) і «чому не торгує» (FUNNEL-001)
+
+- Python 623 passed; Vitest 128 passed; Node-security 35 passed; typecheck OK. Нові регресії: `test_opportunity_components_scale_and_bounds` + SCAN-002-assertions у сканерному тесті; воронка — HOLD-причини по серіях, HOLD_ALREADY_LONG після купівлі, RISK_BLOCKED/STALE_SIGNAL коди (`test_paper_cycle.py`). Перший прогін спинив старе точне очікування summary вимкненого циклу (тепер із funnel) — оновлено під нову поведінку.
+
 ## 0.2.51 — закриття залишку аудиту: журнали, ордери, UI-ризик, DATA-003 у ML, live-тренування (RA-11…RA-22)
 
 - Python 619 passed; Vitest 128 passed; Node-security 35 passed; typecheck/build OK; повний прогін чистий (єдиний фейл першого повного прогону — фікстура `test_paper_cycle` із однаковим часом свічки за різних індексів, виправлено виведенням часу з індексу).

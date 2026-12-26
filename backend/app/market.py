@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import bisect
 import math
 import re
 import time
@@ -148,6 +149,52 @@ def decimal_text(value: Decimal) -> str:
     if not value.is_finite():
         raise BinanceAPIError("Неможливо серіалізувати некоректне числове значення Binance.")
     return format(value, "f")
+
+
+OPPORTUNITY_WEIGHTS = {"momentum": 0.5, "consistency": 0.2, "volume": 0.3}
+OPPORTUNITY_SCORE_NOTE = (
+    "Оцінка можливості (SCAN-002) — прозорий ранг для перегляду монет "
+    "(momentum/сталість руху/обсяг), окремий від імовірності моделей та "
+    "від risk-гейтів: сигналом до угоди вона не є і цикл нею не торгує.")
+
+
+def _clamp01(value: float) -> float:
+    return min(1.0, max(0.0, value))
+
+
+def opportunity_components(change_pct: float | None, closes: list[float],
+                           *, bars_back: int,
+                           volume_percentile: float | None = None) -> dict:
+    """SCAN-002 (0.3.0): компоненти оцінки можливості 0..100 для сканера.
+
+    Чиста функція від уже зібраних закритих свічок і персентиля обсягу:
+    momentum — лінійна шкала зміни за період (-10%→0, +10%→1);
+    consistency — частка зростаючих барів у вікні періоду (один різкий
+    бар не дає повної оцінки); volume — персентиль quote_volume_24h
+    по універсу. Загальна оцінка — зважене середнє ДОСТУПНИХ компонент
+    (ваги OPPORTUNITY_WEIGHTS), недоступні чесно None, а не вигадані.
+    """
+    momentum = _clamp01((change_pct + 10.0) / 20.0) if change_pct is not None else None
+    window = closes[-(bars_back + 1):] if bars_back and bars_back > 0 else closes[-2:]
+    returns = [cur / prev - 1.0 for prev, cur in zip(window, window[1:])
+               if prev > 0 and cur > 0 and math.isfinite(prev) and math.isfinite(cur)]
+    consistency = (sum(1 for r in returns if r > 0) / len(returns)) if returns else None
+    volume = _clamp01(volume_percentile) if volume_percentile is not None else None
+    raw = {"momentum": momentum, "consistency": consistency, "volume": volume}
+    weighted = 0.0
+    weight_sum = 0.0
+    for name, value in raw.items():
+        if value is not None:
+            weighted += value * OPPORTUNITY_WEIGHTS[name]
+            weight_sum += OPPORTUNITY_WEIGHTS[name]
+    score = round(100.0 * weighted / weight_sum, 1) if weight_sum > 0 else None
+    return {
+        "score": score,
+        "momentum": round(momentum, 4) if momentum is not None else None,
+        "consistency": round(consistency, 4) if consistency is not None else None,
+        "volume": round(volume, 4) if volume is not None else None,
+        "weights": dict(OPPORTUNITY_WEIGHTS),
+    }
 
 
 def period_change_pct(closed_closes: list[float], bars_back: int) -> float | None:
@@ -817,7 +864,9 @@ class MarketService:
         Помилки окремих монет не валять скан: вони рахуються в failed,
         а монети з короткою історією — у insufficient. Якщо не вдалося
         жодної (напр. rate limit), підіймається чесна помилка.
-        Display-only: шляхи виконання цей метод не читають.
+        Display-only: шляхи виконання цей метод не читають, а оцінка
+        можливості (SCAN-002, 0.3.0) — окремий ранг для перегляду,
+        не імовірність моделі й не дозвіл на угоду (hard gates — ризик).
         """
         spec = SCANNER_PERIODS.get(period)
         if spec is None:
@@ -859,11 +908,39 @@ class MarketService:
                     "price": closed[-1][1],
                     "change_pct": change,
                     "quote_volume_24h": ticker.get("quote_volume_24h"),
+                    # SCAN-002: вікно закритих цін — лише для компонентів
+                    # оцінки; прибирається перед відповіддю кеша нижче.
+                    "_window_closes": closes[-(spec["bars_back"] + 1):],
                 }, "ok", None)
 
         outcomes = await asyncio.gather(*(scan_symbol(symbol) for symbol in symbols))
         coins = sorted((row for row, kind, _exc in outcomes if kind == "ok" and row is not None),
                        key=lambda row: row["change_pct"], reverse=True)
+        # SCAN-002: персентиль обсягу по тому самому скану (None — чесно
+        # відсутній компонент) і прозора оцінка можливості для кожної монети.
+        volumes: list[float] = []
+        for row in coins:
+            try:
+                volume_value = float(row.get("quote_volume_24h"))
+            except (TypeError, ValueError):
+                volume_value = None
+            if volume_value is not None and math.isfinite(volume_value) and volume_value >= 0:
+                volumes.append(volume_value)
+        volumes.sort()
+        for row in coins:
+            try:
+                own_volume = float(row.get("quote_volume_24h"))
+            except (TypeError, ValueError):
+                own_volume = None
+            if own_volume is None or not math.isfinite(own_volume) or len(volumes) < 2:
+                percentile = None
+            else:
+                percentile = bisect.bisect_left(volumes, own_volume) / (len(volumes) - 1)
+            components = opportunity_components(
+                row["change_pct"], row.pop("_window_closes"),
+                bars_back=spec["bars_back"], volume_percentile=percentile)
+            row["opportunity_score"] = components["score"]
+            row["opportunity_components"] = components
         failed = sum(1 for _row, kind, _exc in outcomes if kind == "failed")
         insufficient = sum(1 for _row, kind, _exc in outcomes if kind == "insufficient")
         if not coins:
@@ -884,6 +961,8 @@ class MarketService:
             "failed": failed,
             "insufficient": insufficient,
             "universe_source": universe_data.get("source"),
+            "opportunity_weights": dict(OPPORTUNITY_WEIGHTS),
+            "opportunity_score_note": OPPORTUNITY_SCORE_NOTE,
             "fetched_at": datetime.now(timezone.utc).isoformat(),
             "cached": False,
         }

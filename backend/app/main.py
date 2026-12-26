@@ -47,7 +47,8 @@ from .history import INTERVALS_MS as HISTORY_INTERVALS_MS
 from .history import HistoryError, HistoryStore
 from .backtest import BacktestError, evaluate_parquet_backtest, evaluate_parquet_backtest_model
 from .coin_stats import build_coin_statistics
-from .paper_cycle import PaperCycleError, PaperCycleStore, decide_action
+from .paper_cycle import (PaperCycleError, PaperCycleStore, build_funnel,
+                            decide_action, hold_reason)
 from .baselines import (BaselineError, evaluate_parquet, evaluate_parquet_horizons,
                         evaluate_history_live_predictions, evaluate_parquet_live_predictions,
                         evaluate_parquet_per_bar,
@@ -217,7 +218,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         await service.client.close()
 
 
-app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.2.51", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.3.0", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
 logger = logging.getLogger(__name__)
 
@@ -2309,6 +2310,15 @@ def _paper_cycle_bar_id(prediction: dict) -> str:
     return f"i{prediction.get('bar_index')}"
 
 
+def _funnel_pass(code: str, count: int = 1) -> dict:
+    """FUNNEL-001: воронка рівня проходу (не серії) одним кодом із кількістю."""
+    funnel = build_funnel([{"reason_code": code}])
+    funnel["series"] = []
+    if count != 1:
+        funnel["counts"] = {code: count}
+    return funnel
+
+
 async def _paper_cycle_once() -> dict:
     """One autonomous PAPER pass: latest model signal → paper trade.
 
@@ -2324,9 +2334,12 @@ async def _paper_cycle_once() -> dict:
     try:
         settings, state = await asyncio.to_thread(store.get)
     except Exception:
-        return {"enabled": False, "decisions": 0, "skipped": 0}
-    summary: dict = {"enabled": settings["enabled"], "decisions": 0, "skipped": 0, "skipped_stale": 0}
+        return {"enabled": False, "decisions": 0, "skipped": 0,
+                "funnel": _funnel_pass("STATE_UNAVAILABLE")}
+    summary: dict = {"enabled": settings["enabled"], "decisions": 0, "skipped": 0,
+                     "skipped_stale": 0, "funnel": build_funnel([])}
     if not settings["enabled"]:
+        summary["funnel"] = _funnel_pass("CYCLE_DISABLED")
         return summary
     decisions: list[dict] = []
     try:
@@ -2337,13 +2350,19 @@ async def _paper_cycle_once() -> dict:
         wallet = _get_wallet()
         snapshot = await asyncio.to_thread(wallet.snapshot)
     except Exception as exc:
-        await asyncio.to_thread(store.record_cycle, [], error=str(exc)[:300])
+        funnel_snapshot = _funnel_pass("STATE_UNAVAILABLE")
+        await asyncio.to_thread(store.record_cycle, [], error=str(exc)[:300],
+                                funnel=funnel_snapshot)
         summary["error"] = str(exc)[:300]
+        summary["funnel"] = funnel_snapshot
         return summary
     if not snapshot.initialized:
         message = "Paper-гаманець ще не ініціалізовано — цикл нічого не робить."
-        await asyncio.to_thread(store.record_cycle, [], error=message)
+        funnel_snapshot = _funnel_pass("WALLET_NOT_INITIALIZED")
+        await asyncio.to_thread(store.record_cycle, [], error=message,
+                                funnel=funnel_snapshot)
         summary["error"] = message
+        summary["funnel"] = funnel_snapshot
         return summary
     # 0.1.95: свіжість сигналу. Прогноз, записаний давно (історія не росла,
     # програма була закрита), не повинен торгувати за ПОТОЧНОЮ ціною:
@@ -2362,16 +2381,32 @@ async def _paper_cycle_once() -> dict:
         # торгувати не має права. Причина пишеться в стан циклу.
         message = ("Серверний час Binance недоступний — прохід paper-циклу пропущено: "
                    "без нього неможливо відрізнити свіжий сигнал від застарілого.")
-        await asyncio.to_thread(store.record_cycle, [], error=message)
+        funnel_snapshot = _funnel_pass("NO_SERVER_TIME", max(1, len(latest)))
+        await asyncio.to_thread(store.record_cycle, [], error=message,
+                                funnel=funnel_snapshot)
         summary["error"] = message
         summary["skipped_stale"] = len(latest)
+        summary["funnel"] = funnel_snapshot
         return summary
     last_by_series = state.get("last_by_series") or {}
+    # FUNNEL-001 (0.3.0): кожна серія проходу отримує фактичний код причини —
+    # "чому не торгує" більше не лишається за кадром мовчазним continue.
+    funnel_entries: list[dict] = []
     for (symbol, interval, horizon), prediction in sorted(latest.items()):
         probability = float(prediction["probability_up"])
         has_position = any(position.symbol == symbol for position in snapshot.positions)
         action = decide_action(probability, has_position=has_position, settings=settings)
+        entry: dict = {
+            "symbol": symbol,
+            "interval": interval,
+            "horizon_bars": horizon,
+            "probability_up": round(probability, 4),
+            "has_position": has_position,
+        }
         if action == "HOLD":
+            entry["reason_code"] = hold_reason(probability, has_position=has_position,
+                                               settings=settings)
+            funnel_entries.append(entry)
             continue
         open_time = prediction.get("bar_open_time_ms")
         step_ms = HISTORY_INTERVALS_MS.get(interval)
@@ -2379,6 +2414,8 @@ async def _paper_cycle_once() -> dict:
                 and isinstance(open_time, int) and not isinstance(open_time, bool) \
                 and server_now_ms - open_time > step_ms * (horizon * 3 + 3):
             summary["skipped_stale"] += 1
+            entry["reason_code"] = "STALE_SIGNAL"
+            funnel_entries.append(entry)
             continue
         bar_id = _paper_cycle_bar_id(prediction)
         series_key = f"{symbol}|{interval}|{horizon}|{settings['signal_strategy']}"
@@ -2386,6 +2423,8 @@ async def _paper_cycle_once() -> dict:
         if previous.get("bar_id") == bar_id and \
                 previous.get("intended", previous.get("action")) == action:
             summary["skipped"] += 1
+            entry["reason_code"] = "ALREADY_DECIDED"
+            funnel_entries.append(entry)
             continue
         decision: dict = {
             "at": datetime.now(timezone.utc).isoformat(),
@@ -2401,6 +2440,7 @@ async def _paper_cycle_once() -> dict:
             "bar_id": bar_id,
             "strategy": settings["signal_strategy"],
             "detail": "",
+            "reason_code": "EXECUTED_BUY" if action == "BUY" else "EXECUTED_SELL",
         }
         try:
             if action == "BUY":
@@ -2411,6 +2451,7 @@ async def _paper_cycle_once() -> dict:
                 if amount < Decimal("1"):
                     decision.update(
                         action="ERROR",
+                        reason_code="INSUFFICIENT_CASH",
                         detail=(f"Вільних коштів замало для ордера {settings['order_percent']}% "
                                 f"(є {snapshot.cash} USDT, мінімум 1 USDT)."),
                     )
@@ -2432,14 +2473,24 @@ async def _paper_cycle_once() -> dict:
             # 403 ризик-гейту (і replay-обхід гейту всередині нього) — рішення
             # BLOCKED; 503/409/422 — ERROR. details чесно в журнал рішень.
             decision["action"] = "BLOCKED" if exc.status_code == 403 else "ERROR"
+            decision["reason_code"] = "RISK_BLOCKED" if exc.status_code == 403 else "EXECUTION_ERROR"
             decision["detail"] = str(exc.detail)[:300]
         except Exception as exc:  # цикл не має права вбити застосунок
             decision["action"] = "ERROR"
+            decision["reason_code"] = "EXECUTION_ERROR"
             decision["detail"] = str(exc)[:300]
+        entry["reason_code"] = decision["reason_code"]
+        entry["action"] = decision["action"]
+        funnel_entries.append(entry)
         decisions.append(decision)
         last_by_series[series_key] = {"bar_id": bar_id, "action": decision["action"]}
-    await asyncio.to_thread(store.record_cycle, decisions)
+    if not latest:
+        funnel_entries.append({"reason_code": "NO_SERIES"})
+    funnel_snapshot = build_funnel(funnel_entries)
+    fresh_state = await asyncio.to_thread(store.record_cycle, decisions,
+                                          funnel=funnel_snapshot)
     summary["decisions"] = len(decisions)
+    summary["funnel"] = fresh_state.get("funnel") or funnel_snapshot
     return summary
 
 
@@ -2455,9 +2506,14 @@ async def _paper_cycle_loop() -> None:
 
 @app.get("/api/paper-cycle/status")
 async def paper_cycle_status():
-    """PAPER-001: налаштування, лічильники та останні рішення циклу."""
+    """PAPER-001: налаштування, лічильники, рішення та воронка причин (FUNNEL-001)."""
     settings, state = await asyncio.to_thread(_get_paper_cycle_store().get)
-    return {"settings": settings, "state": state, "mode": "PAPER_ONLY"}
+    funnel = state.get("funnel")
+    if not settings["enabled"] and not (funnel or {}).get("counts"):
+        # Вимкнений цикл воронку не рахує — чесна одна причина у статусі.
+        funnel = _funnel_pass("CYCLE_DISABLED")
+    return {"settings": settings, "state": state,
+            "funnel": funnel or build_funnel([]), "mode": "PAPER_ONLY"}
 
 
 @app.post("/api/paper-cycle/settings")

@@ -25,6 +25,49 @@ from typing import Any
 
 PAPER_CYCLE_VERSION = "paper-cycle-v1"
 MAX_DECISIONS = 50
+# FUNNEL-001 (0.3.0): фактичні коди причин, чому цикл (не) торгує по серії.
+FUNNEL_MAX_SERIES = 100
+FUNNEL_LABELS: dict[str, str] = {
+    "CYCLE_DISABLED": "Цикл вимкнено в налаштуваннях",
+    "WALLET_NOT_INITIALIZED": "Paper-гаманець ще не ініціалізовано",
+    "NO_SERVER_TIME": "Немає підтвердженого серверного часу — прохід пропущено",
+    "STATE_UNAVAILABLE": "Стан циклу недоступний (помилка читання)",
+    "NO_SERIES": "Немає серій із прогнозами закріпленої стратегії",
+    "HOLD_NEUTRAL_ZONE": "Імовірність у нейтральній зоні між порогами купівлі/продажу",
+    "HOLD_ALREADY_LONG": "Сигнал купівлі, але позиція вже відкрита (цикл не докуповує)",
+    "HOLD_NO_POSITION": "Сигнал продажу, але позиції немає — продавати нічого",
+    "STALE_SIGNAL": "Сигнал застарілий (свічка сигналу не серед найновіших)",
+    "ALREADY_DECIDED": "Цю свічку вже оброблено минулого проходу",
+    "EXECUTED_BUY": "Купівля виконана",
+    "EXECUTED_SELL": "Продаж виконаний",
+    "INSUFFICIENT_CASH": "Вільних коштів замало для ордера",
+    "RISK_BLOCKED": "Заблоковано модулем ризиків (див. деталь)",
+    "EXECUTION_ERROR": "Помилка виконання (див. деталь)",
+}
+
+
+def hold_reason(probability_up: float, *, has_position: bool,
+                settings: dict[str, Any]) -> str:
+    """FUNNEL-001: причина HOLD-сигналу одним фактом з порогів/позиції."""
+    if probability_up >= settings["buy_probability"]:
+        return "HOLD_ALREADY_LONG"
+    if probability_up <= settings["sell_probability"]:
+        return "HOLD_NO_POSITION"
+    return "HOLD_NEUTRAL_ZONE"
+
+
+def build_funnel(entries: list[dict]) -> dict:
+    """FUNNEL-001: агрегувати записи проходу в counts + (обмежений) список серій."""
+    counts: dict[str, int] = {}
+    for entry in entries:
+        code = entry.get("reason_code")
+        if isinstance(code, str) and code:
+            counts[code] = counts.get(code, 0) + 1
+    return {
+        "counts": counts,
+        "series": list(entries[:FUNNEL_MAX_SERIES]),
+        "labels": dict(FUNNEL_LABELS),
+    }
 
 # 0.2.47 (RA-01): стратегії арени з імовірністю вгору — саме вони можуть
 # бути сигналом paper-циклу. "regression" сюди не входить: імовірності
@@ -55,6 +98,8 @@ def _default_state() -> dict[str, Any]:
         "last_error": None,
         "decisions": [],
         "last_by_series": {},
+        # FUNNEL-001 (0.3.0): знімок воронки останнього проходу.
+        "funnel": {"counts": {}, "series": [], "labels": dict(FUNNEL_LABELS)},
     }
 
 
@@ -157,6 +202,15 @@ class PaperCycleStore:
                 str(key): value for key, value in last_by_series.items()
                 if isinstance(value, dict)
             } if isinstance(last_by_series, dict) else {}
+            funnel = state.get("funnel")
+            if isinstance(funnel, dict) and isinstance(funnel.get("counts"), dict):
+                clean["funnel"] = {
+                    "counts": {str(k): _safe_int(v) for k, v in funnel["counts"].items()},
+                    "series": [dict(e) for e in funnel.get("series") or []
+                               if isinstance(e, dict)][:FUNNEL_MAX_SERIES]
+                    if isinstance(funnel.get("series"), list) else [],
+                    "labels": dict(FUNNEL_LABELS),
+                }
             data["state"] = clean
         return data
 
@@ -186,7 +240,8 @@ class PaperCycleStore:
             self._save(data)
         return dict(settings)
 
-    def record_cycle(self, decisions: list[dict], *, error: str | None = None) -> dict[str, Any]:
+    def record_cycle(self, decisions: list[dict], *, error: str | None = None,
+                     funnel: dict | None = None) -> dict[str, Any]:
         """Advance counters with one cycle's decisions; returns the new state.
 
         BUY/SELL/BLOCKED/ERROR decisions also mark their (series, bar)
@@ -223,6 +278,13 @@ class PaperCycleStore:
                     }
                 all_decisions.append(decision)
             state["decisions"] = all_decisions[-MAX_DECISIONS:]
+            if funnel is not None:
+                state["funnel"] = {
+                    "counts": {str(k): _safe_int(v) for k, v in (funnel.get("counts") or {}).items()},
+                    "series": [dict(e) for e in (funnel.get("series") or [])
+                               if isinstance(e, dict)][:FUNNEL_MAX_SERIES],
+                    "labels": dict(FUNNEL_LABELS),
+                }
             self._save(data)
         _settings, fresh_state = self.get()
         return fresh_state

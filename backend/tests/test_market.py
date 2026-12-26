@@ -1247,6 +1247,15 @@ def test_scanner_counts_failed_and_insufficient_and_caches():
     assert coin["price"] == "107"  # остання ЗАКРИТА, не формована 999
     assert coin["change_pct"] == 7.0
     assert coin["quote_volume_24h"] is None  # ticker впав — чесний None
+    # SCAN-002 (0.3.0): оцінка можливості поруч, компоненти прозорі;
+    # volume недоступний → None і вага перерозподілена між доступними.
+    assert coin["opportunity_score"] == 89.3  # (0.85*0.5 + 1.0*0.2) / 0.7 * 100
+    components = coin["opportunity_components"]
+    assert components["momentum"] == 0.85  # +7% за шкалою -10%..+10%
+    assert components["consistency"] == 1.0  # усі бари вікна зростаючі
+    assert components["volume"] is None
+    assert report["opportunity_weights"] == {"momentum": 0.5, "consistency": 0.2, "volume": 0.3}
+    assert "окремий від імовірності" in report["opportunity_score_note"]
     assert client.klines_calls == 3
 
     cached = asyncio.run(service.scanner("7d"))
@@ -1375,3 +1384,24 @@ def test_snapshot_coalesces_parallel_calls_but_refetches_sequentially():
         assert client.calls == 2 * len(SYMBOLS)
 
     asyncio.run(run())
+
+
+def test_opportunity_components_scale_and_bounds():
+    # SCAN-002 (0.3.0): чиста функція оцінки — шкали компонентів і межі.
+    from backend.app.market import opportunity_components
+
+    down = opportunity_components(-25.0, [100, 90, 80, 70], bars_back=3,
+                                  volume_percentile=0.0)
+    assert down["momentum"] == 0.0
+    assert down["consistency"] == 0.0
+    assert down["score"] == 0.0
+
+    mixed = opportunity_components(0.0, [100, 100, 110, 100], bars_back=3,
+                                   volume_percentile=0.5)
+    assert mixed["momentum"] == 0.5
+    assert mixed["consistency"] == round(1 / 3, 4)  # flat-, up-, down-бари вікна
+    assert 0.0 < mixed["score"] < 100.0
+
+    empty = opportunity_components(None, [], bars_back=7)
+    assert empty["score"] is None
+    assert empty["momentum"] is None and empty["consistency"] is None

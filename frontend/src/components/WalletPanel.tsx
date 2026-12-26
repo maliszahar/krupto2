@@ -314,6 +314,16 @@ function PaperCycleSection() {
       </div>
       {note && <p className="wallet-result">{note}</p>}
       {state?.last_error && <p className="wallet-note">Остання помилка циклу: {state.last_error}</p>}
+      {state?.funnel && Object.keys(state.funnel.counts).length > 0 && (
+        <div>
+          <p className="wallet-note">Чому цикл не торгував (останній прохід, FUNNEL-001):</p>
+          {Object.entries(state.funnel.counts).map(([code, count]) => (
+            <p key={code} className="wallet-note">
+              · {state.funnel?.labels[code] ?? code} × {count}
+            </p>
+          ))}
+        </div>
+      )}
       {state && state.decisions.length > 0 && (
         <div>
           <p className="wallet-note">Останні рішення циклу:</p>
