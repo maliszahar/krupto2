@@ -1,5 +1,10 @@
 # Звіт перевірки поточного зрізу
 
+## 0.2.28 — бейдж «ЗАГРУЗКА»
+
+- Vitest оновлено: тест активної задачі тепер очікує бейдж «ЗАГРУЗКА» і тонку лінію процесу. Python 541 passed; Vitest 124 passed; Node-security 35 passed; typecheck/build OK.
+
+
 ## 0.2.27 — ліміт історії 8 ГБ + чесний текст попередження
 
 - Python 541 passed (тести історії/Parquet із явними малими лімітами не зачеплені); Vitest 124 passed; Node-security 35 passed; typecheck/build OK.
