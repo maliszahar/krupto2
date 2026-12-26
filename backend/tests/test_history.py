@@ -101,6 +101,16 @@ def test_manifest_checksum_detects_tampering(tmp_path):
     assert status["all_checksums_ok"] is False
 
 
+def test_manifest_candle_counts_come_from_manifest(tmp_path):
+    # 0.2.29: статуси не повинні вантажити індекси серій заради лічильника.
+    store = _store(tmp_path)
+    store.append_candles(
+        "BTCUSDT", "1m", [_candle(BASE), _candle(BASE + STEP)], received_at=RECEIVED)
+    assert store.manifest_candle_counts()["BTCUSDT_1m"] == 2
+    store._indexes.clear()
+    assert store.manifest_candle_counts()["BTCUSDT_1m"] == 2
+
+
 def test_disk_limit_refuses_batch_wholesale(tmp_path):
     store = _store(tmp_path, disk_limit_bytes=10)
     with pytest.raises(HistoryError):

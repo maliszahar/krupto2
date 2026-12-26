@@ -16,6 +16,7 @@ candles), because the backend does not know the UI selection.
 """
 from __future__ import annotations
 
+import asyncio
 import importlib.util
 import shutil
 import time
@@ -234,9 +235,12 @@ async def build_selfcheck(*, market_service, wallet, history_store, parquet_stor
 
     checks.append(_universe_check(market_service))
     checks.append(_prices_check(market_service))
-    checks.append(_history_check(history_store))
-    checks.append(_parquet_check(parquet_store))
-    checks.append(_wallet_check(wallet))
+    # 0.2.29: перевірки сховищ читають/хешують сотні файлів — тільки у
+    # потоках, інакше event loop стоїть і запити ринку ловить тайм-аут
+    # оболонки («Час очікування локального backend вичерпано»).
+    checks.append(await asyncio.to_thread(_history_check, history_store))
+    checks.append(await asyncio.to_thread(_parquet_check, parquet_store))
+    checks.append(await asyncio.to_thread(_wallet_check, wallet))
     if recovery_state is not None:  # REC-001 (0.2.15)
         if recovery_state.get("blocked"):
             detail = "; ".join(recovery_state.get("issues") or [])
@@ -300,8 +304,8 @@ async def build_selfcheck(*, market_service, wallet, history_store, parquet_stor
                 "Кілька середовищ ділять ОДИН журнал — ізоляцію порушено!",
                 "Перевірте каталог даних програми; не запускайте кілька копій на одних даних."))
     if dataset_store is not None:
-        checks.append(_dataset_check(dataset_store))
-    checks.append(_disk_check(Path(data_dir)))
+        checks.append(await asyncio.to_thread(_dataset_check, dataset_store))
+    checks.append(await asyncio.to_thread(_disk_check, Path(data_dir)))
 
     overall = ("error" if any(c["status"] == "error" for c in checks)
                else "warn" if any(c["status"] == "warn" for c in checks)

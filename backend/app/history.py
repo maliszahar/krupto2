@@ -294,6 +294,7 @@ class HistoryStore:
                         gaps.append(expected)
                     expected += step
                 expected = open_time + step
+        digest = hashlib.sha256(data).hexdigest()
         manifest["files"][key] = {
             "symbol": symbol,
             "interval": interval,
@@ -304,9 +305,20 @@ class HistoryStore:
             "gaps": gaps,
             "conflicts": index.conflicts,
             "bytes": len(data),
-            "sha256": hashlib.sha256(data).hexdigest(),
+            "sha256": digest,
             "updated_at": datetime.now(timezone.utc).isoformat(),
         }
+        # 0.2.29: щойно порахований digest одразу в кеш статусу — інакше
+        # status() після кожного інтервалу автоматики перечитував і
+        # перехешовував сотні файлів (586 МБ) і тримав lock історії.
+        if path.exists():
+            try:
+                _st = path.stat()
+                _key = (str(path), _st.st_size, _st.st_mtime_ns)
+                self._sha_cache = {k: v for k, v in self._sha_cache.items() if k[0] != _key[0]}
+                self._sha_cache[_key] = digest
+            except OSError:
+                pass
 
     # -- queries -------------------------------------------------------------
 
@@ -378,6 +390,17 @@ class HistoryStore:
         with self._lock:
             return len(self._index_for(symbol, interval).records)
 
+    def manifest_candle_counts(self) -> dict[str, int]:
+        """Кількість свічок по серіях із маніфесту (0.2.29): для статусів,
+        де справжній індекс не потрібен, — не вантажить сотні файлів."""
+        with self._lock:
+            manifest = self._load_manifest()
+            return {
+                key: int(entry.get("candles", 0) or 0)
+                for key, entry in manifest.get("files", {}).items()
+                if isinstance(entry, dict)
+            }
+
     def watermark(self, symbol: str, interval: str) -> int | None:
         """Latest stored open_time (ms) for backfill resume, or None."""
         with self._lock:
@@ -419,8 +442,9 @@ class HistoryStore:
                         "bytes": 0, "sha256": None, "checksum_ok": True,
                     })
                     continue
-                data = path.read_bytes() if path.exists() else b""
-                checksum_ok = hashlib.sha256(data).hexdigest() == entry.get("sha256")
+                # 0.2.29: кешований SHA-256 за (size, mtime) — статус не
+                # перечитує всі файли історії при кожному виклику.
+                checksum_ok = self._sha256_of(path) == entry.get("sha256")
                 all_checksums_ok = all_checksums_ok and checksum_ok
                 total_candles += int(entry.get("candles", 0))
                 total_bytes += int(entry.get("bytes", 0))

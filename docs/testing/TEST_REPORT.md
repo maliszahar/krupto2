@@ -1,5 +1,10 @@
 # Звіт перевірки поточного зрізу
 
+## 0.2.29 — статуси поза event loop (фікс market:get timeout)
+
+- Python 542 passed (новий тест manifest_candle_counts; тести історії/Parquet/selfcheck/API без змін проходить); Vitest 124 passed (прогін показує інтервал); Node-security 35 passed (нові довгі маршрути статусів у тесті тайм-аутів); typecheck/build OK.
+
+
 ## 0.2.28 — бейдж «ЗАГРУЗКА»
 
 - Vitest оновлено: тест активної задачі тепер очікує бейдж «ЗАГРУЗКА» і тонку лінію процесу. Python 541 passed; Vitest 124 passed; Node-security 35 passed; typecheck/build OK.

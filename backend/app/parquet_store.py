@@ -330,6 +330,14 @@ class ParquetStore:
     def status(self) -> dict:
         with self._lock:
             manifest = self._load_manifest()
+            # 0.2.29: лічильники серій беремо з маніфесту історії одним
+            # проходом; candle_count() через індекс для сотень застарілих
+            # серій вантажив кожен JSONL у пам'ять і витісняв кеш індексів.
+            try:
+                _counts_fn = getattr(self._store, "manifest_candle_counts", None)
+                source_counts = _counts_fn() if callable(_counts_fn) else {}
+            except Exception:
+                source_counts = {}
             entries = []
             total_rows = 0
             total_bytes = 0
@@ -360,8 +368,10 @@ class ParquetStore:
                 rows_behind = 0
                 if stale:
                     try:
-                        rows_behind = max(
-                            0, self._store.candle_count(symbol, interval) - int(entry.get("rows", 0)))
+                        _have = source_counts.get(f"{symbol}_{interval}")
+                        if _have is None:
+                            _have = self._store.candle_count(symbol, interval)
+                        rows_behind = max(0, int(_have) - int(entry.get("rows", 0)))
                     except Exception:
                         rows_behind = 0
                 entries.append({

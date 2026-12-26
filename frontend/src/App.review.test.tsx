@@ -867,8 +867,8 @@ describe('0.1.62 topbar cleanup, sidebar settings/logs, auto dataset rebuild', (
     await act(async () => { logsButton.click(); });
     const area = container.querySelector<HTMLTextAreaElement>('.logs-text')!;
     expect(area).toBeTruthy();
-    expect(area.value).toContain('Версія: 0.2.28');
-    expect(container.querySelector('footer.footer')?.textContent).toContain('0.2.28'); // футер без застарілої 0.1.47
+    expect(area.value).toContain('Версія: 0.2.29');
+    expect(container.querySelector('footer.footer')?.textContent).toContain('0.2.29'); // футер без застарілої 0.1.47
     expect(area.value).toContain('Самоперевірка:');
     const copyButton = [...container.querySelectorAll<HTMLButtonElement>('button')]
       .find(button => button.textContent?.includes('Копіювати діагностику'))!;
@@ -1052,6 +1052,7 @@ describe('0.1.66 universe collection progress', () => {
     await act(async () => { allButton.click(); });
     const progress = container.querySelector('.auto-progress');
     expect(progress?.textContent).toContain('Іде прогін, зачекайте');
+    expect(progress?.textContent).toContain('інтервал 1m'); // 0.2.29: видно, який інтервал іде
     expect(progress?.textContent).toContain('з 6 пар');
     expect(container.querySelector('.auto-progress-fill')).toBeTruthy();
     while (resolvers.length) {

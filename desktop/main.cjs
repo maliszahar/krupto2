@@ -40,6 +40,14 @@ const LONG_RUNNING_API_ROUTES = new Set([
   '/api/history/dataset',
   '/api/history/baselines',
   '/api/market/scanner', // Stage 09 (0.1.92): скан універсу триває секунди
+  // 0.2.29: статуси сховищ при сотнях серій (холодний кеш контрольних сум)
+  // і самоперевірка можуть іти довше за 8 с — інакше оболонка рве запит,
+  // хоча backend працює («Час очікування локального backend вичерпано»).
+  '/api/history/status',
+  '/api/history/parquet/status',
+  '/api/history/dataset/status',
+  '/api/system/selfcheck',
+  '/api/statistics/coins',
 ]);
 function isLongRunningApiRoute(route) {
   return LONG_RUNNING_API_ROUTES.has(String(route).split('?')[0]);

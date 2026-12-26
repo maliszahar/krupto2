@@ -25,6 +25,13 @@ test('candle HTTP operation budget is shorter than Electron IPC timeout', () => 
   assert.match(main, /timeoutMs: apiTimeoutForRoute\(route\)/);
   assert.match(main, /'\/api\/history\/dataset'/);
   assert.match(main, /'\/api\/history\/parquet'/);
+  // 0.2.29: статуси сховищ і самоперевірка при сотнях серій можуть іти
+  // довше за 8 с на холодному кеші контрольних сум — довгий тайм-аут.
+  assert.match(main, /'\/api\/history\/status'/);
+  assert.match(main, /'\/api\/history\/parquet\/status'/);
+  assert.match(main, /'\/api\/history\/dataset\/status'/);
+  assert.match(main, /'\/api\/system\/selfcheck'/);
+  assert.match(main, /'\/api\/statistics\/coins'/);
   assert.match(market, /CANDLE_OPERATION_BUDGET_SECONDS = 6\.5/);
   assert.ok(6500 < 8000, 'the backend deadline must leave time for its controlled HTTP error to reach Electron');
 });

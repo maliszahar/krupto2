@@ -215,7 +215,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         await service.client.close()
 
 
-app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.2.28", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.2.29", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
 logger = logging.getLogger(__name__)
 
@@ -978,7 +978,9 @@ async def market_scanner(period: str = Query("7d"), refresh: bool = False):
 async def candles(symbol: str, interval: str = Query("1m"), limit: int = Query(100, ge=10, le=500)):
     try:
         snapshot = await service.client._get_candle_snapshot(symbol.upper(), interval, limit)
-        _persist_chart_candles(symbol.upper(), interval, snapshot.get("candles") or [])
+        # 0.2.29: запис закритих свічок графіка — у потоці (лок історії
+        # під час автоматики не повинен тримати відповідь ринку).
+        await asyncio.to_thread(_persist_chart_candles, symbol.upper(), interval, snapshot.get("candles") or [])
         return {
             "symbol": symbol.upper(),
             "interval": interval,
@@ -2694,7 +2696,8 @@ _BACKFILL_MAX_PAGES = 20
 @app.get("/api/history/status")
 async def history_status():
     try:
-        return _get_history_store().status()
+        # 0.2.29: статус історії сканує сотні файлів — потік, не event loop.
+        return await asyncio.to_thread(_get_history_store().status)
     except (HistoryError, OSError) as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
@@ -2749,7 +2752,7 @@ async def _maybe_auto_export_parquet() -> int:
     """Re-export stale Parquet series in background; returns files exported."""
     store = _get_parquet_store()
     try:
-        status = store.status()
+        status = await asyncio.to_thread(store.status)
     except Exception:
         return 0
     with _parquet_auto_lock:
@@ -2788,7 +2791,7 @@ async def _parquet_auto_refresh_loop() -> None:
 @app.get("/api/history/parquet/status")
 async def history_parquet_status():
     try:
-        payload = _get_parquet_store().status()
+        payload = await asyncio.to_thread(_get_parquet_store().status)
     except (ParquetError, HistoryError, OSError) as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     with _parquet_auto_lock:
@@ -2868,7 +2871,7 @@ def _parse_as_of_ms(value: str | None) -> int | None:
 @app.get("/api/history/dataset/status")
 async def history_dataset_status():
     try:
-        return _get_dataset_store().status()
+        return await asyncio.to_thread(_get_dataset_store().status)
     except (DatasetError, ParquetError, HistoryError, OSError) as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
@@ -3253,18 +3256,20 @@ async def coin_statistics():
 async def _backfill_symbol(store: HistoryStore, symbol: str, interval: str) -> dict:
     step = HISTORY_INTERVALS_MS[interval]
     now_ms = await _exchange_now_ms()
-    watermark = store.watermark(symbol, interval)
+    # 0.2.29: читання індексів і запис сторінки — файлові операції, їм у потоки;
+    # тут лишилися тільки мережеві await-и, щоб ринок відповідав під час добору.
+    watermark = await asyncio.to_thread(store.watermark, symbol, interval)
     initial_start = (now_ms - step * _BACKFILL_INITIAL_CANDLES) // step * step
     if watermark is None:
         start = initial_start
-    elif store.candle_count(symbol, interval) >= _BACKFILL_INITIAL_CANDLES:
+    elif await asyncio.to_thread(store.candle_count, symbol, interval) >= _BACKFILL_INITIAL_CANDLES:
         start = (watermark + step) // step * step
     else:
         # Менше початкового вікна (напр. перший добір BTC перервався, а
         # свічки графіка вже створили watermark): закриваємо прогалину в
         # минулому від initial_start; дублі перекриття відсіє сховище.
         start = min(initial_start, (watermark + step) // step * step)
-    first_gap = store.first_gap_ms(symbol, interval)
+    first_gap = await asyncio.to_thread(store.first_gap_ms, symbol, interval)
     if first_gap is not None:
         # Ремонт внутрішньої прогалини (0.1.72): догружаємо від першої
         # відсутньої свічки; дедуплікація сховища відсіє перекриття.
@@ -3284,7 +3289,7 @@ async def _backfill_symbol(store: HistoryStore, symbol: str, interval: str) -> d
         if not page:
             reached_latest = True
             break
-        report = store.append_candles(symbol, interval, page)
+        report = await asyncio.to_thread(store.append_candles, symbol, interval, page)
         added_total += report.added
         duplicates_total += report.duplicates
         conflicts_total += report.conflicts
@@ -3301,7 +3306,7 @@ async def _backfill_symbol(store: HistoryStore, symbol: str, interval: str) -> d
         "conflicts": conflicts_total,
         "skipped_forming": skipped_total,
         "reached_latest": reached_latest,
-        "last_open_time_ms": store.watermark(symbol, interval),
+        "last_open_time_ms": await asyncio.to_thread(store.watermark, symbol, interval),
     }
 
 
