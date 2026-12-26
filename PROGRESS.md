@@ -1,6 +1,13 @@
 # Прогрес розробки
 
 
+
+## 0.2.37 — фікс повторних market:get тайм-аутів
+
+- prediction_log: _records_cache (stat-ключ, інкрементне подовження в _append_bodies) + _agg_cache для status/per_model/per_symbol/recent/latest.
+- desktop: interactive-таймаут 30 с для market/predictions GET-ів, heartbeat 5 с, маршрут у тексті тайм-ауту + запис у backend-журнал.
+- bulk: time.sleep(0.05) між монетами.
+
 ## 0.2.36 — AI5 «1m+5m» спільна модель
 
 - baselines: _multi_feature_map (остання закрита 5m свічка на бар 1m, bisect за close_time), AI5 logistic+ridge на 22 ознаках, один запис multi_1m5m із імовірністю та predicted_return_pct.

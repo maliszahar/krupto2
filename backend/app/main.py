@@ -215,7 +215,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         await service.client.close()
 
 
-app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.2.36", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.2.37", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
 logger = logging.getLogger(__name__)
 
@@ -3275,6 +3275,9 @@ def _run_per_bar_bulk(symbols: list[str], interval: str, horizon: int) -> None:
                     _per_bar_bulk_state["failed"].append(symbol)
                 else:
                     _per_bar_bulk_state["recorded"] += recorded
+            # 0.2.37: коротка пауза між монетами — event loop (ціни, графік,
+            # heartbeat) отримує чисті шматки часу навіть під важким прогоном.
+            time.sleep(0.05)
     finally:
         with _per_bar_bulk_lock:
             _per_bar_bulk_state["running"] = False

@@ -28,7 +28,10 @@ let stopBackendWatchdog;
 let waitingForBackendExitBeforeQuit = false;
 const BACKEND_TERMINATION_GRACE_MS = 1500;
 const BACKEND_HEARTBEAT_INTERVAL_MS = 5000;
-const BACKEND_HEARTBEAT_TIMEOUT_MS = 1500;
+// 0.2.37: 1.5 с не вистачало під важким фоновим прогоном (GIL-контеншн):
+// три провали поспіль — і watchdog рестартував живий backend просто
+// під час тренування. Readiness дешевий; 5 с — чесний запас.
+const BACKEND_HEARTBEAT_TIMEOUT_MS = 5000;
 const BACKEND_API_REQUEST_TIMEOUT_MS = 8000;
 // Довгі операції історії (0.1.69): експорт Parquet на сотні файлів і
 // перезбірка датасету на 529 серій не вкладаються у 8 с — IPC падав за
@@ -54,8 +57,23 @@ const LONG_RUNNING_API_ROUTES = new Set([
 function isLongRunningApiRoute(route) {
   return LONG_RUNNING_API_ROUTES.has(String(route).split('?')[0]);
 }
+// 0.2.37: інтерактивні ринкові/прогнозні GET-и залежать від мережі Binance
+// або першого холодного читання великого журналу — 8 с їм мало під фоновим
+// прогоном. 30 с — маршрутно, не всім запитам підряд.
+const BACKEND_INTERACTIVE_TIMEOUT_MS = 30 * 1000;
+const INTERACTIVE_API_ROUTE_PREFIXES = [
+  '/api/market/prices',
+  '/api/market/candles/',
+  '/api/market/universe',
+  '/api/predictions/',
+];
 function apiTimeoutForRoute(route) {
-  return isLongRunningApiRoute(route) ? BACKEND_LONG_API_REQUEST_TIMEOUT_MS : BACKEND_API_REQUEST_TIMEOUT_MS;
+  if (isLongRunningApiRoute(route)) return BACKEND_LONG_API_REQUEST_TIMEOUT_MS;
+  const path = String(route).split('?')[0];
+  if (INTERACTIVE_API_ROUTE_PREFIXES.some(prefix => path.startsWith(prefix))) {
+    return BACKEND_INTERACTIVE_TIMEOUT_MS;
+  }
+  return BACKEND_API_REQUEST_TIMEOUT_MS;
 }
 function apiMaxResponseBytesForRoute(route) {
   return isLongRunningApiRoute(route) ? 16 * 1024 * 1024 : 524288;
@@ -554,13 +572,24 @@ async function callLocalBackend(event, route, options = {}) {
   const port = backendPort;
   const token = sessionToken;
   if (ownedChildHasExited(child) || !port || !token) throw new Error('Власний локальний backend наразі недоступний.');
-  const { statusCode, body } = await requestLocalBackend(port, route, {
-    headers: { 'x-session-token': token },
-    timeoutMs: apiTimeoutForRoute(route),
-    maxResponseBytes: apiMaxResponseBytesForRoute(route),
-    method: options.method ?? 'GET',
-    body: options.body,
-  });
+  const timeoutMs = apiTimeoutForRoute(route);
+  let statusCode, body;
+  try {
+    ({ statusCode, body } = await requestLocalBackend(port, route, {
+      headers: { 'x-session-token': token },
+      timeoutMs,
+      maxResponseBytes: apiMaxResponseBytesForRoute(route),
+      method: options.method ?? 'GET',
+      body: options.body,
+    }));
+  } catch (error) {
+    // 0.2.37: у журналі backend — який саме маршрут не встиг (раніше було
+    // видно лише загальний «market:get» без маршруту).
+    if (String(error?.message ?? '').includes('Час очікування')) {
+      logBackend(`Local backend timeout: route=${route} timeoutMs=${timeoutMs}`);
+    }
+    throw error;
+  }
   if (backend !== child || ownedChildHasExited(child) || backendPort !== port) throw new Error('Власний backend завершився під час запиту.');
   if (statusCode < 200 || statusCode >= 300) throw new Error(formatLocalApiError(statusCode, body));
   return body;

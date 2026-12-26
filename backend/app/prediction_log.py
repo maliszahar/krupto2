@@ -28,6 +28,7 @@ signal.
 """
 from __future__ import annotations
 
+import copy
 import json
 import math
 import os
@@ -133,6 +134,29 @@ class PredictionLogStore:
         self._cache_invalid: int = 0
         self._cache_valid: bool = False
         self._keys_cache: dict[tuple[str, str], set[tuple]] | None = None
+        # 0.2.37: кеш розпарсених записів і агрегатів за stat файлу. Раніше
+        # status/arena/list при КОЖНОМУ виклику перечитували весь журнал
+        # (парсинг + SHA-256 на запис) — на журналі після масового прогону
+        # це секунди під навантаженням, і оболонка рвала запити за 8 с
+        # («market:get» тайм-аути, heartbeat міг рестартувати backend
+        # просто під час прогону). Власна дозаписування подовжує кеш
+        # інкрементно; зовнішня зміна файлу ловиться зміною stat.
+        self._records_cache: list[dict] | None = None
+        self._agg_cache: dict = {}
+        self._agg_lock = threading.Lock()
+
+    def _agg_get(self, key, stat_key):
+        with self._agg_lock:
+            entry = self._agg_cache.get(key)
+            if entry is not None and entry[0] == stat_key:
+                return copy.deepcopy(entry[1])
+        return None
+
+    def _agg_put(self, key, stat_key, value) -> None:
+        if self._file_stat_key() != stat_key:
+            return  # файл змінився під час обчислення — не кешуємо застаріле
+        with self._agg_lock:
+            self._agg_cache[key] = (stat_key, copy.deepcopy(value))
 
     def _file_stat_key(self) -> tuple[int, int]:
         try:
@@ -148,11 +172,15 @@ class PredictionLogStore:
     def _read_records(self) -> tuple[list[dict], int]:
         """Valid records in order + count of damaged lines (full read)."""
         stat_key = self._file_stat_key()
+        if self._cache_valid and self._records_cache is not None \
+                and self._cache_stat == stat_key:
+            return list(self._records_cache), self._cache_invalid
         if stat_key == (-1, -1):
             self._cache_stat = stat_key
             self._cache_invalid = 0
             self._cache_valid = True
             self._keys_cache = {}
+            self._records_cache = []
             return [], 0
         records: list[dict] = []
         invalid = 0
@@ -193,7 +221,8 @@ class PredictionLogStore:
             self._cache_invalid = invalid
             self._cache_valid = True
             self._keys_cache = keys_cache
-        return records, invalid
+            self._records_cache = records
+        return list(records), invalid
 
     def _invalid_count(self) -> int:
         """Damaged-line count, from cache when the file is unchanged."""
@@ -229,6 +258,8 @@ class PredictionLogStore:
                         (stored.get("symbol"), stored.get("interval")), set()).add(
                         (stored.get("bar_index"), stored.get("horizon_bars"),
                          stored.get("strategy")))
+            if self._records_cache is not None:
+                self._records_cache.extend(stored_records)
             self._cache_stat = self._file_stat_key()
             self._cache_invalid = 0
             self._cache_valid = True
@@ -359,6 +390,17 @@ class PredictionLogStore:
         return sorted(seen)
 
     def per_symbol_stats(self) -> dict[str, dict]:
+        # 0.2.37: агрегати кешуються за stat файлу (див. _agg_get) — повторні
+        # виклики не перераховують журнал; власний append змінює stat.
+        stat_key = self._file_stat_key()
+        hit = self._agg_get("per_symbol", stat_key)
+        if hit is not None:
+            return hit
+        result = self._per_symbol_stats_from_records()
+        self._agg_put("per_symbol", stat_key, result)
+        return result
+
+    def _per_symbol_stats_from_records(self) -> dict[str, dict]:
         """Per-symbol prediction accounting for the coin statistics page (0.1.93).
 
         ``resolved`` counts every closed prediction; ``scored`` only those
@@ -429,6 +471,15 @@ class PredictionLogStore:
         return stats
 
     def per_model_stats(self) -> dict[str, dict]:
+        stat_key = self._file_stat_key()
+        hit = self._agg_get("per_model", stat_key)
+        if hit is not None:
+            return hit
+        result = self._per_model_stats_from_records()
+        self._agg_put("per_model", stat_key, result)
+        return result
+
+    def _per_model_stats_from_records(self) -> dict[str, dict]:
         """Per-strategy prediction accounting for the model arena (0.1.110).
 
         Same honesty rules as ``per_symbol_stats`` (FLAT resolves but does
@@ -499,6 +550,15 @@ class PredictionLogStore:
         return stats
 
     def latest_predictions(self) -> dict[tuple[str, str, int], dict]:
+        stat_key = self._file_stat_key()
+        hit = self._agg_get("latest", stat_key)
+        if hit is not None:
+            return hit
+        result = self._latest_predictions_from_records()
+        self._agg_put("latest", stat_key, result)
+        return result
+
+    def _latest_predictions_from_records(self) -> dict[tuple[str, str, int], dict]:
         """Newest prediction per (symbol, interval, horizon) — paper-cycle input (0.1.94).
 
         The background paper cycle (PAPER-001) trades only on these:
@@ -531,6 +591,15 @@ class PredictionLogStore:
         return latest
 
     def recent_predictions(self, limit: int = 100) -> dict:
+        stat_key = self._file_stat_key()
+        hit = self._agg_get(("recent", limit), stat_key)
+        if hit is not None:
+            return hit
+        result = self._recent_predictions_from_records(limit)
+        self._agg_put(("recent", limit), stat_key, result)
+        return result
+
+    def _recent_predictions_from_records(self, limit: int = 100) -> dict:
         """Newest per-bar predictions with outcomes merged (0.1.106).
 
         Each row merges the prediction with its resolution (if any):
@@ -657,6 +726,15 @@ class PredictionLogStore:
         }
 
     def status(self) -> dict:
+        stat_key = self._file_stat_key()
+        hit = self._agg_get("status", stat_key)
+        if hit is not None:
+            return hit
+        result = self._status_from_records()
+        self._agg_put("status", stat_key, result)
+        return result
+
+    def _status_from_records(self) -> dict:
         """Honest counts: predictions, still-pending ones, damaged lines."""
         with self._lock:
             records, invalid = self._read_records()

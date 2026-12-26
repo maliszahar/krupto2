@@ -22,7 +22,12 @@ test('candle HTTP operation budget is shorter than Electron IPC timeout', () => 
   const market = fs.readFileSync(new URL('../backend/app/market.py', import.meta.url), 'utf8');
   assert.match(main, /BACKEND_API_REQUEST_TIMEOUT_MS = 8000/);
   assert.match(main, /BACKEND_LONG_API_REQUEST_TIMEOUT_MS = 15 \* 60 \* 1000/);
-  assert.match(main, /timeoutMs: apiTimeoutForRoute\(route\)/);
+  assert.match(main, /timeoutMs: apiTimeoutForRoute\(route\)|timeoutMs,\n/);
+  // 0.2.37: інтерактивні маршрути — 30 с; heartbeat — 5 с (не рестартувати
+  // живий backend під фоновим прогоном).
+  assert.match(main, /BACKEND_INTERACTIVE_TIMEOUT_MS = 30 \* 1000/);
+  assert.match(main, /BACKEND_HEARTBEAT_TIMEOUT_MS = 5000/);
+  assert.match(main, /Local backend timeout: route=\$\{route\}/);
   assert.match(main, /'\/api\/history\/dataset'/);
   assert.match(main, /'\/api\/history\/parquet'/);
   // 0.2.29: статуси сховищ і самоперевірка при сотнях серій можуть іти

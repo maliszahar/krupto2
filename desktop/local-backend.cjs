@@ -59,7 +59,7 @@ function requestLocalBackend(port, route, { headers = {}, timeoutMs = 900, maxRe
         }
       });
     });
-    request.setTimeout(timeoutMs, () => request.destroy(new Error('Час очікування локального backend вичерпано.')));
+    request.setTimeout(timeoutMs, () => request.destroy(new Error(`Час очікування локального backend вичерпано (${route}, ${timeoutMs} мс).`)));
     request.once('error', error => finish(error));
     if (payload) request.write(payload);
     request.end();

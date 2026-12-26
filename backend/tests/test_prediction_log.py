@@ -162,6 +162,28 @@ def test_keys_cache_sees_external_append_and_tamper(tmp_path):
         store.append_many([_record(bar_index=13)])
 
 
+def test_stats_cache_reflects_own_append_and_external_damage(tmp_path):
+    # 0.2.37: агрегати/записи кешуються за stat файлу — власний append одразу
+    # видимий у статистиці (кеш подовжено + stat змінився), а зовнішнє
+    # сміття ламає кеш і чесно показується як invalid_lines.
+    store = PredictionLogStore(tmp_path)
+    store.append_many([_record(bar_index=20)])
+    first = store.per_model_stats()
+    assert first["logistic"]["scored"] == 1
+    # Мутація повернутого об'єкта не отруює кеш.
+    first["logistic"]["scored"] = 999
+    assert store.per_model_stats()["logistic"]["scored"] == 1
+    store.append_many([_record(bar_index=21)])
+    assert store.per_model_stats()["logistic"]["scored"] == 2
+    assert store.status()["count"] == 2
+    assert store.status()["invalid_lines"] == 0
+    with store.path.open("a", encoding="utf-8") as handle:
+        handle.write("{сміття\n")
+    refreshed = store.status()
+    assert refreshed["invalid_lines"] == 1
+    assert refreshed["count"] == 2
+
+
 def test_tampered_line_is_detected_and_blocks_append(tmp_path):
     store = PredictionLogStore(tmp_path)
     store.append_many([_record()])
