@@ -852,8 +852,8 @@ describe('0.1.62 topbar cleanup, sidebar settings/logs, auto dataset rebuild', (
     await act(async () => { logsButton.click(); });
     const area = container.querySelector<HTMLTextAreaElement>('.logs-text')!;
     expect(area).toBeTruthy();
-    expect(area.value).toContain('Версія: 0.2.22');
-    expect(container.querySelector('footer.footer')?.textContent).toContain('0.2.22'); // футер без застарілої 0.1.47
+    expect(area.value).toContain('Версія: 0.2.23');
+    expect(container.querySelector('footer.footer')?.textContent).toContain('0.2.23'); // футер без застарілої 0.1.47
     expect(area.value).toContain('Самоперевірка:');
     const copyButton = [...container.querySelectorAll<HTMLButtonElement>('button')]
       .find(button => button.textContent?.includes('Копіювати діагностику'))!;
@@ -1468,6 +1468,42 @@ describe('0.1.83 per-bar predictions (PRED-002 core)', () => {
     expect(container.textContent).toContain('записано 463 прогнозів у журнал по свічках');
     expect(container.textContent).toContain('влучень AI1 231 з 463 (49.89%)');
     expect(container.textContent).toContain('Запис у журнал прогнозів: №3');
+  });
+});
+
+
+describe('0.2.23 per-bar predictions for all coins (bulk)', () => {
+  it('runs per-bar predictions for every coin with >=300 candles on the interval', async () => {
+    localStorage.setItem('crypto-ai-scalper.workspace.v1', JSON.stringify({
+      symbol: 'BTCUSDT', interval: '1m', sidebarOpen: true, page: 'Навчання ШІ',
+    }));
+    mockedApi.historyDatasetStatus.mockResolvedValue({
+      datasets: [{dataset_id: 'abc', interval: '1m', as_of_ms: null, built_at: '2026-12-21T10:00:00Z', status: 'OK', series_count: 5, ok_count: 5, degraded_count: 0, invalid_count: 0, error_count: 0, total_rows: 10000, total_missing_steps: 0, total_feature_rows: 9900}],
+      count: 1,
+    } as never);
+    mockedApi.historyStatus.mockResolvedValue({
+      entries: [
+        {symbol: 'BTCUSDT', interval: '1m', candles: 1000},
+        {symbol: 'ETHUSDT', interval: '1m', candles: 500},
+        {symbol: 'SOLUSDT', interval: '1m', candles: 120},
+        {symbol: 'XRPUSDT', interval: '5m', candles: 900},
+      ],
+      total_bytes: 0, last_error: null,
+    } as never);
+    mockedApi.historyPerBarPredictions.mockImplementation(async (symbol: string) => ({
+      symbol, interval: '1m', mode: 'per_bar_predictions', strategy: 'logistic',
+      horizon_bars: 5, scored: 10, correct: 5, accuracy_pct: 50, brier_score: 0.25,
+      predictions_recorded: symbol === 'BTCUSDT' ? 30 : 12, journal: {seq: 9, record_id: 'x'},
+    } as never));
+    await renderApp();
+    const button = [...container.querySelectorAll<HTMLButtonElement>('button')]
+      .find(candidate => candidate.textContent?.includes('Прогнози по всіх монетах'))!;
+    await act(async () => { button.click(); });
+    expect(mockedApi.historyPerBarPredictions).toHaveBeenCalledTimes(2);
+    expect(mockedApi.historyPerBarPredictions).toHaveBeenCalledWith('BTCUSDT', '1m', 5);
+    expect(mockedApi.historyPerBarPredictions).toHaveBeenCalledWith('ETHUSDT', '1m', 5);
+    expect(container.textContent).toContain('Масовий прогін завершено: 2 монет');
+    expect(container.textContent).toContain('записано 42 прогнозів по свічках'); // 30 (BTC) + 12 (ETH) нових записів
   });
 });
 

@@ -7,7 +7,7 @@ import { api, candleSelectionMatches, fmt, type CandleSnapshot, type CoinStatist
 import { fmtPrice, formatReceivedTime, freshnessLabel, freshnessTitle, loadWorkspaceSettings, saveWorkspaceSettings, type WorkspaceSettings } from './lib/presentation';
 
 // Єдина версія інтерфейсу: футер колись лишився на 0.1.47, бо магія чисел не оновлювалася разом із бампами.
-const APP_VERSION = '0.2.22';
+const APP_VERSION = '0.2.23';
 const coins = [
   {symbol:'BTCUSDT', name:'Bitcoin', ticker:'BTC', color:'#f7931a', icon:'₿'},
   {symbol:'ETHUSDT', name:'Ethereum', ticker:'ETH', color:'#8b9eff', icon:'◆'},
@@ -91,6 +91,8 @@ export default function App() {
   const [autoBusy,setAutoBusy]=useState(false);
   const [baselinesBusy,setBaselinesBusy]=useState(false);
   const [perBarBusy,setPerBarBusy]=useState(false);
+  const [perBarAllBusy,setPerBarAllBusy]=useState(false);
+  const perBarAllCancelRef=useRef(false);
   const [liveBusy,setLiveBusy]=useState(false);
   const [backtestBusy,setBacktestBusy]=useState(false);
   // BACKTEST-001 (0.1.104): вибір стратегії правила та виду моделі бектесту.
@@ -330,6 +332,36 @@ export default function App() {
     }catch(cause){
       setHistoryNote(cause instanceof Error&&cause.message?cause.message:'Не вдалося записати прогнози по свічках. Спершу експортуйте історію в Parquet і зберіть датасет.');
     }finally{setPerBarBusy(false)}
+  };
+  const collectPerBarPredictionsAll=async()=>{
+    const histInterval=HISTORY_INTERVALS.includes(interval)?interval:'1m';
+    setPerBarAllBusy(true); perBarAllCancelRef.current=false; setHistoryNote(null);
+    try{
+      const hist=await api.historyStatus(); setHistory(hist);
+      const symbols=[...new Set(hist.entries.filter(entry=>entry.interval===histInterval&&entry.candles>=300).map(entry=>entry.symbol))].sort();
+      if(!symbols.length){
+        setHistoryNote(`Немає монет із щонайменше 300 свічок на інтервалі ${histInterval}: спершу зберіть історію в «Стан системи» («Історія основних 5 монет» або «Історія всього універсу») та експортуйте в Parquet.`);
+        return;
+      }
+      let done=0; let recorded=0; const failed:string[]=[];
+      for(const symbol of symbols){
+        if(perBarAllCancelRef.current) break;
+        try{
+          const data=await api.historyPerBarPredictions(symbol,histInterval,5);
+          recorded+=data.predictions_recorded??0;
+        }catch{failed.push(symbol);}
+        done++;
+        setHistoryNote(`Прогнози по всіх монетах (${histInterval}): ${done}/${symbols.length} монет — записано нових прогнозів: ${recorded}${failed.length?` · пропущено ${failed.length}`:''}…`);
+      }
+      if(perBarAllCancelRef.current){
+        setHistoryNote(`Масовий прогін зупинено вручну на монеті ${done}/${symbols.length}: записано нових прогнозів ${recorded}. Повторний запуск безпечний — уже записані прогнози не дублюються.`);
+      }else{
+        setHistoryNote(`Масовий прогін завершено: ${done} монет, записано ${recorded} прогнозів по свічках (AI1 logistic, AI2 forest, AI3 k-NN — окремі записи кожної моделі)${failed.length?`; пропущено ${failed.length}: ${failed.slice(0,8).join(', ')}${failed.length>8?'…':''}`:''}. Це перевірки на закритих свічках, не сигнали; арена моделей оновлена під цим блоком.`);
+      }
+      void loadPredictionJournal();
+    }catch(cause){
+      setHistoryNote(cause instanceof Error&&cause.message?cause.message:'Не вдалося запустити масовий прогін прогнозів по свічках.');
+    }finally{setPerBarAllBusy(false)}
   };
   const collectLivePredictions=async(fromHistory=false)=>{
     setLiveBusy(true);setHistoryNote(null);
@@ -746,7 +778,7 @@ export default function App() {
         <button type="button" onClick={()=>void collectHorizonComparison()} disabled={!guideDatasetReady||wfBusy}>{wfBusy?'Порівнюємо…':`Порівняти горизонти ${activeSymbol}`}</button>
         <button type="button" onClick={()=>void collectTripleBarrier()} disabled={!guideDatasetReady||wfBusy}>{wfBusy?'Міряємо…':`Мітки triple-barrier ${activeSymbol}`}</button>
         <button type="button" onClick={()=>void collectTripleBarrierModel()} disabled={!guideDatasetReady||wfBusy} title="Модель вчиться передбачати самі мітки: що швидше настане після свічки — тейк чи стоп">{wfBusy?'Міряємо…':`Модель міток ${activeSymbol}`}</button>
-        <button type="button" onClick={()=>void collectPerBarPredictions()} disabled={!guideDatasetReady||perBarBusy}>{perBarBusy?'Пишемо прогнози…':`Прогнози по свічках ${activeSymbol}`}</button>
+        <button type="button" onClick={()=>void collectPerBarPredictions()} disabled={!guideDatasetReady||perBarBusy||perBarAllBusy}>{perBarBusy?'Пишемо прогнози…':`Прогнози по свічках ${activeSymbol}`}</button><button type="button" onClick={()=>void collectPerBarPredictionsAll()} disabled={!guideDatasetReady||perBarBusy||perBarAllBusy} title="PRED-002 масовий прогін: прогнози по свічках (AI1+AI2+AI3) для всіх монет із щонайменше 300 свічок на поточному інтервалі; прогрес — у ноті нижче, повторний запуск не дублює записи">{perBarAllBusy?'Рахуємо по всіх монетах…':'Прогнози по всіх монетах'}</button>{perBarAllBusy&&<button type="button" onClick={()=>{perBarAllCancelRef.current=true}}>Зупинити масовий прогін</button>}
         <button type="button" onClick={()=>void collectLivePredictions()} disabled={!guideDatasetReady||liveBusy}>{liveBusy?'Пишемо прогнози…':`Live-прогнози ${activeSymbol}`}</button>
         <button type="button" onClick={()=>void collectLivePredictions(true)} disabled={!trainingLiveReady||liveBusy} title="Прогнози для найновіших свічок напряму з історії, без Parquet і датасету">{liveBusy?'Пишемо прогнози…':`Live з історії ${activeSymbol}`}</button>
         <label>Стратегія бектесту <select aria-label="Стратегія бектесту" value={backtestStrategy} onChange={event=>setBacktestStrategy(event.target.value)}><option value="momentum">momentum (рух за 5 свічок)</option><option value="mean_reversion">mean_reversion (проти руху)</option><option value="rsi_rule">rsi_rule (RSI + знак ret_1)</option></select></label>
