@@ -43,6 +43,11 @@ def _prediction(**overrides):
         "app_version": "0.1.94",
     }
     record.update(overrides)
+    # RA-11: різні bar_index — різні свічки (час відкриття за індексом,
+    # дефолтний бар 10 лишається на 600_000).
+    if "bar_open_time_ms" not in overrides and isinstance(record.get("bar_index"), int) \
+            and not isinstance(record.get("bar_index"), bool):
+        record["bar_open_time_ms"] = 600_000 + (record["bar_index"] - 10) * 60_000
     return record
 
 

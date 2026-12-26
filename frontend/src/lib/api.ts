@@ -762,6 +762,10 @@ export type TripleBarrierModelReport = {
   labeled_rows: number;
   counts: Record<string, number>;
   model_rows: number;
+  // RA-22 (0.2.51): частка «вирішальних» барів, на яких порахована точність.
+  decisive_rows?: number;
+  decisive_share_pct?: number | null;
+  accuracy_scope_note?: string;
   excluded_timeout_rows: number;
   excluded_ambiguous_rows: number;
   train_rows: number;

@@ -4,6 +4,21 @@
 
 
 
+## 0.2.51 — RA-11…RA-22: межі журналів, персистентні стани ордерів, чесні превʼю та live-тренування
+
+- RA-11 (prediction_log): дедуп під `_lock` у `_append_bodies` за RA-10-ключем проти кешу та всередині батчу; резолюції поза дедупом (їхній гард — resolved_ids).
+- RA-12 (main): protective stop відхиляє COST/MIXED базис капіталу — 403 EQUITY_UNVERIFIED, дзеркально до входів.
+- RA-14 (main/tests): `system_status` деградує поштучно + `_safe_disk_usage` на батьківський том; parquet-auto фікстура на monotonic-відносному часі.
+- RA-15 (matrix/checker): рівно 5 комірок на рядок валідатора; злито ML-004/CAL-001/AI-001/STAT-003; освіжено докази TEST-001/STOR-001/WALLET-001/BINANCE-001.
+- RA-16 (prediction_journal/prediction_log): `prev_fingerprint` ланцюг у записах; сайдкар v4 (`chain_head` + `sidecar_sha256` від вмісту, хвіст журналу читається дешево); legacy записи без поля читаються.
+- RA-17 (main/execution): `order_states.json` — знімок реєстру на кожній реєстрації/переході, відновлення при читанні; CLOSE_ALL через `_execute_sell`.
+- RA-18 (main/frontend): `entry_preview_codes/reasons/note/partial` у risk status; COST/MIXED → превʼю False EQUITY_UNVERIFIED; UI — одна пігулка `riskBlockers(risk)` + нота частковості.
+- RA-19 (baselines/backtest): `_load_parquet_columns_checked` + `validate_columns` (INVALID → BaselineError з причинами; DEGRADED → `data_quality` у звітах ML і бектесту; AI5-helper INVALID → `multi_helper_warning`).
+- RA-20 (backtest/journal): `arithmetic: float64` + `precision_note` у звітах і записі журналу; тест float64 vs Decimal у допуску 1 цента.
+- RA-21 (baselines/main): live train = усі розмічені мінус horizon-хвіст; `train_policy`/`model_trained_through_open_time_ms`; summary циклу + `skipped/deferred/failed`, `_live_cycle_last_summary` → `live_cycle` у predictions status.
+- RA-22 (baselines/journal/frontend): `decisive_rows`/`decisive_share_pct`/`accuracy_scope_note` поруч із точністю моделі міток; UI-нота називає частку вирішальних барів.
+- Тести: Python 619, Vitest 128, Node-security 35, typecheck/build OK, матриця валідна (101 ID).
+
 ## 0.2.50 — RA-05…RA-10: чесне виконання (плани, гейти, фільтри) і часова ідентичність прогнозів
 
 - RA-05 (main): `_execute_buy` переплановує під `_buy_lock` після recovery-гейту (свіжі ціни + книга); свіжий стоп ≥ ціни виконання → 422; ідемпотентний replay гард стопа не блокує.
