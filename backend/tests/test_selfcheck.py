@@ -345,3 +345,18 @@ def test_selfcheck_unavailable_skipped_pair_is_not_actionable(tmp_path):
     assert "Пари без історії на Binance автоматично пропускаються" in detail
     assert "SNDKBUSDT" in detail
     assert "виключено без Parquet" not in detail
+
+
+def test_prices_check_error_detail_includes_cache_counts():
+    # 0.2.45: помилка цін чесно показує теплий/застарілий кеш — відрізняє
+    # короткочасний стартовий сплеск від довгої відсутності котирувань.
+    from backend.app.selfcheck import _prices_check
+
+    class _Market:
+        def status(self):
+            return {"connection": "DISCONNECTED", "quotes_received": 0, "quotes_total": 5,
+                    "quotes_cached": 3, "quotes_stale": 2}
+
+    check = _prices_check(_Market())
+    assert check["status"] == "error"
+    assert "У кеші свіжих котирувань: 3 монет, застарілих: 2" in check["detail"]

@@ -75,6 +75,7 @@ class _FileIndex:
 
 
 _UNAVAILABLE_TTL_MS = 7 * 24 * 3600 * 1000  # 7 днів
+_UNAVAILABLE_FAILURE_THRESHOLD = 6  # 0.2.45: стабільних відмов backfill до позначки
 
 class HistoryStore:
     def __init__(self, data_dir: str | Path, *, disk_limit_bytes: int = DEFAULT_DISK_LIMIT_BYTES) -> None:
@@ -132,7 +133,7 @@ class HistoryStore:
     def _load_unavailable(self) -> dict:
         if self._unavailable_cache is not None:
             return self._unavailable_cache
-        data: dict = {"pairs": {}}
+        data: dict = {"pairs": {}, "failures": {}}
         path = self._unavailable_path()
         if path.exists():
             try:
@@ -140,7 +141,9 @@ class HistoryStore:
                 if isinstance(raw, dict) and isinstance(raw.get("pairs"), dict):
                     data = raw
             except (ValueError, OSError):
-                data = {"pairs": {}}  # битий сайдкар не блокує історію
+                data = {"pairs": {}, "failures": {}}  # битий сайдкар не блокує історію
+        if not isinstance(data.get("failures"), dict):
+            data["failures"] = {}
         self._unavailable_cache = data
         return data
 
@@ -166,6 +169,14 @@ class HistoryStore:
                     kept[key] = entry
                 else:
                     changed = True
+            failures_kept = {
+                key: entry for key, entry in (data.get("failures") or {}).items()
+                if isinstance(entry, dict) and isinstance(entry.get("last_ms"), int)
+                and now_ms - entry["last_ms"] <= _UNAVAILABLE_TTL_MS
+            }
+            if failures_kept != (data.get("failures") or {}):
+                data["failures"] = failures_kept
+                changed = True
             if changed:
                 data["pairs"] = kept
                 self._save_unavailable()
@@ -176,6 +187,42 @@ class HistoryStore:
                     result[symbol] = str(
                         entry.get("reason") or "Binance не віддає історію цієї пари.")
             return result
+
+    def note_backfill_failure(self, symbol: str, interval: str, reason: str,
+                              now_ms: int | None = None) -> bool:
+        """0.2.45: стабільні (не мережеві) відмови backfill для пари рахуємо;
+        після порогу пару позначаємо unavailable. True = щойно позначено.
+
+        Закриває випадки, де Binance відмовляє нестабільною формою помилки
+        (не 400/−1121 і не 451): пара не лишається вічно в failed, але й
+        тимчасові мережеві збої сюди не рахуються (їх не викликають)."""
+        if now_ms is None:
+            now_ms = int(time.time() * 1000)
+        with self._lock:
+            data = self._load_unavailable()
+            failures = data.setdefault("failures", {})
+            key = f"{symbol}|{interval}"
+            entry = failures.get(key) or {"count": 0}
+            entry["count"] = int(entry.get("count") or 0) + 1
+            entry["reason"] = reason
+            entry["last_ms"] = now_ms
+            failures[key] = entry
+            if entry["count"] >= _UNAVAILABLE_FAILURE_THRESHOLD:
+                data["pairs"][key] = {"marked_at_ms": now_ms, "reason": reason}
+                del failures[key]
+                self._save_unavailable()
+                return True
+            self._save_unavailable()
+            return False
+
+    def clear_backfill_failures(self, symbol: str, interval: str) -> None:
+        with self._lock:
+            data = self._load_unavailable()
+            failures = data.get("failures") or {}
+            key = f"{symbol}|{interval}"
+            if key in failures:
+                del failures[key]
+                self._save_unavailable()
 
     def mark_unavailable(self, symbol: str, interval: str, reason: str,
                          now_ms: int | None = None) -> None:

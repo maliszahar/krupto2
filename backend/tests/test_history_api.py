@@ -9,7 +9,7 @@ from httpx import ASGITransport, AsyncClient
 
 from backend.app import main as main_module
 from backend.app.main import app
-from backend.app.market import BinanceRateLimitError
+from backend.app.market import BinanceAPIError, BinanceRateLimitError
 
 AUTH = {"x-session-token": "test-secret"}
 STEP = 60_000
@@ -50,6 +50,8 @@ def history_client(tmp_path, monkeypatch):
                 response=httpx.Response(
                     400, request=request,
                     json={"code": -1121, "msg": "Invalid symbol."}))
+        if symbol in state.get("bad_payload", set()):
+            raise BinanceAPIError("Binance повернув некоректний набір свічок.")
         if symbol in state.get("flaky", set()):
             raise httpx.ConnectError(
                 "мережа впала", request=httpx.Request("GET", "http://test"))
@@ -331,3 +333,53 @@ def test_unavailable_pairs_expire_after_ttl(tmp_path):
     assert store.unavailable_pairs("1h", now_ms=1_000_000) == {"SNDKBUSDT": "немає споту"}
     assert store.unavailable_pairs("1m", now_ms=1_000_000) == {}
     assert store.unavailable_pairs("1h", now_ms=1_000_000 + _UNAVAILABLE_TTL_MS + 1) == {}
+
+
+def test_backfill_repeated_bad_payload_eventually_unavailable(history_client):
+    # 0.2.45: стабільні некоректні відповіді для пари рахуються; після порогу
+    # пара пропускається без запитів, як і прямі unavailable-відмови.
+    from backend.app.history import _UNAVAILABLE_FAILURE_THRESHOLD
+    state, call = history_client
+    for sym in ("BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT"):
+        state["pages"][sym] = [_raw_candle(BASE)]
+    state["bad_payload"] = {"XRPUSDT"}
+    for _ in range(_UNAVAILABLE_FAILURE_THRESHOLD):
+        (response,) = call([_backfill(symbol="ALL")])
+        body = response.json()
+        assert [item["symbol"] for item in body["failed"]] == ["XRPUSDT"]
+        assert body["skipped_unavailable"] == []
+    attempts = len([s for s, _ in state["starts"] if s == "XRPUSDT"])
+    assert attempts == _UNAVAILABLE_FAILURE_THRESHOLD
+    (response,) = call([_backfill(symbol="ALL")])
+    body = response.json()
+    assert [item["symbol"] for item in body["skipped_unavailable"]] == ["XRPUSDT"]
+    assert body["failed"] == []
+    # більше без запитів до Binance для цієї пари
+    assert len([s for s, _ in state["starts"] if s == "XRPUSDT"]) == attempts
+
+
+def test_backfill_network_errors_never_mark_unavailable(history_client):
+    # 0.2.45: мережеві збої не рахуються до unavailable — пара пробується далі.
+    from backend.app.history import _UNAVAILABLE_FAILURE_THRESHOLD
+    state, call = history_client
+    for sym in ("BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT"):
+        state["pages"][sym] = [_raw_candle(BASE)]
+    state["flaky"] = {"XRPUSDT"}
+    for _ in range(_UNAVAILABLE_FAILURE_THRESHOLD + 1):
+        (response,) = call([_backfill(symbol="ALL")])
+        body = response.json()
+        assert [item["symbol"] for item in body["failed"]] == ["XRPUSDT"]
+        assert body["skipped_unavailable"] == []
+
+
+def test_backfill_failure_counter_marks_after_threshold_and_clears(tmp_path):
+    from backend.app.history import HistoryStore, _UNAVAILABLE_FAILURE_THRESHOLD
+    store = HistoryStore(tmp_path)
+    for _ in range(_UNAVAILABLE_FAILURE_THRESHOLD - 1):
+        assert store.note_backfill_failure("SNDKBUSDT", "1m", "бита відповідь", now_ms=1000) is False
+    assert store.unavailable_pairs("1m", now_ms=1000) == {}
+    store.clear_backfill_failures("SNDKBUSDT", "1m")  # успішний добір скидає рахунок
+    for _ in range(_UNAVAILABLE_FAILURE_THRESHOLD - 1):
+        assert store.note_backfill_failure("SNDKBUSDT", "1m", "бита відповідь", now_ms=1000) is False
+    assert store.note_backfill_failure("SNDKBUSDT", "1m", "бита відповідь", now_ms=1000) is True
+    assert store.unavailable_pairs("1m", now_ms=1000) == {"SNDKBUSDT": "бита відповідь"}

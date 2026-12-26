@@ -215,7 +215,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         await service.client.close()
 
 
-app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.2.44", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.2.45", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
 logger = logging.getLogger(__name__)
 
@@ -3570,6 +3570,9 @@ async def history_backfill(payload: HistoryBackfillRequest):
                 await asyncio.sleep(0.3)
             try:
                 result = await _backfill_symbol(store, target, interval)
+                if not result.get("no_history"):
+                    # 0.2.45: успіх скидає лічильник стабільних відмов пари
+                    await asyncio.to_thread(store.clear_backfill_failures, target, interval)
                 if result.get("no_history"):
                     # 0.2.41: Binance не віддав жодної свічки — позначаємо
                     # пару недоступною, щоб автоматика не пробувала її вічно.
@@ -3589,6 +3592,14 @@ async def history_backfill(payload: HistoryBackfillRequest):
             except httpx.HTTPStatusError as exc:
                 reason = _history_unavailable_reason(exc)
                 if reason is None:
+                    # 0.2.45: клієнтські HTTP-відмови (4xx, крім 429 вище) для
+                    # цієї пари рахуємо до порогу unavailable; 5xx і мережу —
+                    # ні, то тимчасово.
+                    status_code = exc.response.status_code if exc.response is not None else None
+                    if status_code is not None and 400 <= status_code < 500:
+                        await asyncio.to_thread(
+                            store.note_backfill_failure, target, interval,
+                            "Binance стабільно відхиляє запит для цієї пари.")
                     if symbol != "ALL":
                         raise HTTPException(
                             status_code=503,
@@ -3610,7 +3621,13 @@ async def history_backfill(payload: HistoryBackfillRequest):
                         }
             except (HistoryError, OSError) as exc:
                 raise HTTPException(status_code=503, detail=str(exc)) from exc
-            except (httpx.HTTPError, BinanceAPIError, KeyError, TypeError, ValueError):
+            except (httpx.HTTPError, BinanceAPIError, KeyError, TypeError, ValueError) as exc:
+                # 0.2.45: некоректні відповіді Binance для цієї пари (не
+                # мережа) рахуємо до порогу unavailable.
+                if isinstance(exc, BinanceAPIError):
+                    await asyncio.to_thread(
+                        store.note_backfill_failure, target, interval,
+                        "Binance стабільно повертає некоректну відповідь для цієї пари.")
                 if symbol != "ALL":
                     raise HTTPException(
                         status_code=503,

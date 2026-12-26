@@ -4,6 +4,11 @@
 
 
 
+## 0.2.45 — лічильник стабільних відмов backfill до unavailable
+
+- history: failures у unavailable.json (поріг 6, TTL-протухання) note_backfill_failure/clear_backfill_failures; main: BinanceAPIError та HTTP 4xx (без 429) рахуються, успіх скидає; мережа/5xx — ні.
+- selfcheck _prices_check: помилка цін доповнена кеш-лічильниками (quotes_cached/quotes_stale) і приміткою про стартовий сплеск.
+
 ## 0.2.44 — автозапуск тренування без голодіння графіка
 
 - App launch-training: старт після 20 с (із повторною status-перевіркою), паузи 5 с між інтервалами.
