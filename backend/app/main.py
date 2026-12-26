@@ -1885,6 +1885,25 @@ async def recovery_reconcile(payload: dict | None = None):
     return await asyncio.to_thread(_run_reconciliation)
 
 
+def _planned_stop_risk(plan: dict, amount: Decimal, top_price: Decimal,
+                       stop_loss: Decimal | None) -> Decimal | None:
+    """RA-06 (0.2.50): ризик стопа від ЗАПЛАНОВАНОЇ ціни виконання.
+
+    Кількість і середня ціна беруться після book-walk плану: на тонкій
+    книзі середня гірша за топ, і чесний ризик — qty × (avg − stop).
+    Топ-цінна оцінка занижувала його до ×2 саме на вузьких стопах
+    (10000 USDT, топ 100, стоп 99, avg 101: було 100, насправді 197.8).
+    Fallback без книги (top-price): колишня топ-оцінка.
+    """
+    if stop_loss is None:
+        return None
+    avg = plan.get("avg_price")
+    quantity = plan.get("filled_quantity")
+    if avg is None or quantity is None:
+        return (amount / top_price) * (top_price - stop_loss)
+    return quantity * (avg - stop_loss)
+
+
 async def _execute_buy(symbol: str, amount: Decimal, key: str, *,
                        stop_loss: Decimal | None = None,
                        take_profit: Decimal | None = None) -> dict:
@@ -1910,9 +1929,6 @@ async def _execute_buy(symbol: str, amount: Decimal, key: str, *,
                 status_code=422,
                 detail=f"Тейк-профіт ({format(take_profit, 'f')}) має бути вищим за ціну купівлі ({format(price, 'f')}).",
             )
-        # Оцінка ризику для ліміту 0.5%: кількість без урахування комісії —
-        # навмисно трохи консервативна (верхня межа) оцінка до виконання.
-        proposed_risk = (amount / price) * (price - stop_loss) if stop_loss is not None else None
         _rate = _simulation_fee_policy().rate_for(Liquidity.TAKER)
         _plan = await _plan_execution(
             symbol, "BUY", top_price=price,
@@ -1937,6 +1953,38 @@ async def _execute_buy(symbol: str, amount: Decimal, key: str, *,
             # REC-001 (0.2.15): після аварійного відновлення нові входи чекають
             # чистої звірки — раніше за ризик-гейт, щоб блок було видно одразу.
             _enforce_recovery_gate()
+            # RA-05 (0.2.50): план перераховується ПІД локом безпосередньо
+            # перед виконанням. Первинний план здобуто до гейтів, а гейт —
+            # це секунди мережних запитів; без перепланування в ledger
+            # лягала б середня ціна книги, якої на ринку вже немає.
+            price, _bid_now, _ask_now = await _fresh_execution_prices(symbol, "BUY")
+            _plan = await _plan_execution(
+                symbol, "BUY", top_price=price,
+                want_notional=amount / (Decimal(1) + _rate))
+            _exec_price = _plan["avg_price"]
+            _spend = amount
+            if _plan["mode"] == "book-walk" and _plan["partial"]:
+                _spend = _plan["filled_notional"] * (Decimal(1) + _rate)
+            order.execution_mode = _plan["mode"]
+            order.impact_bps = _plan["impact_bps"]
+            # Ідемпотентний replay не є новим входом: свіжий план его не
+            # стосується, гаманець поверне оригінальну угоду. RA-07 звірить
+            # параметри запиту окремо; тут лише не блокуємо replay свіжим
+            # стоп-ціновим гардом нижче.
+            try:
+                _is_replay = wallet.lookup_trade(key, "PAPER_BUY") is not None
+            except WalletError:
+                _is_replay = False
+            if stop_loss is not None and not _is_replay and _exec_price <= stop_loss:
+                raise HTTPException(
+                    status_code=422,
+                    detail=(f"Стоп-лос ({format(stop_loss, 'f')}) уже на рівні або вище "
+                            f"свіжої ціни виконання ({format(_exec_price, 'f')}); "
+                            "купівлю скасовано, бо ринок змінився під час перевірок ризику."),
+                )
+            # RA-06 (0.2.50): ризик стопа для ліміту 0.5% — від запланованої
+            # середньої ціни та кількості після book-walk, не від топ-ціни.
+            proposed_risk = _planned_stop_risk(_plan, amount, price, stop_loss)
             # Stage 06: модуль ризиків може заблокувати НОВИЙ вхід (403).
             # Продажі цим шлюзом не проходять — захисні виходи доступні завжди.
             await _enforce_risk_gate(symbol, amount, key, proposed_risk_usdt=proposed_risk)

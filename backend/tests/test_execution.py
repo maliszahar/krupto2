@@ -335,3 +335,42 @@ def test_protective_cancel_second_time_is_safe_noop(execution_client):
     ])
     assert first.json()["removed"] is True
     assert second.status_code == 200 and second.json()["removed"] is False
+
+
+def test_buy_replans_under_lock_with_fresh_book(execution_client, monkeypatch):
+    # RA-05 (0.2.50): первинний план бачить стару книгу (avg = топ), гейт
+    # займає час — до виконання книга гіршає. У ledger має лягти СВІЖA
+    # середня ціна з перепланування під локом, а не застаріла первинна.
+    _state, call = execution_client
+    calls = {"depth": 0}
+
+    async def flipping_depth(symbol, limit=20):
+        calls["depth"] += 1
+        if calls["depth"] == 1:
+            return {"asks": [["100000", "1"]], "bids": []}  # застаріла книга
+        return {"asks": [["101000", "1"]], "bids": []}       # свіжа книга
+
+    monkeypatch.setattr(main_module.service, "depth", flipping_depth)
+    _c, bought = call([_init(), _buy(key="ra05-buy")])
+    assert bought.status_code == 200, bought.text
+    payload = bought.json()
+    assert payload["price"] == "101000.00000000"
+    assert payload["execution"]["avg_price"] == "101000.00000000"
+    assert calls["depth"] >= 2  # первинний план + переплан під локом
+
+
+def test_stop_risk_gate_uses_planned_avg_price(execution_client):
+    # RA-06 (0.2.50): amount=10000, топ=100, стоп=99, книга дає avg=101.
+    # Топ-оцінка ризику була б 100; чесна — qty×(101−99) ≈ 197.8.
+    # Капітал 30000 → ліміт 0.5% = 150: гейт має заблокувати (403).
+    state, call = execution_client
+    state["ticker"] = {**FRESH, "bid": "99.5", "ask": "100"}
+    state["depth"] = {"asks": [["101", "1000"]], "bids": [["99.5", "1000"]]}
+    (init_result,) = call([("POST", "/api/wallet/initialize",
+                            {"headers": AUTH, "json": {"amount_usdt": "30000"}})])
+    assert init_result.status_code == 200, init_result.text
+    (result,) = call([_buy(key="ra06-buy", amount_usdt="10000", stop_loss_price="99")])
+    assert result.status_code == 403, result.text
+    assert "RISK_PER_TRADE" in result.text
+    (status,) = call([("GET", "/api/wallet/status", {"headers": AUTH})])
+    assert status.json()["positions"] == []  # купівлю не виконано
