@@ -44,7 +44,7 @@
 
 | ID | Пріоритет / етап | Критерій приймання | Статус | Доказ / обмеження |
 |---|---|---|---|---|
-| RES-001 | P0 / 01 | Профілі CPU/RAM/GPU з пріоритетами завдань | NOT_STARTED | До ресурсних worker-ів |
+| RES-001 | P0 / 01 | Профілі CPU/RAM/GPU з пріоритетами завдань | TESTED | `backend/app/resources.py` + гейт у `main.py` (0.2.16): профілі eco/balanced/full (воркери 1/2/4, резерв RAM 25/12/5%), авто-підбір за ядрами×RAM, RAM-guard 409 `[RESOURCE_GUARD]` перед стартом важкої задачі, інтерактивні шляхи без гейта; GPU чесно monitor-only; `backend/tests/test_resources.py` |
 | STOR-001 | P0 / 07 | Бюджет диска, вільний резерв, захист фінансових даних | IN_PROGRESS | Бюджет 512 МБ (історія+Parquet) і ротація снепшотів журналу (0.1.40) є; політики вільного резерву диска та очищення ще немає — чесно IN_PROGRESS |
 | TIME-001 | P0 / 07,10 | `event_time`, `available_at`, UTC та no-lookahead | IN_PROGRESS | received_at=available_at в історії/датасеті, причинні ознаки, серверний час у графіку й доборі (AUD-06, 0.1.40); локальний receive-час у JSONL лишається — повна серверна шкала попереду |
 | INSTRUMENT-001 | P0 / 07 | Point-in-time реєстр лістингів/делістингів/фільтрів | NOT_STARTED | — |
@@ -118,5 +118,5 @@
 Підсумок нижче генерується та перевіряється `scripts/check_requirements.py`; не редагуйте його вручну.
 
 <!-- generated-requirements-summary:start -->
-**Згенеровано перевіркою:** 101 унікальних ID. IMPLEMENTED 16; TESTED 38; IN_PROGRESS 18; NOT_STARTED 5; DEFERRED 20; BLOCKED 2; VERIFIED 2.
+**Згенеровано перевіркою:** 101 унікальних ID. IMPLEMENTED 16; TESTED 39; IN_PROGRESS 18; NOT_STARTED 4; DEFERRED 20; BLOCKED 2; VERIFIED 2.
 <!-- generated-requirements-summary:end -->

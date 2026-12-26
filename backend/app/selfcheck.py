@@ -216,7 +216,8 @@ def _dataset_check(dataset_store) -> dict:
 
 
 async def build_selfcheck(*, market_service, wallet, history_store, parquet_store,
-                          data_dir, dataset_store=None, recovery_state=None) -> dict:
+                          data_dir, dataset_store=None, recovery_state=None,
+                          resources_state=None) -> dict:
     """Run all checks; the report itself never raises for a failed check."""
     checks: list[dict] = []
 
@@ -251,6 +252,22 @@ async def build_selfcheck(*, market_service, wallet, history_store, parquet_stor
             checks.append(_check(
                 "recovery", "Звірка після відновлення", "ok",
                 "Сховища узгоджені, нові входи дозволено."))
+    if resources_state is not None:  # RES-001 (0.2.16)
+        label = str(resources_state.get("label_uk") or resources_state.get("profile") or "—")
+        workers = resources_state.get("background_workers")
+        reserve = resources_state.get("ram_reserve_gb")
+        available = resources_state.get("ram_available_gb")
+        if resources_state.get("blocked"):
+            checks.append(_check(
+                "resources", "Ресурсний профіль", "warn",
+                f"Профіль «{label}»: вільно {available} ГБ, резерв {reserve} ГБ — "
+                "важкі задачі зараз зупиняться RAM-guardʼом.",
+                "Звільніть памʼять або оберіть легший профіль у «Стан системи»."))
+        else:
+            checks.append(_check(
+                "resources", "Ресурсний профіль", "ok",
+                f"Профіль «{label}»: важкі задачі паралельно — {workers}, "
+                f"резерв памʼяті {reserve} ГБ (вільно {available} ГБ)."))
     if dataset_store is not None:
         checks.append(_dataset_check(dataset_store))
     checks.append(_disk_check(Path(data_dir)))

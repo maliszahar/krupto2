@@ -11,6 +11,7 @@ const ALLOWED_API_ROUTES = [
   /^\/api\/health$/,
   /^\/api\/system\/status$/,
   /^\/api\/system\/selfcheck$/,
+  /^\/api\/system\/resources$/, // RES-001 (0.2.16): профіль ресурсів і стан гейта
   /^\/api\/market\/symbols$/,
   /^\/api\/market\/status$/,
   /^\/api\/market\/prices$/,
@@ -57,6 +58,7 @@ const ALLOWED_POST_API_ROUTES = [
   /^\/api\/paper-cycle\/settings$/, // PAPER-001 (0.1.94)
   /^\/api\/paper-cycle\/run-once$/,
   /^\/api\/recovery\/reconcile$/, // REC-001 (0.2.15): повторна звірка (порожнє тіло)
+  /^\/api\/system\/resources\/settings$/, // RES-001 (0.2.16): вибір ресурсного профілю
 ];
 
 const RISK_EMERGENCY_ACTIONS = new Set([
@@ -259,6 +261,15 @@ function isAllowedRecoveryPostBody(route, body) {
   return Object.keys(body).length === 0;
 }
 
+// Тіло ресурсного профілю (RES-001, 0.2.16): лише {profile: eco|balanced|full}.
+const RESOURCE_PROFILES = new Set(['eco', 'balanced', 'full']);
+function isAllowedResourcesPostBody(route, body) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return false;
+  if (route !== '/api/system/resources/settings') return false;
+  const keys = Object.keys(body);
+  return keys.length === 1 && keys[0] === 'profile' && RESOURCE_PROFILES.has(body.profile);
+}
+
 function isAllowedPostApiRoute(route) {
   return isAllowedApiRoute(route, 'POST');
 }
@@ -349,4 +360,4 @@ function restartDelayMs(attemptIndex) {
   return Math.min(16000, 1000 * (2 ** attemptIndex));
 }
 
-module.exports = { isAllowedApiRoute, isAllowedPostApiRoute, isAllowedWalletPostBody, isAllowedRiskPostBody, isAllowedProtectivePostBody, isAllowedHistoryPostBody, isAllowedPaperCyclePostBody, isAllowedRecoveryPostBody, isAllowedNavigation, restartDelayMs, buildDevelopmentCsp, parseUvicornBoundPort, readinessMatchesSpawnedProcess, readinessRequestSignature, readinessResponseProof, verifyBackendReadiness, formatLocalApiError };
+module.exports = { isAllowedApiRoute, isAllowedPostApiRoute, isAllowedWalletPostBody, isAllowedRiskPostBody, isAllowedProtectivePostBody, isAllowedHistoryPostBody, isAllowedPaperCyclePostBody, isAllowedRecoveryPostBody, isAllowedResourcesPostBody, isAllowedNavigation, restartDelayMs, buildDevelopmentCsp, parseUvicornBoundPort, readinessMatchesSpawnedProcess, readinessRequestSignature, readinessResponseProof, verifyBackendReadiness, formatLocalApiError };

@@ -63,6 +63,18 @@ from .prediction_journal import (
     build_triple_barrier_model_record,
 )
 from .recovery import reconcile as _reconcile_stores
+from .resources import (
+    BACKGROUND_TASKS_UK,
+    GPU_MODE,
+    GPU_NOTE_UK,
+    PROFILES as RESOURCE_PROFILES,
+    BackgroundGate,
+    ResourceSettingsError,
+    ResourceStore,
+    detect_profile as _detect_resource_profile,
+    ram_guard_allows,
+    ram_reserve_gb,
+)
 from .prediction_log import (
     MODEL_VERSION as PREDICTION_MODEL_VERSION,
     PREDICTION_LOG_VERSION,
@@ -168,7 +180,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         await service.client.close()
 
 
-app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.2.15", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.2.16", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
 logger = logging.getLogger(__name__)
 
@@ -533,6 +545,148 @@ def _gpu_metrics() -> dict:
             "vram_used_mb": used_mb, "vram_total_mb": total_mb}
 
 
+# --- Ресурсні профілі (RES-001, 0.2.16): пріоритети завдань ---
+# Інтерактивні шляхи (ціни, гаманець, захисні виходи) слотів гейта ніколи
+# не беруть; важкі фонові задачі йдуть через _run_heavy (ліміт паралельності
+# профілю + RAM-guard перед стартом).
+_resource_store: ResourceStore | None = None
+_resource_store_lock = threading.Lock()
+_resource_gate: BackgroundGate | None = None
+_resource_gate_lock = threading.Lock()
+
+
+def _get_resource_store() -> ResourceStore:
+    global _resource_store
+    if _resource_store is None:
+        with _resource_store_lock:
+            if _resource_store is None:
+                _resource_store = ResourceStore(default_data_dir() / "resources.json")
+    return _resource_store
+
+
+def _hardware_summary() -> dict:
+    try:
+        cores = psutil.cpu_count(logical=True) or os.cpu_count() or 1
+    except Exception:
+        cores = os.cpu_count() or 1
+    ram_total = ram_available = None
+    try:
+        memory = psutil.virtual_memory()
+        ram_total = round(memory.total / 1024**3, 2)
+        ram_available = round(memory.available / 1024**3, 2)
+    except Exception:
+        pass
+    return {"cpu_count": int(cores), "ram_total_gb": ram_total,
+            "ram_available_gb": ram_available}
+
+
+def _effective_resource_profile(hardware: dict | None = None) -> tuple[str, str]:
+    saved = _get_resource_store().get_profile()
+    if saved is not None:
+        return saved, "saved"
+    hw = hardware or _hardware_summary()
+    return _detect_resource_profile(hw["cpu_count"], hw["ram_total_gb"] or 0), "auto"
+
+
+def _get_resource_gate() -> BackgroundGate:
+    global _resource_gate
+    workers = RESOURCE_PROFILES[_effective_resource_profile()[0]]["background_workers"]
+    with _resource_gate_lock:
+        if _resource_gate is None or _resource_gate.workers != workers:
+            _resource_gate = BackgroundGate(workers)
+        return _resource_gate
+
+
+def _enforce_ram_guard() -> None:
+    profile, _source = _effective_resource_profile()
+    hw = _hardware_summary()
+    total, available = hw["ram_total_gb"], hw["ram_available_gb"]
+    if total and available is not None and not ram_guard_allows(profile, total, available):
+        reserve = ram_reserve_gb(profile, total)
+        pct = RESOURCE_PROFILES[profile]["ram_reserve_pct"]
+        label = RESOURCE_PROFILES[profile]["label_uk"]
+        raise HTTPException(
+            status_code=409,
+            detail=("[RESOURCE_GUARD] Важку задачу зупинено ресурсним профілем: "
+                    f"вільно {available:.1f} ГБ із {total:.1f} ГБ, а профіль «{label}» "
+                    f"тримає резерв {reserve:.1f} ГБ ({pct}% памʼяті). Звільніть памʼять "
+                    "або оберіть легший профіль у «Стан системи»."))
+
+
+def _run_heavy(fn, *args, **kwargs):
+    """Run a CPU-heavy background job under the resource gate (RES-001)."""
+    gate = _get_resource_gate()
+    gate.acquire()
+    try:
+        _enforce_ram_guard()
+        return fn(*args, **kwargs)
+    finally:
+        gate.release()
+
+
+def _resources_payload(gpu: dict) -> dict:
+    hw = _hardware_summary()
+    profile, source = _effective_resource_profile(hw)
+    total = hw["ram_total_gb"] or 0
+    profiles = {}
+    for name, info in RESOURCE_PROFILES.items():
+        profiles[name] = {**info, "ram_reserve_gb": ram_reserve_gb(name, total)}
+    return {
+        "profile": profile,
+        "profile_source": source,
+        "saved_profile": _get_resource_store().get_profile(),
+        "suggested_profile": _detect_resource_profile(hw["cpu_count"], total),
+        "profiles": profiles,
+        "background_workers": RESOURCE_PROFILES[profile]["background_workers"],
+        "background_active": _get_resource_gate().active_count,
+        "ram_reserve_gb": ram_reserve_gb(profile, total),
+        "ram_guard_blocked": not ram_guard_allows(profile, total, hw["ram_available_gb"] or 0),
+        "hardware": {**hw, "gpu": gpu.get("gpu"), "vram_total_mb": gpu.get("vram_total_mb")},
+        "gpu_mode": GPU_MODE,
+        "gpu_note": GPU_NOTE_UK,
+        "background_tasks": BACKGROUND_TASKS_UK,
+        "interactive_note": ("Ціни, гаманець і продажі ніколи не чекають "
+                               "у черзі за важкими задачами."),
+    }
+
+
+def _resources_selfcheck_state() -> dict:
+    hw = _hardware_summary()
+    profile, _source = _effective_resource_profile(hw)
+    total = hw["ram_total_gb"] or 0
+    return {
+        "profile": profile,
+        "label_uk": RESOURCE_PROFILES[profile]["label_uk"],
+        "background_workers": RESOURCE_PROFILES[profile]["background_workers"],
+        "ram_reserve_gb": ram_reserve_gb(profile, total),
+        "ram_available_gb": hw["ram_available_gb"],
+        "blocked": not ram_guard_allows(profile, total, hw["ram_available_gb"] or 0),
+    }
+
+
+@app.get("/api/system/resources")
+async def system_resources():
+    """RES-001 (0.2.16): effective profile, hardware tiers, gate state."""
+    gpu = await asyncio.to_thread(_gpu_metrics)
+    return await asyncio.to_thread(_resources_payload, gpu)
+
+
+@app.post("/api/system/resources/settings")
+async def system_resources_settings(payload: dict | None = None):
+    """RES-001: save the chosen profile ({"profile": "eco|balanced|full"})."""
+    if not isinstance(payload, dict) or set(payload) != {"profile"}:
+        raise HTTPException(
+            status_code=422,
+            detail='Тіло має бути рівно {"profile": "eco" | "balanced" | "full"}.')
+    raw = payload.get("profile")
+    try:
+        await asyncio.to_thread(_get_resource_store().set_profile, raw)
+    except ResourceSettingsError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    gpu = await asyncio.to_thread(_gpu_metrics)
+    return await asyncio.to_thread(_resources_payload, gpu)
+
+
 @app.get("/api/system/status")
 async def system_status():
     try:
@@ -608,6 +762,7 @@ async def system_selfcheck():
         parquet_store=_get_parquet_store(),
         dataset_store=_get_dataset_store(),
         recovery_state=await asyncio.to_thread(_recovery_verdict),
+        resources_state=await asyncio.to_thread(_resources_selfcheck_state),
         data_dir=default_data_dir(),
     )
 
@@ -2101,7 +2256,7 @@ async def history_parquet_export(payload: HistoryParquetRequest):
             # Фоновий потік (0.1.71): синхронний експорт сотень файлів морозив
             # event loop — сторож Electron не отримував heartbeat і перезапускав
             # бекенд під час операції (ECONNRESET + недописані файли).
-            report = await asyncio.to_thread(store.export_many, targets, interval)
+            report = await asyncio.to_thread(_run_heavy, store.export_many, targets, interval)
         except (ParquetError, HistoryError, OSError) as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
         return {**report, "source": "JSONL history -> Parquet (pyarrow)"}
@@ -2111,7 +2266,7 @@ async def history_parquet_export(payload: HistoryParquetRequest):
                 status_code=422,
                 detail=f"Немає збережених свічок {symbol} {interval} для експорту в Parquet.",
             )
-        entry = await asyncio.to_thread(store.export, symbol, interval)
+        entry = await asyncio.to_thread(_run_heavy, store.export, symbol, interval)
     except HTTPException:
         raise
     except (ParquetError, HistoryError, OSError) as exc:
@@ -2172,8 +2327,8 @@ async def history_dataset_build(payload: HistoryDatasetRequest):
     try:
         if symbol == "ALL":
             targets = list((await _market_service().universe())["symbols"])
-            return await asyncio.to_thread(store.build, targets, interval, as_of_ms=as_of_ms)
-        return await asyncio.to_thread(store.build, [symbol], interval, as_of_ms=as_of_ms, single=True)
+            return await asyncio.to_thread(_run_heavy, store.build, targets, interval, as_of_ms=as_of_ms)
+        return await asyncio.to_thread(_run_heavy, store.build, [symbol], interval, as_of_ms=as_of_ms, single=True)
     except DatasetError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except (ParquetError, HistoryError, OSError) as exc:
@@ -2295,7 +2450,7 @@ async def _live_cycle_once() -> dict:
             if not count or count > _LIVE_HISTORY_MAX_BARS:
                 continue
             report = await asyncio.to_thread(
-                evaluate_history_live_predictions, store, symbol, interval,
+                _run_heavy, evaluate_history_live_predictions, store, symbol, interval,
                 horizon=horizon)
             await _apply_live_predictions(report, symbol, interval)
             summary["series"] += 1
@@ -2342,19 +2497,19 @@ async def history_baselines(payload: HistoryBaselinesRequest):
             # LABEL-001 (0.1.77): triple-barrier мітки з параметрами за
             # замовчуванням модуля (2×ATR TP, 1×ATR SL, вертикаль 30 барів).
             report = await asyncio.to_thread(
-                evaluate_parquet_triple_barrier, _get_parquet_store(), symbol, interval)
+                _run_heavy, evaluate_parquet_triple_barrier, _get_parquet_store(), symbol, interval)
             builder = build_labels_record
         elif payload.triple_barrier_model:
             # LABEL-001 model (0.1.85): logistic вчиться передбачати самі
             # triple-barrier мітки (спочатку тейк чи стоп) на причинних ознаках.
             report = await asyncio.to_thread(
-                evaluate_parquet_triple_barrier_model, _get_parquet_store(), symbol, interval)
+                _run_heavy, evaluate_parquet_triple_barrier_model, _get_parquet_store(), symbol, interval)
             builder = build_triple_barrier_model_record
         elif payload.backtest:
             # BACKTEST-001 core (0.1.89): симуляція правила на історії з комісією 0.1%/бік.
             # 0.1.104: стратегію обирає backtest_strategy (momentum за замовчуванням).
             report = await asyncio.to_thread(
-                evaluate_parquet_backtest, _get_parquet_store(), symbol, interval,
+                _run_heavy, evaluate_parquet_backtest, _get_parquet_store(), symbol, interval,
                 strategy=payload.backtest_strategy,
                 stop_loss_pct=payload.backtest_stop_loss_pct,
                 take_profit_pct=payload.backtest_take_profit_pct)
@@ -2363,7 +2518,7 @@ async def history_baselines(payload: HistoryBaselinesRequest):
             # BACKTEST-001 model (0.1.91): walk-forward модель торгує з комісією.
             # 0.1.104: вид моделі обирає backtest_model_kind (logistic/forest).
             report = await asyncio.to_thread(
-                evaluate_parquet_backtest_model, _get_parquet_store(), symbol, interval,
+                _run_heavy, evaluate_parquet_backtest_model, _get_parquet_store(), symbol, interval,
                 horizon=payload.horizon, model_kind=payload.backtest_model_kind,
                 stop_loss_pct=payload.backtest_stop_loss_pct,
                 take_profit_pct=payload.backtest_take_profit_pct)
@@ -2373,14 +2528,14 @@ async def history_baselines(payload: HistoryBaselinesRequest):
             # (logistic, той самий спліт з ембарго) — записи підуть у
             # журнал по свічках після оцінки, нижче.
             report = await asyncio.to_thread(
-                evaluate_parquet_per_bar, _get_parquet_store(), symbol, interval,
+                _run_heavy, evaluate_parquet_per_bar, _get_parquet_store(), symbol, interval,
                 horizon=payload.horizon)
             builder = build_per_bar_record
         elif payload.live_predictions:
             # PRED-002 live layer (0.1.84): прогнози для найновіших свічок,
             # результат яких ще не настав; закриття старих pending — нижче.
             report = await asyncio.to_thread(
-                evaluate_parquet_live_predictions, _get_parquet_store(), symbol, interval,
+                _run_heavy, evaluate_parquet_live_predictions, _get_parquet_store(), symbol, interval,
                 horizon=payload.horizon)
             builder = build_live_record
         elif payload.live_history:
@@ -2388,19 +2543,19 @@ async def history_baselines(payload: HistoryBaselinesRequest):
             # беруться напряму з JSONL-історії — експорт у Parquet не потрібен,
             # нові свічки графіка підхоплюються одразу.
             report = await asyncio.to_thread(
-                evaluate_history_live_predictions, _get_history_store(), symbol, interval,
+                _run_heavy, evaluate_history_live_predictions, _get_history_store(), symbol, interval,
                 horizon=payload.horizon)
             builder = build_live_record
         elif payload.compare_horizons:
             # 0.1.74: той самий маршрут — порівняння 1/5/15/30 барів одним
             # запитом (folds=0 трактуємо як walk-forward із 5 фолдів).
             report = await asyncio.to_thread(
-                evaluate_parquet_horizons, _get_parquet_store(), symbol, interval,
+                _run_heavy, evaluate_parquet_horizons, _get_parquet_store(), symbol, interval,
                 folds=payload.folds or 5)
             builder = build_horizon_record
         else:
             report = await asyncio.to_thread(
-                evaluate_parquet, _get_parquet_store(), symbol, interval,
+                _run_heavy, evaluate_parquet, _get_parquet_store(), symbol, interval,
                 horizon=payload.horizon, folds=payload.folds)
             builder = build_baseline_record
     except (BaselineError, LabelError, BacktestError) as exc:
@@ -2605,32 +2760,40 @@ async def history_backfill(payload: HistoryBackfillRequest):
         targets = list((await _market_service().universe())["symbols"])
     else:
         targets = [symbol]
-    results: list[dict] = []
-    failed: list[dict] = []
-    for index, target in enumerate(targets):
-        if symbol == "ALL" and index:
-            # Пауза між парами (0.1.65): без неї сотні пар миттєво б'ють
-            # у вагу запитів Binance — після ~50 пар приходить 429 і всі
-            # наступні пари падають у failed (Windows 0.1.64: 50/529).
-            await asyncio.sleep(0.3)
-        try:
-            results.append(await _backfill_symbol(store, target, interval))
-        except BinanceRateLimitError as exc:
-            if symbol != "ALL":
-                raise HTTPException(
-                    status_code=503, detail=str(exc),
-                    headers={"Retry-After": str(exc.retry_after_seconds)},
-                ) from exc
-            failed.append({"symbol": target, "detail": str(exc)})
-        except (HistoryError, OSError) as exc:
-            raise HTTPException(status_code=503, detail=str(exc)) from exc
-        except (httpx.HTTPError, BinanceAPIError, KeyError, TypeError, ValueError):
-            if symbol != "ALL":
-                raise HTTPException(
-                    status_code=503,
-                    detail="Не вдалося отримати історію свічок із Binance для цієї монети.",
-                )
-            failed.append({"symbol": target, "detail": "Не вдалося отримати історію свічок із Binance."})
+    # RES-001 (0.2.16): збір історії — фонова задача: слот гейта профілю
+    # + RAM-guard; інтерактивні шляхи гейта не чекають.
+    _gate = _get_resource_gate()
+    await asyncio.to_thread(_gate.acquire)
+    try:
+        _enforce_ram_guard()
+        results: list[dict] = []
+        failed: list[dict] = []
+        for index, target in enumerate(targets):
+            if symbol == "ALL" and index:
+                # Пауза між парами (0.1.65): без неї сотні пар миттєво б'ють
+                # у вагу запитів Binance — після ~50 пар приходить 429 і всі
+                # наступні пари падають у failed (Windows 0.1.64: 50/529).
+                await asyncio.sleep(0.3)
+            try:
+                results.append(await _backfill_symbol(store, target, interval))
+            except BinanceRateLimitError as exc:
+                if symbol != "ALL":
+                    raise HTTPException(
+                        status_code=503, detail=str(exc),
+                        headers={"Retry-After": str(exc.retry_after_seconds)},
+                    ) from exc
+                failed.append({"symbol": target, "detail": str(exc)})
+            except (HistoryError, OSError) as exc:
+                raise HTTPException(status_code=503, detail=str(exc)) from exc
+            except (httpx.HTTPError, BinanceAPIError, KeyError, TypeError, ValueError):
+                if symbol != "ALL":
+                    raise HTTPException(
+                        status_code=503,
+                        detail="Не вдалося отримати історію свічок із Binance для цієї монети.",
+                    )
+                failed.append({"symbol": target, "detail": "Не вдалося отримати історію свічок із Binance."})
+    finally:
+        _gate.release()
     return {
         "interval": interval,
         "results": results,

@@ -209,6 +209,21 @@ export type CandleSnapshot = {
 export function candleSelectionMatches(dataSymbol: string, dataInterval: string, selectedSymbol: string, selectedInterval: string): boolean {
   return dataSymbol === selectedSymbol && dataInterval === selectedInterval;
 }
+// RES-001 (0.2.16): ресурсний профіль і стан гейта важких задач.
+export type ResourceProfileEntry = {
+  label_uk: string; background_workers: number; ram_reserve_pct: number;
+  ram_reserve_gb: number; description_uk: string;
+};
+export type ResourceProfileInfo = {
+  profile: string; profile_source: string; saved_profile: string | null;
+  suggested_profile: string;
+  profiles: Record<string, ResourceProfileEntry>;
+  background_workers: number; background_active: number;
+  ram_reserve_gb: number; ram_guard_blocked: boolean;
+  hardware: { cpu_count: number; ram_total_gb: number | null; ram_available_gb: number | null; gpu: string | null; vram_total_mb: number | null };
+  gpu_mode: string; gpu_note: string;
+  background_tasks: string[]; interactive_note: string;
+};
 export type SystemStatus = {
   cpu_percent: number | null;
   ram_used_gb: number | null;
@@ -796,6 +811,9 @@ export const api = {
   health: () => get<{status:string;version:string;trading_mode:string}>('/api/health'),
   systemSelfcheck: () => get<SelfCheckReport>('/api/system/selfcheck'),
   system: () => get<SystemStatus>('/api/system/status'),
+  systemResources: () => get<ResourceProfileInfo>('/api/system/resources'),
+  systemResourcesSettings: (profile: string) =>
+    post<ResourceProfileInfo>('/api/system/resources/settings', {profile}),
   symbols: () => get<{symbols:string[]}>('/api/market/symbols'),
   prices: () => get<PriceSnapshot>('/api/market/prices'),
   marketUniverseTickers: () => get<UniverseTickers>('/api/market/universe-tickers'),
