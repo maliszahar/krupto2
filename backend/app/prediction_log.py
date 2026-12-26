@@ -21,10 +21,19 @@ Two record kinds live in the same append-only JSONL file
   correct. Resolutions never edit the original prediction record.
 
 Records are immutable and fingerprinted (SHA-256 over the canonical
-record, same scheme as the run journal); appending refuses to continue
-on a log with damaged lines instead of extending a broken history.
-There is deliberately no update/delete API. Nothing here is a trading
-signal.
+record, same scheme as the run journal) and hash-chained (RA-16
+(0.2.51): every stored body carries ``prev_fingerprint`` of the
+previous record), so a rewrite with recomputed fingerprints breaks
+the chain. The aggregates sidecar (``predictions.agg.json``) is pinned
+to the journal content — a self-hash over its payload plus the chain
+head (last record id) — instead of ``(size, mtime_ns)`` alone, so a
+patched sidecar of the same size/mtime is rejected and rebuilt.
+Appending refuses to continue on a log with damaged lines instead of
+extending a broken history. There is deliberately no update/delete
+API. Nothing here is a trading signal. Boundary: tamper-evidence
+against accidental damage and naive edits, not authenticity against a
+local writer who recomputes fingerprints, chain and sidecar hashes
+together (single-user app, no signing key).
 """
 from __future__ import annotations
 
@@ -209,7 +218,10 @@ class PredictionLogStore:
     @staticmethod
     def _agg_empty_state(invalid: int = 0) -> dict:
         return {"invalid": invalid, "status_count": 0, "status_pending": 0,
-                "per_model": {}, "per_symbol": {}, "latest": {}, "latest_by_strategy": {}, "pending_index": {}}
+                "per_model": {}, "per_symbol": {}, "latest": {}, "latest_by_strategy": {}, "pending_index": {},
+                # RA-16: record_id останнього застосованого запису (голова
+                # хеш-ланцюга); сайдкар пінить її разом із хешем вмісту.
+                "chain_head": ""}
 
     @staticmethod
     def _agg_entry_model() -> dict:
@@ -331,6 +343,7 @@ class PredictionLogStore:
             strategy_name = record.get("strategy")
             if isinstance(strategy_name, str) and strategy_name:
                 state["latest_by_strategy"][(key[0], key[1], key[2], strategy_name)] = latest_entry
+        state["chain_head"] = record.get("record_id") or state.get("chain_head", "")
 
     def _agg_apply_resolution(self, state: dict, record: dict) -> bool:
         """Apply one resolution delta; False = state inconsistent, drop it."""
@@ -356,6 +369,7 @@ class PredictionLogStore:
                 self._agg_apply_outcome(symbol_entry, ess["probability"],
                                         ess["predicted_return_pct"], ess["actual_return_pct"],
                                         actual, correct, bar_key=ess.get("bar_key"))
+        state["chain_head"] = record.get("record_id") or state.get("chain_head", "")
         return True
 
     def _finalize_per_model(self) -> dict[str, dict]:
@@ -402,7 +416,11 @@ class PredictionLogStore:
 
     def _agg_state_to_payload(self, state: dict, stat_key: tuple[int, int]) -> dict:
         return {
-            "version": 3, "size": stat_key[0], "mtime_ns": stat_key[1],
+            # RA-16 (0.2.51): v4 — додано chain_head + sidecar_sha256 (хеш
+            # від вмісту), бо (size, mtime_ns) дозволяв підмінити статистику
+            # сайдкара без зміни журналу. Старі версії перебудує читання.
+            "version": 4, "size": stat_key[0], "mtime_ns": stat_key[1],
+            "chain_head": state.get("chain_head", ""),
             "invalid": state["invalid"],
             "status_count": state["status_count"], "status_pending": state["status_pending"],
             "per_model": {
@@ -419,10 +437,19 @@ class PredictionLogStore:
 
     def _agg_state_from_payload(self, payload: dict) -> dict | None:
         # 0.2.47: формат сайдкара 2 (додано latest_by_strategy); 0.2.49
-        # (RA-03): версія 3 (scored_bars для effective_bars); старі
+        # (RA-03): версія 3 (scored_bars для effective_bars); 0.2.51
+        # (RA-16): версія 4 (chain_head + sidecar_sha256 від вмісту); старі
         # формати не доганяються на око — _ensure_agg_state перебудує їх
         # з журналу при наступному читанні.
-        if payload.get("version") != 3:
+        if payload.get("version") != 4:
+            return None
+        try:
+            body = {key: value for key, value in payload.items() if key != "sidecar_sha256"}
+            if _fingerprint(body) != payload.get("sidecar_sha256"):
+                return None  # вміст сайдкара підправлено — не довіряємо
+        except (TypeError, ValueError):
+            return None
+        if not isinstance(payload.get("chain_head"), str):
             return None
         try:
             state = self._agg_empty_state(int(payload["invalid"]))
@@ -452,9 +479,47 @@ class PredictionLogStore:
             for symbol, interval, horizon, strategy_name, latest_entry in payload.get("latest_by_strategy") or []:
                 state["latest_by_strategy"][(symbol, interval, int(horizon), str(strategy_name))] = latest_entry
             state["pending_index"] = dict(payload["pending_index"])
+            state["chain_head"] = payload.get("chain_head", "")
         except (KeyError, TypeError, ValueError, AttributeError):
             return None
         return state
+
+    def _journal_tail_record_id(self) -> str | None:
+        """record_id останнього рядка журналу — читає лише хвіст файлу.
+
+        RA-16: привʼязка сайдкара до вмісту журналу без повного читання:
+        голова ланцюга в сайдкарі має збігатися з хвостом файлу. None —
+        хвіст не прочитати/не розпарсити (сайдкар тоді не довіряють).
+        """
+        try:
+            size = self._path.stat().st_size
+        except OSError:
+            return None
+        if size == 0:
+            return ""
+        try:
+            with self._path.open("rb") as handle:
+                buffer = b""
+                position = size
+                while position > 0:
+                    step = min(position, 65536)
+                    position -= step
+                    handle.seek(position)
+                    buffer = handle.read(step) + buffer
+                    lines = buffer.split(b"\n")
+                    for raw in reversed(lines[1:]):
+                        if raw.strip():
+                            record = json.loads(raw.decode("utf-8"))
+                            rid = record.get("record_id") if isinstance(record, dict) else None
+                            return rid if isinstance(rid, str) else None
+                    buffer = lines[0]
+                if buffer.strip():
+                    record = json.loads(buffer.decode("utf-8"))
+                    rid = record.get("record_id") if isinstance(record, dict) else None
+                    return rid if isinstance(rid, str) else None
+                return None
+        except (OSError, ValueError, UnicodeDecodeError):
+            return None
 
     def _ensure_agg_state(self) -> bool:
         """True when incremental counters are usable. Caller holds _lock."""
@@ -471,6 +536,10 @@ class PredictionLogStore:
         except (OSError, ValueError):
             return False
         if payload.get("size") != stat_key[0] or payload.get("mtime_ns") != stat_key[1]:
+            return False
+        # RA-16: сайдкар має належати саме цьому вмісту журналу (голова
+        # ланцюга == хвіст файлу), а не лише цепу (size, mtime_ns).
+        if payload.get("chain_head") != self._journal_tail_record_id():
             return False
         state = self._agg_state_from_payload(payload)
         if state is None:
@@ -493,6 +562,9 @@ class PredictionLogStore:
             return
         self._agg_last_persist = now
         payload = self._agg_state_to_payload(self._agg_state, self._file_stat_key())
+        # RA-16: хеш від вмісту сайдкара; будь-яка правка полів без
+        # перерахунку хеша відхиляється при читанні (перебудова з журналу).
+        payload["sidecar_sha256"] = _fingerprint(payload)
         tmp_path = self._path.with_suffix(".agg.json.tmp")
         try:
             tmp_path.write_text(
@@ -527,7 +599,8 @@ class PredictionLogStore:
         except (OSError, ValueError):
             payload = None
         if payload is not None and payload.get("size") == stat_key[0] \
-                and payload.get("mtime_ns") == stat_key[1]:
+                and payload.get("mtime_ns") == stat_key[1] \
+                and payload.get("chain_head") == self._journal_tail_record_id():
             self._agg_state = self._agg_state_from_payload(payload)
             if self._agg_state is not None:
                 self._agg_state_stat = stat_key
@@ -566,6 +639,10 @@ class PredictionLogStore:
             return [], 0
         records: list[dict] = []
         invalid = 0
+        # RA-16: хеш-ланцюг — prev_fingerprint кожного запису має вказувати
+        # на попередній валідний record_id ("" — перший). Записи без поля
+        # (legacy до 0.2.51) приймаються, ланцюг ведеться далі від них.
+        expected_prev = ""
         keys_cache: dict[tuple[str, str], set[tuple]] = {}
         lines = self._path.read_text(encoding="utf-8").splitlines()
         for line in lines:
@@ -592,7 +669,12 @@ class PredictionLogStore:
             except (TypeError, ValueError):
                 invalid += 1
                 continue
+            chain_prev = record.get("prev_fingerprint")
+            if chain_prev is not None and chain_prev != expected_prev:
+                invalid += 1
+                continue
             records.append(record)
+            expected_prev = record_id
             if record.get("kind") != "resolution":
                 keys_cache.setdefault(
                     (record.get("symbol"), record.get("interval")), set()).add(
@@ -642,11 +724,16 @@ class PredictionLogStore:
         if not bodies:
             return 0
         recorded_at = datetime.now(timezone.utc).isoformat()
+        # RA-16: хеш-ланцюг — перше тіло батчу вказує на хвіст журналу
+        # (дешеве читання хвоста), далі — на попередній запис батчу.
+        prev_fingerprint = self._journal_tail_record_id() or ""
         lines = []
         stored_records: list[dict] = []
         for body in bodies:
             body["recorded_at"] = recorded_at
+            body["prev_fingerprint"] = prev_fingerprint
             stored = {**body, "record_id": _fingerprint(body)}
+            prev_fingerprint = stored["record_id"]
             stored_records.append(stored)
             lines.append(_canonical(stored))
         was_valid = self._cache_valid

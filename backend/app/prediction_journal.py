@@ -6,9 +6,15 @@ measured (strategy summaries), on which exact data (Parquet SHA-256
 fingerprints pinned by the verified loader), with which app version.
 Records are never edited or deleted by the app; there is deliberately
 no update/delete API. Each record carries a content fingerprint
-(SHA-256 over the canonical record including its sequence number), and
-appending refuses to continue on a journal with damaged lines instead
-of silently extending a broken history.
+(SHA-256 over the canonical record including its sequence number) and a
+hash-chain link (``prev_fingerprint`` — RA-16 (0.2.51): the previous
+record's fingerprint), so rewriting history with recomputed
+fingerprints still breaks the chain at the next record. Appending
+refuses to continue on a journal with damaged lines instead of
+silently extending a broken history. Boundary (same as KNOWN_ISSUES):
+the chain proves internal consistency of this file against naive or
+accidental edits; a local writer who recomputes the whole chain can
+still rewrite history — there is no key/signature in a single-user app.
 
 This is the journal of *evaluation runs*. Per-bar live predictions
 with realised outcomes (PRED-002 completion) build on these records
@@ -257,6 +263,10 @@ class PredictionJournalStore:
             return [], 0
         records: list[dict] = []
         invalid = 0
+        # RA-16: очікуваний хвіст ланцюга — record_id попереднього
+        # валідного запису ("" для першого). Legacy-записи без поля
+        # приймаються (старі журнали), але ланцюг далі ведеться від них.
+        expected_prev = ""
         lines = self._path.read_text(encoding="utf-8").splitlines()
         for line in lines:
             if not line.strip():
@@ -273,7 +283,12 @@ class PredictionJournalStore:
             if record.get("seq") != len(records) + 1:
                 invalid += 1
                 continue
+            chain_prev = record.get("prev_fingerprint")
+            if chain_prev is not None and chain_prev != expected_prev:
+                invalid += 1
+                continue
             records.append(record)
+            expected_prev = record["record_id"]
         return records, invalid
 
     @staticmethod
@@ -314,6 +329,7 @@ class PredictionJournalStore:
                     "дописування зупинено, щоб не подовжувати биту історію. "
                     "Надішліть цей текст розробнику.")
             stored_body["seq"] = len(records) + 1
+            stored_body["prev_fingerprint"] = records[-1]["record_id"] if records else ""
             stored_body["recorded_at"] = datetime.now(timezone.utc).isoformat()
             stored = {**stored_body, "record_id": _fingerprint(stored_body)}
             self._path.parent.mkdir(parents=True, exist_ok=True)

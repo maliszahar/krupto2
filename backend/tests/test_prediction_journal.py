@@ -162,3 +162,31 @@ def test_experiments_endpoint_via_api(tmp_path, monkeypatch):
     assert body["totals"]["journal_records"] == 1
     assert body["totals"]["experiments"] >= 1
     assert anon.status_code == 401
+
+
+def test_hash_chain_detects_rewrite_with_recomputed_fingerprints(tmp_path):
+    # RA-16 (0.2.51): ланцюг журналу прогонів — переписування із
+    # перерахованими відбитками ламає prev_fingerprint наступного запису.
+    from backend.app.prediction_journal import _fingerprint
+
+    store = PredictionJournalStore(tmp_path)
+    store.append(_record())
+    store.append(_record("ETHUSDT"))
+    store.append(_record("SOLUSDT"))
+    path = tmp_path / "prediction_journal" / "journal.jsonl"
+    records = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+    assert records[0]["prev_fingerprint"] == ""
+    assert records[1]["prev_fingerprint"] == records[0]["record_id"]
+
+    records[0]["symbol"] = "HAXUSDT"
+    body = {k: v for k, v in records[0].items() if k != "record_id"}
+    records[0]["record_id"] = _fingerprint(body)
+    path.write_text(
+        "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in records),
+        encoding="utf-8")
+
+    fresh = PredictionJournalStore(tmp_path)
+    status = fresh.status()
+    assert status["invalid_lines"] >= 1
+    with pytest.raises(PredictionJournalError, match="пошкоджені рядки"):
+        fresh.append(_record("ADAUSDT"))

@@ -675,3 +675,53 @@ def test_append_many_dedupes_under_lock(tmp_path):
     # теж дубль за часом свічки.
     assert store.append_many([_record(bar_index=77, bar_open_time_ms=600_000 + 9 * 60_000)]) == 0
     assert store.status()["count"] == 5
+
+
+def test_hash_chain_detects_rewrite_with_recomputed_fingerprints(tmp_path):
+    # RA-16 (0.2.51): переписування історії журналу з перерахованими
+    # відбитками (prev_fingerprint лишено як є) ламає ланцюг на
+    # наступному записі — журнал стає пошкодженим, append відмовляє.
+    from backend.app.prediction_journal import _fingerprint
+
+    store = PredictionLogStore(tmp_path)
+    store.append_many([_record(bar_index=i) for i in range(4)])
+    records = [json.loads(line) for line in store.path.read_text(encoding="utf-8").splitlines()]
+    assert records[0]["prev_fingerprint"] == ""
+    assert records[1]["prev_fingerprint"] == records[0]["record_id"]
+    assert records[2]["prev_fingerprint"] == records[1]["record_id"]
+
+    records[1]["predicted_probability_up"] = 0.99
+    body = {k: v for k, v in records[1].items() if k != "record_id"}
+    records[1]["record_id"] = _fingerprint(body)
+    store.path.write_text(
+        "".join(json.dumps(r, ensure_ascii=False, sort_keys=True) + "\n" for r in records),
+        encoding="utf-8")
+
+    fresh = PredictionLogStore(tmp_path)
+    status = fresh.status()
+    assert status["invalid_lines"] >= 1
+    with pytest.raises(PredictionLogError, match="пошкоджені рядки"):
+        fresh.append_many([_record(bar_index=99)])
+
+
+def test_tampered_sidecar_same_size_and_mtime_is_rejected(tmp_path):
+    # RA-16 (0.2.51): підміна сайдкара зі збереженим size/mtime_ns
+    # (старий ключ довіри) виявляється хешем вмісту — статистика
+    # перебудовується з журналу, а не береться фальшива.
+    import os
+
+    store = PredictionLogStore(tmp_path)
+    store.append_many([_record(bar_index=i) for i in range(3)])
+    store._persist_agg_state(force=True)
+    agg_path = store._agg_path
+    text = agg_path.read_text(encoding="utf-8")
+    assert '"status_count":3' in text
+    stat = agg_path.stat()
+    agg_path.write_text(text.replace('"status_count":3', '"status_count":9'), encoding="utf-8")
+    os.utime(agg_path, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+
+    fresh = PredictionLogStore(tmp_path)
+    assert fresh.status()["count"] == 3
+    payload = json.loads(agg_path.read_text(encoding="utf-8"))
+    assert payload["status_count"] == 3
+    assert payload["chain_head"]
