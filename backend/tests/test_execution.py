@@ -56,7 +56,7 @@ def test_sell_shortcut_and_rejection_paths():
 def test_impossible_transitions_are_blocked():
     order = Order(key="k4", symbol="BTCUSDT", side="BUY")
     with pytest.raises(InvalidTransitionError):
-        order.transition(OrderState.PARTIALLY_FILLED)  # must pass risk check first
+        order.transition(OrderState.RECEIVED)  # self-loop / backwards jump not allowed
     order.transition(OrderState.FILLED)
     with pytest.raises(InvalidTransitionError):
         order.transition(OrderState.REJECTED)          # terminal stays terminal
@@ -103,6 +103,11 @@ def execution_client(tmp_path, monkeypatch):
         return {**state["ticker"], "symbol": symbol}
 
     monkeypatch.setattr(main_module.service, "ticker", fake_ticker)
+
+    async def fake_depth(symbol, limit=20):
+        return state.get("depth")
+
+    monkeypatch.setattr(main_module.service, "depth", fake_depth)
 
     async def run(actions):
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
@@ -234,3 +239,99 @@ def test_protective_cancel_and_drop_states(execution_client):
     assert _s.status_code == 200
     protective = {p["symbol"]: p["state"] for p in after_drop.json()["protective"]}
     assert protective["BTCUSDT"] == "DROPPED"
+
+
+# --- EXEC-002: book walk, partial fills, safe remainder cancel -------------
+
+def test_plan_parse_edges():
+    from backend.app.execution import parse_depth_levels, plan_book_walk
+    levels = parse_depth_levels(
+        [["100", "2"], ["bad", "1"], ["0", "5"], ["100", "-1"], "junk", ["101"]])
+    assert levels == [(Decimal("100"), Decimal("2"))]
+    empty = plan_book_walk([], want_quantity=Decimal("1"))
+    assert empty["filled_quantity"] == 0 and empty["avg_price"] is None
+    assert empty["fully_filled"] is False
+    with pytest.raises(ValueError):
+        plan_book_walk(levels)
+    with pytest.raises(ValueError):
+        plan_book_walk(levels, want_notional=Decimal("1"), want_quantity=Decimal("1"))
+
+
+def test_book_walk_full_buy_pays_impact(execution_client):
+    state, call = execution_client
+    state["depth"] = {
+        "asks": [["100000", "0.004"], ["100200", "0.01"]],
+        "bids": [["99900", "0.01"]],
+    }
+    _c, bought, report = call([_init(), _buy(key="ord-w1"), _orders()])
+    assert bought.status_code == 200
+    execution = bought.json()["execution"]
+    assert execution["mode"] == "book-walk" and execution["partial"] is False
+    assert execution["levels_used"] == 2
+    assert float(execution["impact_bps"]) > 10  # walked into the worse level
+    record = _by_key(report.json())["ord-w1"]
+    assert record["state"] == "FILLED" and record["execution_mode"] == "book-walk"
+    assert record["filled_quantity"] and float(record["impact_bps"]) > 10
+    assert [h["state"] for h in record["history"]] == ["RECEIVED", "RISK_CHECKED", "FILLED"]
+
+
+def test_book_walk_partial_buy_cancels_remainder_safely(execution_client):
+    state, call = execution_client
+    state["depth"] = {"asks": [["100000", "0.001"]], "bids": [["99900", "0.01"]]}
+    _c, bought, report = call([_init(), _buy(key="ord-w2"), _orders()])
+    assert bought.status_code == 200
+    execution = bought.json()["execution"]
+    assert execution["mode"] == "book-walk" and execution["partial"] is True
+    record = _by_key(report.json())["ord-w2"]
+    assert record["state"] == "CANCELLED"  # remainder cancelled, fill kept
+    assert Decimal(record["filled_quantity"]) == Decimal("0.001")
+    assert [h["state"] for h in record["history"]] == [
+        "RECEIVED", "RISK_CHECKED", "PARTIALLY_FILLED", "CANCELLED"]
+    assert "скасовано безпечно" in record["history"][-1]["reason"]
+    (status,) = call([("GET", "/api/wallet/status", {"headers": AUTH})])
+    # only the filled 100 USDT (+0.1 fee) left the account; remainder stayed
+    assert Decimal(status.json()["cash_usdt"]) == Decimal("9899.9")
+    assert Decimal(status.json()["positions"][0]["quantity"]) == Decimal("0.001")
+
+
+def test_book_walk_partial_sell_keeps_remainder_position(execution_client):
+    state, call = execution_client
+    _c, _b = call([_init(), _buy(key="ord-w3")])  # no depth yet: fallback full fill
+    (status,) = call([("GET", "/api/wallet/status", {"headers": AUTH})])
+    full_qty = status.json()["positions"][0]["quantity"]
+    state["depth"] = {"asks": [], "bids": [["99900", "0.004"]]}
+    _s, report = call([
+        ("POST", "/api/wallet/trades/sell", {"headers": AUTH, "json": {
+            "symbol": "BTCUSDT", "quantity": full_qty, "idempotency_key": "ord-w4"}}),
+        _orders(),
+    ])
+    assert _s.status_code == 200
+    record = _by_key(report.json())["ord-w4"]
+    assert record["state"] == "CANCELLED"
+    assert record["filled_quantity"] == "0.004"
+    assert [h["state"] for h in record["history"]] == [
+        "RECEIVED", "PARTIALLY_FILLED", "CANCELLED"]
+    (after,) = call([("GET", "/api/wallet/status", {"headers": AUTH})])
+    remaining = Decimal(full_qty) - Decimal("0.004")
+    assert Decimal(after.json()["positions"][0]["quantity"]) == remaining
+
+
+def test_no_depth_falls_back_to_top_price_honestly(execution_client):
+    _state, call = execution_client
+    _c, bought, report = call([_init(), _buy(key="ord-w5"), _orders()])
+    assert bought.status_code == 200
+    assert bought.json()["execution"]["mode"] == "top-price-fallback"
+    assert bought.json()["execution"]["impact_bps"] == "0.00"
+    assert _by_key(report.json())["ord-w5"]["state"] == "FILLED"
+
+
+def test_protective_cancel_second_time_is_safe_noop(execution_client):
+    _state, call = execution_client
+    _c, _b, first, second = call([
+        _init(),
+        _buy(key="ord-w6", stop_loss_price="99000"),
+        ("POST", "/api/protective/cancel", {"headers": AUTH, "json": {"symbol": "BTCUSDT"}}),
+        ("POST", "/api/protective/cancel", {"headers": AUTH, "json": {"symbol": "BTCUSDT"}}),
+    ])
+    assert first.json()["removed"] is True
+    assert second.status_code == 200 and second.json()["removed"] is False

@@ -40,7 +40,7 @@ from .market import (
     UnsupportedSymbolError,
     is_usdt_pair,
 )
-from .fee_engine import FeePolicy
+from .fee_engine import FeePolicy, Liquidity
 from .history import INTERVALS_MS as HISTORY_INTERVALS_MS
 from .history import HistoryError, HistoryStore
 from .backtest import BacktestError, evaluate_parquet_backtest, evaluate_parquet_backtest_model
@@ -70,6 +70,8 @@ from .execution import (
     OrderState,
     ProtectiveState,
     validate_transition as _validate_protective_transition,
+    parse_depth_levels,
+    plan_book_walk,
 )
 from .environments import (
     ENVIRONMENT_SPECS,
@@ -203,7 +205,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         await service.client.close()
 
 
-app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.2.19", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.2.20", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
 logger = logging.getLogger(__name__)
 
@@ -1683,6 +1685,62 @@ def _place_protective_state(symbol: str) -> None:
             _protective_states.pop(next(iter(_protective_states)))
 
 
+
+def _execution_payload(plan: dict, *, top_price: Decimal, result=None) -> dict:
+    return {
+        "mode": plan["mode"],
+        "avg_price": format(plan["avg_price"], "f") if plan["avg_price"] is not None else None,
+        "top_price": format(top_price, "f"),
+        "impact_bps": plan["impact_bps"],
+        "levels_used": plan["levels_used"],
+        "partial": bool(plan["partial"]),
+        "filled_quantity": format(result.quantity, "f") if result is not None else None,
+        "filled_notional": format(result.gross_notional_usdt, "f") if result is not None else None,
+    }
+
+
+async def _plan_execution(symbol: str, side: str, *, top_price: Decimal,
+                          want_notional: Decimal | None = None,
+                          want_quantity: Decimal | None = None) -> dict:
+    """EXEC-002: план виконання проходом по книзі; fallback — топ-ціна.
+
+    Книга недоступна/порожня -> чесний top-price-fallback (стара поведінка);
+    інакше рівні проходяться по порядку цін, середня ціна деградує від
+    топової (це і є вплив на ринок у симуляції), а невиконаний залишок
+    безпечно скасовується (кошти/позиція залишку не чіпаються).
+    """
+    fallback = {
+        "mode": "top-price-fallback", "avg_price": top_price,
+        "impact_bps": "0.00", "levels_used": 0, "partial": False,
+        "filled_quantity": None, "filled_notional": None,
+    }
+    book = await _market_service().depth(symbol)
+    if not book:
+        return fallback
+    levels = parse_depth_levels(book.get("asks" if side == "BUY" else "bids"))
+    if not levels:
+        return fallback
+    planned = plan_book_walk(levels, want_notional=want_notional,
+                             want_quantity=want_quantity)
+    if planned["filled_quantity"] <= 0 or planned["avg_price"] is None:
+        return fallback
+    # Ledger вимагає скінченної точності сум: середня ціна — до 8 знаків.
+    avg = planned["avg_price"].quantize(Decimal("0.00000001"))
+    if side == "BUY":
+        impact = (avg - top_price) / top_price * Decimal("10000")
+    else:
+        impact = (top_price - avg) / top_price * Decimal("10000")
+    return {
+        "mode": "book-walk",
+        "avg_price": avg,
+        "impact_bps": format(impact, ".2f"),
+        "levels_used": planned["levels_used"],
+        "partial": not planned["fully_filled"],
+        "filled_quantity": planned["filled_quantity"],
+        "filled_notional": planned["filled_notional"],
+    }
+
+
 @app.get("/api/wallet/orders")
 async def wallet_orders():
     """EXEC-001 (0.2.19): формальні стани ордерів і захисних ордерів."""
@@ -1835,11 +1893,21 @@ async def _execute_buy(symbol: str, amount: Decimal, key: str, *,
         # Оцінка ризику для ліміту 0.5%: кількість без урахування комісії —
         # навмисно трохи консервативна (верхня межа) оцінка до виконання.
         proposed_risk = (amount / price) * (price - stop_loss) if stop_loss is not None else None
+        _rate = _simulation_fee_policy().rate_for(Liquidity.TAKER)
+        _plan = await _plan_execution(
+            symbol, "BUY", top_price=price,
+            want_notional=amount / (Decimal(1) + _rate))
+        order.execution_mode = _plan["mode"]
+        order.impact_bps = _plan["impact_bps"]
+        _exec_price = _plan["avg_price"]
+        _spend = amount
+        if _plan["mode"] == "book-walk" and _plan["partial"]:
+            _spend = _plan["filled_notional"] * (Decimal(1) + _rate)
         wallet = _get_wallet()
         executed: list[PaperTradeResult] = []
 
         def _buy_call() -> PaperTradeResult:
-            result = wallet.buy_market(symbol, amount, price, _simulation_fee_policy(), key)
+            result = wallet.buy_market(symbol, _spend, _exec_price, _simulation_fee_policy(), key)
             executed.append(result)
             return result
 
@@ -1867,6 +1935,20 @@ async def _execute_buy(symbol: str, amount: Decimal, key: str, *,
                     "Купівлю виконано, але захисний ордер зберегти не вдалося; "
                     "встановіть його вручну для цієї позиції."
                 )
+        if result is not None:
+            order.filled_quantity = format(result.quantity, "f")
+            order.filled_notional = format(result.gross_notional_usdt, "f")
+        if (_plan["mode"] == "book-walk" and _plan["partial"]
+                and result is not None and not result.replayed):
+            _order_transition(
+                order, OrderState.PARTIALLY_FILLED,
+                f"виконано за книгою: {_plan['filled_notional']} з {amount} USDT "
+                f"(рівнів пройдено: {_plan['levels_used']})")
+            _order_transition(
+                order, OrderState.CANCELLED,
+                "залишок скасовано безпечно: видима ліквідність книги вичерпана; "
+                "кошти залишку лишилися на рахунку")
+        result_payload["execution"] = _execution_payload(_plan, top_price=price, result=result)
         if not order.is_terminal:
             _order_transition(order, OrderState.FILLED)
         return result_payload
@@ -1899,9 +1981,29 @@ async def _execute_sell(symbol: str, quantity: Decimal, key: str) -> dict:
     order = _register_order(key, symbol, "SELL", amount=str(quantity))
     try:
         price = await _fresh_execution_price(symbol, "SELL")
+        _plan = await _plan_execution(symbol, "SELL", top_price=price, want_quantity=quantity)
+        order.execution_mode = _plan["mode"]
+        order.impact_bps = _plan["impact_bps"]
+        _sell_qty = quantity
+        _exec_price = _plan["avg_price"]
+        if _plan["mode"] == "book-walk" and _plan["partial"]:
+            _sell_qty = _plan["filled_quantity"]
         wallet = _get_wallet()
-        payload = _run_wallet_trade(lambda: wallet.sell_market(symbol, quantity, price, _simulation_fee_policy(), key))
+        payload = _run_wallet_trade(lambda: wallet.sell_market(symbol, _sell_qty, _exec_price, _simulation_fee_policy(), key))
         _drop_protective_if_position_closed(wallet, symbol)
+        if _plan["mode"] == "book-walk":
+            order.filled_quantity = format(_plan["filled_quantity"], "f")
+            order.filled_notional = format(_plan["filled_notional"], "f")
+        if _plan["mode"] == "book-walk" and _plan["partial"]:
+            _order_transition(
+                order, OrderState.PARTIALLY_FILLED,
+                f"продано за книгою: {_plan['filled_quantity']} з {quantity} "
+                f"(рівнів пройдено: {_plan['levels_used']})")
+            _order_transition(
+                order, OrderState.CANCELLED,
+                "залишок скасовано безпечно: видима ліквідність книги вичерпана; "
+                "позиція лишається відкритою на непроданий залишок")
+        payload["execution"] = _execution_payload(_plan, top_price=price)
         if not order.is_terminal:
             _order_transition(order, OrderState.FILLED)
         return payload
@@ -2486,6 +2588,7 @@ async def _evaluate_protective_locked() -> dict:
         trigger_key = f"protective-{uuid4().hex}"
         trigger_order = _register_order(
             trigger_key, order.symbol, "SELL", amount=str(position.quantity))
+        trigger_order.execution_mode = "protective-trigger"
         try:
             result = wallet.sell_market(
                 order.symbol, position.quantity, bid,

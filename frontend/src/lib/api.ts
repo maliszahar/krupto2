@@ -240,6 +240,8 @@ export type EnvironmentsReport = {
 export type WalletOrderRecord = {
   key: string; symbol: string; side: string; amount: string | null;
   state: string; terminal: boolean; reject_reason: string | null;
+  execution_mode: string | null; filled_quantity: string | null;
+  filled_notional: string | null; impact_bps: string | null;
   history: {state: string; at: string; reason: string}[];
 };
 export type WalletOrdersReport = {

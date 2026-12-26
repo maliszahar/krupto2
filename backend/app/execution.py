@@ -15,9 +15,10 @@ Rules enforced here (not by convention):
   RECEIVED -> PARTIALLY_FILLED, any move out of a terminal state)
   cannot be recorded even by buggy callers;
 - FILLED / REJECTED / CANCELLED are terminal;
-- PARTIALLY_FILLED is a real state (filled remainder may still fill
-  or be cancelled) — its production filling behavior lands in
-  EXEC-002; EXEC-001 formalizes the state so it cannot be faked later.
+- PARTIALLY_FILLED is a real state (filled part is kept, remainder
+  cancelled safely): buys reach it after RISK_CHECKED, sells directly
+  from RECEIVED (they never pass a risk stage to discover it at).
+  EXEC-002 (0.2.20) produces it by walking the visible order book.
 
 Protective (SL/TP) orders have their own small lifecycle, also
 enforced here: PLACED -> TRIGGERED / CANCELLED / DROPPED (all
@@ -32,6 +33,7 @@ lived — including WHY it was rejected (gate codes like
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation, localcontext
 from enum import Enum
 
 EXECUTION_VERSION = "execution-v1"
@@ -52,8 +54,8 @@ ORDER_TERMINAL_STATES = frozenset({
 
 ALLOWED_TRANSITIONS: dict[OrderState, frozenset[OrderState]] = {
     OrderState.RECEIVED: frozenset({
-        OrderState.RISK_CHECKED, OrderState.FILLED,
-        OrderState.REJECTED, OrderState.CANCELLED,
+        OrderState.RISK_CHECKED, OrderState.PARTIALLY_FILLED,
+        OrderState.FILLED, OrderState.REJECTED, OrderState.CANCELLED,
     }),
     OrderState.RISK_CHECKED: frozenset({
         OrderState.FILLED, OrderState.PARTIALLY_FILLED,
@@ -118,6 +120,11 @@ class Order:
         self.side = side
         self.amount = amount
         self.state = OrderState.RECEIVED
+        # EXEC-002 (0.2.20): факти виконання за книгою (заповнює main.py).
+        self.execution_mode: str | None = None
+        self.filled_quantity: str | None = None
+        self.filled_notional: str | None = None
+        self.impact_bps: str | None = None
         self.history: list[dict[str, str]] = [
             {"state": OrderState.RECEIVED.value, "at": _now_iso(), "reason": ""}]
         self.reject_reason: str | None = None
@@ -143,5 +150,88 @@ class Order:
             "state": self.state.value,
             "terminal": self.is_terminal,
             "reject_reason": self.reject_reason,
+            "execution_mode": self.execution_mode,
+            "filled_quantity": self.filled_quantity,
+            "filled_notional": self.filled_notional,
+            "impact_bps": self.impact_bps,
             "history": list(self.history),
         }
+
+
+# --- EXEC-002 (0.2.20): виконання проходом по книзі (queue / impact) ---
+
+def parse_depth_levels(raw) -> list[tuple[Decimal, Decimal]]:
+    """Parse Binance depth rows [[price, qty], ...] tolerantly.
+
+    Bad rows (non-numeric, non-positive) are skipped, never guessed;
+    order is preserved (caller passes best-first Binance order).
+    """
+    levels: list[tuple[Decimal, Decimal]] = []
+    if not isinstance(raw, list):
+        return levels
+    for row in raw:
+        if not isinstance(row, (list, tuple)) or len(row) != 2:
+            continue
+        try:
+            price = Decimal(str(row[0]))
+            qty = Decimal(str(row[1]))
+        except InvalidOperation:
+            continue
+        if not price.is_finite() or not qty.is_finite() or price <= 0 or qty <= 0:
+            continue
+        levels.append((price, qty))
+    return levels
+
+
+def plan_book_walk(levels: list[tuple[Decimal, Decimal]], *,
+                   want_notional: Decimal | None = None,
+                   want_quantity: Decimal | None = None) -> dict:
+    """Deterministic queue walk over visible book levels.
+
+    Levels are consumed best-first (price-time priority simulation):
+    each level contributes its full visible quantity before the next
+    worse price is touched — that walk IS the market impact here
+    (average price degrades level by level). If the book runs out
+    first, the remainder is unfilled (``fully_filled=False``) and the
+    caller cancels it safely (PARTIALLY_FILLED -> CANCELLED).
+
+    Exactly one of want_notional (buy budget, base notional excl. fee)
+    or want_quantity (sell quantity) must be given.
+    """
+    if (want_notional is None) == (want_quantity is None):
+        raise ValueError("plan_book_walk: рівно один із want_notional/want_quantity.")
+    filled_qty = Decimal("0")
+    filled_notional = Decimal("0")
+    levels_used = 0
+    with localcontext() as context:
+        context.prec = 50
+        for price, qty in levels:
+            if want_notional is not None:
+                remaining_notional = want_notional - filled_notional
+                if remaining_notional <= 0:
+                    break
+                take_notional = min(remaining_notional, price * qty)
+                take_qty = take_notional / price
+            else:
+                remaining_qty = want_quantity - filled_qty
+                if remaining_qty <= 0:
+                    break
+                take_qty = min(remaining_qty, qty)
+                take_notional = take_qty * price
+            if take_qty <= 0:
+                continue
+            filled_qty += take_qty
+            filled_notional += take_notional
+            levels_used += 1
+        if want_notional is not None:
+            fully_filled = filled_notional >= want_notional
+        else:
+            fully_filled = filled_qty >= want_quantity
+        avg_price = filled_notional / filled_qty if filled_qty > 0 else None
+    return {
+        "filled_quantity": filled_qty,
+        "filled_notional": filled_notional,
+        "avg_price": avg_price,
+        "levels_used": levels_used,
+        "fully_filled": fully_filled,
+    }

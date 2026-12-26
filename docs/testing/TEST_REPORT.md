@@ -1,5 +1,11 @@
 # Звіт перевірки поточного зрізу
 
+## 0.2.20 — EXEC-002 (часткові наповнення, вплив, безпечне скасування)
+
+- Python: 535 passed (+6 нових у `test_execution.py`): парсинг глибини (толерантний до битих рядків), повне book-walk наповнення з ненульовим impact, часткова купівля (гроші лишаються, залишок скасовано, ланцюг RECEIVED→RISK_CHECKED→PARTIALLY_FILLED→CANCELLED), частковий продаж (решта позиції не чіпається), fallback-чесність (impact 0, режим top-price-fallback), подвійне скасування захисного ордера — нуль дубля.
+- Vitest 122 passed; Node-security 35 passed; typecheck/build OK.
+
+
 **Дата основного автоматичного прогону:** 2026-12-21 (Linux sandbox). Окремий фізичний Windows source-build acceptance follow-up — 2026-12-22, обмежений scope описано нижче. Жоден прогін не підтверджує відповідність повній Master Specification.
 
 ## Автоматичні перевірки — пройшли

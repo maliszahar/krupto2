@@ -671,6 +671,13 @@ class BinancePublicClient:
             timeout_seconds=30.0)
         return _object_payload(response, "exchangeInfo")
 
+    async def get_depth(self, symbol: str, limit: int = 20) -> dict[str, Any]:
+        """Public order-book depth snapshot (EXEC-002, 0.2.20): read-only."""
+        response = await self._get(
+            "/api/v3/depth", params={"symbol": symbol, "limit": limit},
+            timeout_seconds=5.0)
+        return _object_payload(response, "depth")
+
 
 class MarketService:
     def __init__(
@@ -955,6 +962,21 @@ class MarketService:
         if received > 0:
             return "DEGRADED"
         return "DISCONNECTED"
+
+    async def depth(self, symbol: str, limit: int = 20) -> dict[str, Any] | None:
+        """EXEC-002: book depth when available; None -> top-price fallback.
+
+        Tolerant by design: execution must never break because the
+        depth endpoint hiccupped — callers fall back to the fresh
+        top price and say so honestly in the order record.
+        """
+        fetch = getattr(self.client, "get_depth", None)
+        if not callable(fetch):
+            return None
+        try:
+            return await fetch(symbol, limit)
+        except Exception:
+            return None
 
     async def exchange_info(self) -> dict[str, Any]:
         """INSTRUMENT-001 (0.2.17): raw exchangeInfo via the client."""

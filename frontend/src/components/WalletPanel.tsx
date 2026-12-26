@@ -76,6 +76,9 @@ function OrdersSection() {
           {order.side === 'BUY' ? 'Купівля' : 'Продаж'} {order.symbol}
           {order.amount ? ` · ${order.amount}` : ''} — <b>{order.state}</b>
           {order.reject_reason ? ` · причина відмови: ${order.reject_reason}` : ''}
+          {order.filled_quantity ? ` · виконано: ${order.filled_quantity}${order.filled_notional ? ` (${order.filled_notional} USDT)` : ''}` : ''}
+          {order.impact_bps != null && Number(order.impact_bps) !== 0 ? ` · вплив на ціну: ${order.impact_bps} bps` : ''}
+          {order.execution_mode === 'book-walk' ? ' · за книгою заявок' : order.execution_mode === 'top-price-fallback' ? ' · за топ-ціною (книга недоступна)' : ''}
           {' · '}{order.history.map(step => step.state).join(' → ')}
         </p>
       ))}
