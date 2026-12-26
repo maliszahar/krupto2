@@ -210,6 +210,7 @@ def build_backtest_record(report: dict, *, app_version=None) -> dict:
         "max_drawdown_pct": report.get("max_drawdown_pct"),
         "exposure_pct": report.get("exposure_pct"),
         "model": report.get("model"),
+        "horizon_bars": report.get("horizon_bars"),
         "bars": report.get("bars"),
         "retrains": report.get("retrains"),
         "test_bars": report.get("test_bars"),
@@ -314,6 +315,29 @@ class PredictionJournalStore:
             if isinstance(symbol, str) and symbol:
                 runs[symbol] = runs.get(symbol, 0) + 1
         return runs
+
+    # STAT-001 (0.1.105): fields of a journal backtest_run shown per coin.
+    BACKTEST_SUMMARY_FIELDS = (
+        "seq", "recorded_at", "strategy", "model", "horizon_bars", "interval",
+        "total_return_pct", "buy_hold_return_pct", "final_equity", "trades",
+        "wins", "fees_paid", "max_drawdown_pct", "exposure_pct",
+    )
+
+    def latest_backtests_by_symbol(self) -> dict[str, dict]:
+        """Newest backtest_run summary per symbol over the WHOLE journal."""
+        with self._lock:
+            records, _invalid = self._read_records()
+        latest: dict[str, dict] = {}
+        for record in records:
+            if record.get("kind") != "backtest_run":
+                continue
+            symbol = record.get("symbol")
+            if not (isinstance(symbol, str) and symbol):
+                continue
+            latest[symbol] = {
+                field: record.get(field) for field in self.BACKTEST_SUMMARY_FIELDS
+            }
+        return latest
 
     def status(self, limit: int = _MAX_STATUS_RECORDS) -> dict:
         with self._lock:

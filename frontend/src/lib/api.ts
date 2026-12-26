@@ -57,6 +57,14 @@ export type CoinStatRow = {
   brier: number | null;
   pending: number;
   journal_runs: number;
+  last_backtest?: {
+    seq?: number; strategy?: string | null; model?: string | null;
+    horizon_bars?: number | null; interval?: string;
+    total_return_pct?: number | null; buy_hold_return_pct?: number | null;
+    final_equity?: number | null; trades?: number | null; wins?: number | null;
+    fees_paid?: number | null; max_drawdown_pct?: number | null;
+    exposure_pct?: number | null;
+  } | null;
 };
 export type CoinStatistics = {
   coins: CoinStatRow[];
@@ -751,9 +759,9 @@ export const api = {
   historyBacktest: (symbol:string, interval:string, strategy='momentum') =>
     post<BacktestReport>('/api/history/baselines',
       {symbol, interval, horizon: 5, backtest: true, backtest_strategy: strategy}),
-  historyBacktestModel: (symbol:string, interval:string, modelKind='logistic') =>
+  historyBacktestModel: (symbol:string, interval:string, modelKind='logistic', horizon=5) =>
     post<BacktestReport>('/api/history/baselines',
-      {symbol, interval, horizon: 5, backtest_model: true, backtest_model_kind: modelKind}),
+      {symbol, interval, horizon, backtest_model: true, backtest_model_kind: modelKind}),
   historyParquetExport: (symbol:string, interval:string) =>
     post<HistoryParquetExportResult>('/api/history/parquet', {symbol, interval}),
 };

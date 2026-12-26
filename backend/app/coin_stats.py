@@ -38,16 +38,25 @@ def _sum_by_symbol(entries: Any, field: str) -> dict[str, int]:
 
 def build_coin_statistics(*, history_status: dict, parquet_status: dict,
                           prediction_stats: dict, journal_runs: dict,
-                          invalid_lines: dict | None = None) -> dict:
-    """Compose the per-coin table from store aggregates (see module docstring)."""
+                          invalid_lines: dict | None = None,
+                          last_backtests: dict | None = None) -> dict:
+    """Compose the per-coin table from store aggregates (see module docstring).
+
+    ``last_backtests`` (0.1.105): newest journal backtest summary per symbol,
+    attached as ``last_backtest`` (None when the coin was never backtested).
+    """
     candles = _sum_by_symbol((history_status or {}).get("entries"), "candles")
     parquet_rows = _sum_by_symbol((parquet_status or {}).get("entries"), "rows")
     prediction_stats = prediction_stats or {}
     journal_runs = journal_runs or {}
+    last_backtests = last_backtests or {}
 
     symbols = set(candles) | set(parquet_rows) | set(prediction_stats) | {
         symbol for symbol, runs in journal_runs.items()
         if isinstance(symbol, str) and symbol and _positive_int(runs) > 0
+    } | {
+        symbol for symbol in last_backtests
+        if isinstance(symbol, str) and symbol
     }
     coins = []
     for symbol in symbols:
@@ -64,6 +73,7 @@ def build_coin_statistics(*, history_status: dict, parquet_status: dict,
             "brier": predicted.get("brier"),
             "pending": _positive_int(predicted.get("pending")),
             "journal_runs": _positive_int(journal_runs.get(symbol)),
+            "last_backtest": last_backtests.get(symbol),
         })
     coins.sort(key=lambda coin: (-coin["predictions"], -coin["candles"], coin["symbol"]))
 

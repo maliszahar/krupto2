@@ -483,6 +483,7 @@ def test_backtest_model_run_is_journaled(baselines_client):
     assert record["kind"] == "backtest_run"
     assert record["strategy"] == "logistic_walkforward"
     assert record["retrains"] == body["retrains"]
+    assert record["horizon_bars"] == 5  # 0.1.105: горизонт моделі в журналі
 
 
 def test_backtest_model_must_be_bool(baselines_client):

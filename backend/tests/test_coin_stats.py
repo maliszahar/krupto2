@@ -78,6 +78,52 @@ def test_journal_per_symbol_runs_counts_whole_journal(tmp_path):
     assert store.per_symbol_runs() == {"BTCUSDT": 2, "ETHUSDT": 1}
 
 
+def test_latest_backtests_by_symbol_keeps_newest_run_only(tmp_path):
+    store = PredictionJournalStore(tmp_path)
+    store.append({"kind": "backtest_run", "symbol": "BTCUSDT", "interval": "1m",
+                  "strategy": "momentum", "total_return_pct": -49.45,
+                  "exposure_pct": 88.0})
+    store.append({"kind": "baseline_run", "symbol": "BTCUSDT", "interval": "1m"})
+    newest = store.append({"kind": "backtest_run", "symbol": "BTCUSDT", "interval": "1m",
+                           "strategy": "rsi_rule", "model": None, "horizon_bars": None,
+                           "total_return_pct": 3.5, "exposure_pct": 40.0,
+                           "trades": 7})
+    store.append({"kind": "backtest_run", "symbol": "ETHUSDT", "interval": "1m",
+                  "strategy": "forest_walkforward", "model": "forest",
+                  "horizon_bars": 15, "total_return_pct": 11.3})
+    latest = store.latest_backtests_by_symbol()
+    assert latest["BTCUSDT"]["strategy"] == "rsi_rule"
+    assert latest["BTCUSDT"]["total_return_pct"] == 3.5
+    assert latest["BTCUSDT"]["seq"] == newest["seq"]
+    assert latest["ETHUSDT"]["model"] == "forest"
+    assert latest["ETHUSDT"]["horizon_bars"] == 15
+    assert "DOGEUSDT" not in latest
+
+
+def test_build_coin_statistics_attaches_last_backtest(tmp_path):
+    report = build_coin_statistics(
+        history_status={"entries": [{"symbol": "BTCUSDT", "candles": 100}]},
+        parquet_status={"entries": []},
+        prediction_stats={},
+        journal_runs={"BTCUSDT": 2},
+        last_backtests={"BTCUSDT": {"strategy": "rsi_rule",
+                                    "total_return_pct": 3.5,
+                                    "exposure_pct": 40.0}},
+    )
+    coin = report["coins"][0]
+    assert coin["last_backtest"] == {"strategy": "rsi_rule",
+                                     "total_return_pct": 3.5,
+                                     "exposure_pct": 40.0}
+
+    plain = build_coin_statistics(
+        history_status={"entries": [{"symbol": "BTCUSDT", "candles": 100}]},
+        parquet_status={"entries": []},
+        prediction_stats={},
+        journal_runs={"BTCUSDT": 1},
+    )
+    assert plain["coins"][0]["last_backtest"] is None
+
+
 def test_build_coin_statistics_composes_and_sorts():
     report = build_coin_statistics(
         history_status={"entries": [
@@ -126,7 +172,11 @@ def test_coin_statistics_route_composes_stores(monkeypatch, tmp_path):
         _prediction(bar_index=1, actual_direction=None, correct=None),
     ])
     journal = PredictionJournalStore(tmp_path)
-    journal.append({"kind": "backtest_run", "symbol": "BTCUSDT", "interval": "1m"})
+    journal.append({"kind": "backtest_run", "symbol": "BTCUSDT", "interval": "1m",
+                    "strategy": "momentum", "total_return_pct": -49.45})
+    journal.append({"kind": "backtest_run", "symbol": "BTCUSDT", "interval": "1m",
+                    "strategy": "rsi_rule", "total_return_pct": 3.5,
+                    "exposure_pct": 40.0})
     history = HistoryStore(tmp_path)
     parquet = ParquetStore(history, tmp_path)
 
@@ -149,6 +199,9 @@ def test_coin_statistics_route_composes_stores(monkeypatch, tmp_path):
     assert coin["resolved"] == 1
     assert coin["pending"] == 1
     assert coin["accuracy_pct"] == 100.0
-    assert coin["journal_runs"] == 1
+    assert coin["journal_runs"] == 2
+    assert coin["last_backtest"]["strategy"] == "rsi_rule"
+    assert coin["last_backtest"]["total_return_pct"] == 3.5
+    assert coin["last_backtest"]["exposure_pct"] == 40.0
     assert body["totals"]["coins_with_data"] == 1
     assert body["invalid_lines"] == {"predictions": 0, "journal": 0}

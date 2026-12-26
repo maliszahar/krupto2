@@ -164,7 +164,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         await service.client.close()
 
 
-app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.1.104", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.1.105", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
 logger = logging.getLogger(__name__)
 
@@ -2356,6 +2356,9 @@ async def coin_statistics():
     parquet_status = await asyncio.to_thread(_get_parquet_store().status)
     prediction_stats = await asyncio.to_thread(_get_prediction_log().per_symbol_stats)
     journal_runs = await asyncio.to_thread(_get_prediction_journal().per_symbol_runs)
+    # STAT-001 (0.1.105): newest backtest summary per coin from the same journal.
+    last_backtests = await asyncio.to_thread(
+        _get_prediction_journal().latest_backtests_by_symbol)
     invalid_lines = {
         "predictions": (await asyncio.to_thread(_get_prediction_log().status))["invalid_lines"],
         "journal": (await asyncio.to_thread(_get_prediction_journal().status))["invalid_lines"],
@@ -2363,7 +2366,7 @@ async def coin_statistics():
     return build_coin_statistics(
         history_status=history_status, parquet_status=parquet_status,
         prediction_stats=prediction_stats, journal_runs=journal_runs,
-        invalid_lines=invalid_lines)
+        invalid_lines=invalid_lines, last_backtests=last_backtests)
 
 
 async def _backfill_symbol(store: HistoryStore, symbol: str, interval: str) -> dict:

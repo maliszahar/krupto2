@@ -23,6 +23,11 @@
 - `npm run typecheck`, `npm run build`, syntax checks; живий backend у sandbox: health 200, без токена 401, ціни без доступу до Binance — чесний DISCONNECTED/UNAVAILABLE.
 - Binance live, Electron binary/runtime, Windows GUI та installer не перевірені.
 
+## 0.1.105 — Горизонт бектесту моделі та останній бектест у статистиці монет
+
+- «Горизонт моделі» (1/5/15/30) на сторінці «Навчання ШІ» перед «Бектест моделі»; горизонт іде в тіло запиту, нота і журнал прогонів (`horizon_bars`) його показують/зберігають.
+- Колонка «Останній бектест» у «Статистиці монет»: `PredictionJournalStore.latest_backtests_by_symbol()` віддає найновіший зібраний підсумок `backtest_run` по кожній монеті; ендпоінт статистики приєднує як `last_backtest` (null без бектестів).
+
 ## 0.1.104 — BACKTEST-001: вибір стратегії правила й моделі бектесту
 
 - На сторінці «Навчання ШІ»: «Стратегія бектесту» (momentum / mean_reversion / нова rsi_rule) і «Модель бектесту» (logistic / forest) перед відповідними кнопками бектесту; вибір іде в тіло запиту (`backtest_strategy` / `backtest_model_kind`, білі списки в Electron і чесна 422 у backend для невідомих значень).
