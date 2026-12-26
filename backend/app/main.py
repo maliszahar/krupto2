@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import hmac
 import os
 from pathlib import Path
@@ -1679,6 +1680,76 @@ _orders_lock = threading.Lock()
 _MAX_ORDERS = 200
 _protective_states: dict[str, str] = {}
 
+# RA-17 (0.2.51): реєстр станів переживає перезапуск — знімок останніх
+# _MAX_ORDERS ордерів зберігається на диск при кожній зміні (best-effort:
+# буккіпінг ніколи не ламає саму угоду) і підмішується назад при читанні.
+_ORDER_STATES_FILENAME = "order_states.json"
+
+
+def _order_states_path() -> Path:
+    return default_data_dir() / _ORDER_STATES_FILENAME
+
+
+def _persist_orders_locked() -> None:
+    """Best-effort знімок реєстру станів. Викликач тримає _orders_lock."""
+    try:
+        payload = {"version": 1,
+                   "orders": [order.to_payload() for order in _orders.values()]}
+        text = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+        path = _order_states_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = path.parent / (path.name + ".tmp")
+        tmp_path.write_text(text, encoding="utf-8")
+        os.replace(tmp_path, path)
+    except (OSError, TypeError, ValueError):
+        pass
+
+
+def _restore_orders_locked() -> None:
+    """Підмішати збережені стани, яких ще немає в памʼяті. Викликач тримає лок."""
+    try:
+        payload = json.loads(_order_states_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return
+    if not isinstance(payload, dict) or payload.get("version") != 1:
+        return
+    items = payload.get("orders")
+    if not isinstance(items, list):
+        return
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        key = item.get("key")
+        if not isinstance(key, str) or not key or key in _orders:
+            continue
+        try:
+            state = OrderState(str(item.get("state") or ""))
+            order = Order(
+                key=key,
+                symbol=str(item.get("symbol") or ""),
+                side=str(item.get("side") or ""),
+                amount=item.get("amount") if isinstance(item.get("amount"), str) else None,
+            )
+        except ValueError:
+            continue
+        order.state = state
+        order.execution_mode = item.get("execution_mode") if isinstance(item.get("execution_mode"), str) else None
+        order.filled_quantity = item.get("filled_quantity") if isinstance(item.get("filled_quantity"), str) else None
+        order.filled_notional = item.get("filled_notional") if isinstance(item.get("filled_notional"), str) else None
+        order.reject_reason = item.get("reject_reason") if isinstance(item.get("reject_reason"), str) else None
+        history = item.get("history")
+        if isinstance(history, list) and history:
+            restored_history = [
+                {"state": str(entry.get("state") or ""), "at": str(entry.get("at") or ""),
+                 "reason": str(entry.get("reason") or "")}
+                for entry in history if isinstance(entry, dict)
+            ]
+            if restored_history:
+                order.history = restored_history
+        _orders[key] = order
+    while len(_orders) > _MAX_ORDERS:
+        _orders.pop(next(iter(_orders)))
+
 
 def _register_order(key: str, symbol: str, side: str, amount: str | None = None) -> Order:
     with _orders_lock:
@@ -1689,6 +1760,7 @@ def _register_order(key: str, symbol: str, side: str, amount: str | None = None)
         _orders[key] = order
         while len(_orders) > _MAX_ORDERS:
             _orders.pop(next(iter(_orders)))
+        _persist_orders_locked()
         return order
 
 
@@ -1700,6 +1772,10 @@ def _order_transition(order: Order, new_state: OrderState, reason: str = "") -> 
             order.transition(new_state, reason)
         except InvalidTransitionError:
             pass
+        else:
+            # RA-17: кожен успішний перехід одразу на диск — перезапуск
+            # не губить історію станів (FILLED/REJECTED із причинами).
+            _persist_orders_locked()
 
 
 def _reject_reason(exc: Exception) -> str:
@@ -1823,6 +1899,7 @@ async def _plan_execution(symbol: str, side: str, *, top_price: Decimal,
 async def wallet_orders():
     """EXEC-001 (0.2.19): формальні стани ордерів і захисних ордерів."""
     with _orders_lock:
+        _restore_orders_locked()  # RA-17: стани після перезапуску підмішуються з диска
         orders = [record.to_payload() for record in reversed(list(_orders.values()))][:50]
         tracked = dict(_protective_states)
     protective: list[dict] = []
@@ -1844,7 +1921,8 @@ async def wallet_orders():
         "order_states": [state.value for state in OrderState],
         "protective_states": [state.value for state in ProtectiveState],
         "note": ("Стани формальні: перехід, якого немає в машині, записати неможливо. "
-                 "PARTIALLY_FILLED — стан для часткових виконань (EXEC-002)."),
+                 "PARTIALLY_FILLED — стан для часткових виконань (EXEC-002). "
+                 "Останні 200 станів зберігаються на диск і переживають перезапуск (RA-17)."),
     }
 
 
@@ -2503,8 +2581,10 @@ async def risk_emergency(payload: RiskEmergencyRequest):
         return await _risk_status_payload()
 
     # CLOSE_ALL — це вихід, тому шлюз ризиків його не блокує ніколи.
-    # Кожна позиція закривається за свіжим Bid; невдачі чесно повертаються
-    # у списку failed, а не маскуються під успіх.
+    # RA-17 (0.2.51): кожна позиція закривається через _execute_sell, а не
+    # напряму через wallet — ордер проходить машину станів EXEC-001
+    # (реєстр, план виконання, venue-фільтри), а захисний ордер прибирає
+    # той самий шлях. Невдачі чесно повертаються у списку failed.
     wallet = _get_wallet()
     try:
         snapshot = wallet.snapshot()
@@ -2514,21 +2594,12 @@ async def risk_emergency(payload: RiskEmergencyRequest):
     failed: list[dict] = []
     for position in snapshot.positions:
         try:
-            price = await _fresh_execution_price(position.symbol, "SELL")
+            result = await _execute_sell(
+                position.symbol, position.quantity, f"close-all-{uuid4().hex}")
         except HTTPException as exc:
             failed.append({"symbol": position.symbol, "detail": str(exc.detail)})
             continue
-        try:
-            result = wallet.sell_market(
-                position.symbol, position.quantity, price,
-                _simulation_fee_policy(), f"close-all-{uuid4().hex}",
-            )
-            closed.append(_trade_payload(result))
-            _drop_protective_if_position_closed(wallet, position.symbol)
-        except WalletError as exc:
-            failed.append({"symbol": position.symbol, "detail": str(exc)})
-        except OSError:
-            failed.append({"symbol": position.symbol, "detail": "Не вдалося записати локальний журнал віртуального гаманця."})
+        closed.append(result)
     return {"closed": closed, "failed": failed, "mode": "PAPER_ONLY"}
 
 

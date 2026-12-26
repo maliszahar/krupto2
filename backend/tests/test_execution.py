@@ -432,3 +432,37 @@ def test_protective_stop_refused_on_unverified_equity(execution_client, monkeypa
                                                    "stop_loss_price": "99000"}})])
     assert result.status_code == 403, result.text
     assert "EQUITY_UNVERIFIED" in result.text
+
+
+def test_order_states_survive_restart_via_disk(execution_client, monkeypatch):
+    # RA-17 (0.2.51): реєстр станів більше не лише в памʼяті — після
+    # "перезапуску" (порожній _orders) FILLED-угода відновлюється з диска
+    # разом із історією переходів.
+    _state, call = execution_client
+    _created, bought, _report = call([_init(), _buy(key="ord-persist-1"), _orders()])
+    assert bought.status_code == 200, bought.text
+
+    monkeypatch.setattr(main_module, "_orders", {})  # == рестарт процесу
+    (report,) = call([_orders()])
+    record = _by_key(report.json())["ord-persist-1"]
+    assert record["state"] == "FILLED"
+    assert [h["state"] for h in record["history"]] == ["RECEIVED", "RISK_CHECKED", "FILLED"]
+    assert record["filled_quantity"]
+
+
+def test_close_all_registers_order_states(execution_client):
+    # RA-17 (0.2.51): CLOSE_ALL іде через _execute_sell — продажі
+    # зʼявляються в реєстрі станів, а не лише в історії гаманця.
+    _state, call = execution_client
+    _created, bought, closed, report = call([
+        _init(), _buy(key="ord-close-buy"),
+        ("POST", "/api/risk/emergency", {"headers": AUTH, "json": {"action": "CLOSE_ALL"}}),
+        _orders(),
+    ])
+    assert bought.status_code == 200, bought.text
+    assert closed.status_code == 200, closed.text
+    assert len(closed.json()["closed"]) == 1
+    sell_key = closed.json()["closed"][0]["idempotency_key"]
+    assert sell_key.startswith("close-all-")
+    record = _by_key(report.json())[sell_key]
+    assert record["side"] == "SELL" and record["state"] == "FILLED"
