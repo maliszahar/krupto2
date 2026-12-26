@@ -383,16 +383,49 @@ class SpotPaperWallet:
             idempotency_key=memo["key"], replayed=False,
         )
 
-    def _replay_trade(self, trade_key: str, expected_kind: str) -> PaperTradeResult | None:
+    def _replay_trade(self, trade_key: str, expected_kind: str, *,
+                      symbol: str | None = None, amount: Decimal | None = None,
+                      quantity: Decimal | None = None) -> PaperTradeResult | None:
+        """Idempotent replay with a request fingerprint (RA-07, 0.2.50).
+
+        Same key + same parameters -> the original trade, replayed.
+        Same key + different symbol/amount/quantity -> WalletError
+        (409 on the API): the client must never receive a silent
+        "success" for a different operation than the one requested.
+        Price is deliberately NOT part of the fingerprint: a retry
+        after a timeout legitimately re-quotes at a fresh price, while
+        symbol and amount are what the caller actually asked for.
+        Legacy memos without ``request_amount`` (pre-0.2.50 buys) verify
+        by symbol only — their exact amount cannot be reconstructed
+        from the rounded fill. Sells verify by the memo quantity,
+        which always equals the requested quantity.
+        """
         for entry in self._ledger.entries():
             if entry.idempotency_key != trade_key:
                 continue
             if entry.kind != expected_kind:
                 raise WalletError("Ключ ідемпотентності вже використано для іншої операції.")
             try:
-                return replace(self._parse_trade_memo(entry.memo), replayed=True)
+                result = self._parse_trade_memo(entry.memo)
+                raw_memo = json.loads(entry.memo)
             except (KeyError, TypeError, ValueError, ArithmeticError) as exc:
                 raise WalletError("Запис попередньої угоди пошкоджено; повторне виконання заблоковано.") from exc
+            mismatch = symbol is not None and raw_memo.get("symbol") != symbol
+            if not mismatch and amount is not None and isinstance(raw_memo.get("request_amount"), str):
+                try:
+                    mismatch = Decimal(raw_memo["request_amount"]) != amount
+                except (ArithmeticError, ValueError):
+                    mismatch = True
+            if not mismatch and quantity is not None:
+                try:
+                    mismatch = Decimal(raw_memo.get("quantity", "")) != quantity
+                except (ArithmeticError, ValueError, TypeError):
+                    mismatch = True
+            if mismatch:
+                raise WalletError(
+                    "Ключ ідемпотентності вже використано з іншими параметрами операції "
+                    "(інший символ або сума). Повторіть запит із новим ключем.")
+            return replace(result, replayed=True)
         return None
 
     @staticmethod
@@ -514,8 +547,8 @@ class SpotPaperWallet:
             return self._replay_trade(f"paper-trade:{trade_key}", expected_kind)
 
     @staticmethod
-    def _trade_memo(result: PaperTradeResult) -> str:
-        return json.dumps({
+    def _trade_memo(result: PaperTradeResult, request_amount: Decimal | None = None) -> str:
+        memo = {
             "v": 1, "side": result.side, "symbol": result.symbol,
             "price": format(result.price, "f"), "quantity": format(result.quantity, "f"),
             "gross": format(result.gross_notional_usdt, "f"), "fee": format(result.fee_usdt, "f"),
@@ -523,25 +556,42 @@ class SpotPaperWallet:
             "basis": format(result.cost_basis_released_usdt, "f") if result.cost_basis_released_usdt is not None else None,
             "realized": format(result.realized_gross_pnl_usdt, "f") if result.realized_gross_pnl_usdt is not None else None,
             "key": result.idempotency_key,
-        }, separators=(",", ":"), sort_keys=True)
+        }
+        if request_amount is not None:
+            # RA-07: відбиток запитуваної суми (без ціни) для звірки replay.
+            memo["request_amount"] = format(request_amount, "f")
+        return json.dumps(memo, separators=(",", ":"), sort_keys=True)
 
-    def _post_trade(self, kind: str, trade_key: str, postings, result: PaperTradeResult) -> PaperTradeResult:
+    def _post_trade(self, kind: str, trade_key: str, postings, result: PaperTradeResult,
+                    request_amount: Decimal | None = None) -> PaperTradeResult:
         self._create_snapshot()
         try:
-            self._ledger.post(trade_key, kind, postings, memo=self._trade_memo(result))
+            self._ledger.post(trade_key, kind, postings,
+                              memo=self._trade_memo(result, request_amount))
         except LedgerError as exc:
             raise WalletError(str(exc)) from exc
         self._create_snapshot(after_write=True)
         return result
 
     def buy_market(self, symbol: str, amount_usdt: Decimal, price: Decimal,
-                   fee_policy: FeePolicy, idempotency_key: str) -> PaperTradeResult:
-        """Spend up to ``amount_usdt`` (fee included) at an explicit ask price."""
+                   fee_policy: FeePolicy, idempotency_key: str,
+                   request_amount_usdt: Decimal | None = None) -> PaperTradeResult:
+        """Spend up to ``amount_usdt`` (fee included) at an explicit ask price.
+
+        ``request_amount_usdt`` (RA-07): the caller-level amount the
+        idempotency fingerprint is checked against. Defaults to
+        ``amount_usdt``; the API layer passes the originally requested
+        sum because the effective spend can differ after a partial
+        book-walk fill, and a retry must still replay honestly.
+        """
         symbol, price, idempotency_key = self._validate_trade_inputs(symbol, price, idempotency_key)
         amount_usdt = self._require_positive_decimal(amount_usdt, "Сума купівлі")
+        fingerprint = (self._require_positive_decimal(request_amount_usdt, "Сума запиту купівлі")
+                       if request_amount_usdt is not None else amount_usdt)
         trade_key = f"paper-trade:{idempotency_key}"
         with self._lock:
-            replayed = self._replay_trade(trade_key, TRADE_BUY_KIND)
+            replayed = self._replay_trade(trade_key, TRADE_BUY_KIND,
+                                          symbol=symbol, amount=fingerprint)
             if replayed is not None:
                 return replayed
             entries = self._ledger.entries()
@@ -578,7 +628,8 @@ class SpotPaperWallet:
                 cost_basis_released_usdt=None, realized_gross_pnl_usdt=None,
                 idempotency_key=idempotency_key,
             )
-            return self._post_trade(TRADE_BUY_KIND, trade_key, postings, result)
+            return self._post_trade(TRADE_BUY_KIND, trade_key, postings, result,
+                                    request_amount=fingerprint)
 
     def sell_market(self, symbol: str, quantity: Decimal, price: Decimal,
                     fee_policy: FeePolicy, idempotency_key: str) -> PaperTradeResult:
@@ -587,7 +638,8 @@ class SpotPaperWallet:
         quantity = self._require_positive_decimal(quantity, "Кількість для продажу")
         trade_key = f"paper-trade:{idempotency_key}"
         with self._lock:
-            replayed = self._replay_trade(trade_key, TRADE_SELL_KIND)
+            replayed = self._replay_trade(trade_key, TRADE_SELL_KIND,
+                                          symbol=symbol, quantity=quantity)
             if replayed is not None:
                 return replayed
             entries = self._ledger.entries()

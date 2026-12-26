@@ -325,3 +325,23 @@ def test_cycle_trades_only_on_configured_strategy(monkeypatch, tmp_path):
     assert decision["action"] == "BUY"
     assert decision["strategy"] == "logistic"
     assert "logistic" in decision["detail"]
+
+
+def test_cycle_fails_closed_without_server_time(monkeypatch, tmp_path):
+    # RA-09 (0.2.50): серверний час недоступний -> гард свіжості не працює,
+    # тож прохід пропущено повністю (0 угод), причина — у стані циклу.
+    wallet, predictions, cycle_store = _cycle_env(monkeypatch, tmp_path)
+
+    async def unreachable_server_time(*, timeout_seconds=None):
+        raise RuntimeError("network down")
+
+    monkeypatch.setattr(main_module.service.client, "_get_server_time_ms",
+                        unreachable_server_time)
+    predictions.append_many([_prediction()])  # p=0.9 — свіжий на вигляд сигнал
+    summary = asyncio.run(main_module._paper_cycle_once())
+    assert summary["decisions"] == 0
+    assert "Серверний час" in summary["error"]
+    assert not wallet.snapshot().positions
+    _settings, state = cycle_store.get()
+    assert state["buys"] == 0 and state["sells"] == 0
+    assert "Серверний час" in (state.get("last_error") or "")

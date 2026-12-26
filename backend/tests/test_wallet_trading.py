@@ -294,3 +294,34 @@ def test_restore_rejects_bad_name_and_tampered_copy(tmp_path):
         wallet.restore_from_snapshot(good)
     assert wallet.snapshot().cash == cash_before  # журнал недоторканий
     ledger.close()
+
+
+def test_idempotency_key_reuse_with_different_params_is_conflict(tmp_path):
+    # RA-07 (0.2.50): той самий ключ з іншими символом/сумою — не тихий
+    # чужий успіх, а WalletError (409 на API); баланс не рухається.
+    ledger, wallet = _wallet(tmp_path)
+    original = wallet.buy_market("BTCUSDT", D("1000"), D("100000"), POLICY, "bench-buy-1")
+    cash_after_buy = wallet.snapshot().cash
+
+    with pytest.raises(WalletError, match="іншими параметрами"):
+        wallet.buy_market("ETHUSDT", D("9999"), D("2000"), POLICY, "bench-buy-1")
+    with pytest.raises(WalletError, match="іншими параметрами"):
+        wallet.buy_market("BTCUSDT", D("2000"), D("100000"), POLICY, "bench-buy-1")
+    assert wallet.snapshot().cash == cash_after_buy
+
+    # Той самий ключ + ті самі параметри (інша свіжа ціна) — законний replay.
+    replayed = wallet.buy_market("BTCUSDT", D("1000"), D("110000"), POLICY, "bench-buy-1")
+    assert replayed.replayed is True
+    assert replayed.price == original.price
+    assert replayed.quantity == original.quantity
+    assert wallet.snapshot().cash == cash_after_buy
+
+    # Продаж: інша кількість тим самим ключем — теж конфлікт, не replay.
+    wallet.sell_market("BTCUSDT", D("0.00499"), D("110000"), POLICY, "bench-sell-1")
+    cash_after_sell = wallet.snapshot().cash
+    with pytest.raises(WalletError, match="іншими параметрами"):
+        wallet.sell_market("BTCUSDT", D("0.005"), D("110000"), POLICY, "bench-sell-1")
+    replayed_sell = wallet.sell_market("BTCUSDT", D("0.00499"), D("120000"), POLICY, "bench-sell-1")
+    assert replayed_sell.replayed is True
+    assert wallet.snapshot().cash == cash_after_sell
+    ledger.close()

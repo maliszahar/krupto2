@@ -1943,7 +1943,11 @@ async def _execute_buy(symbol: str, amount: Decimal, key: str, *,
         executed: list[PaperTradeResult] = []
 
         def _buy_call() -> PaperTradeResult:
-            result = wallet.buy_market(symbol, _spend, _exec_price, _simulation_fee_policy(), key)
+            # RA-07 (0.2.50): відбиток ідемпотентності — запитувана сума
+            # користувача, а не фактичний спенд після book-walk (часткове
+            # заповнення не має ламати чесний replay тієї самої операції).
+            result = wallet.buy_market(symbol, _spend, _exec_price, _simulation_fee_policy(), key,
+                                       request_amount_usdt=amount)
             executed.append(result)
             return result
 
@@ -1967,7 +1971,7 @@ async def _execute_buy(symbol: str, amount: Decimal, key: str, *,
                 _spend = _plan["filled_notional"] * (Decimal(1) + _rate)
             order.execution_mode = _plan["mode"]
             order.impact_bps = _plan["impact_bps"]
-            # Ідемпотентний replay не є новим входом: свіжий план его не
+            # Ідемпотентний replay не є новим входом: свіжий план його не
             # стосується, гаманець поверне оригінальну угоду. RA-07 звірить
             # параметри запиту окремо; тут лише не блокуємо replay свіжим
             # стоп-ціновим гардом нижче.
@@ -2168,13 +2172,24 @@ async def _paper_cycle_once() -> dict:
     # 0.1.95: свіжість сигналу. Прогноз, записаний давно (історія не росла,
     # програма була закрита), не повинен торгувати за ПОТОЧНОЮ ціною:
     # бар сигналу має бути серед найновіших закритих для свого горизонту.
-    # Час беремо біржовий (один запит на прохід); недоступний — без гарда.
+    # Час беремо біржовий (один запит на прохід).
     server_now_ms: int | None = None
     try:
         fetched_now_ms, _read_at = await service.client._get_server_time_ms()
         server_now_ms = int(fetched_now_ms)
     except Exception:
         server_now_ms = None
+    if server_now_ms is None:
+        # RA-09 (0.2.50): без підтвердженого серверного часу гард свіжості
+        # не працює, тож прохід пропускається fail-closed (як виконання
+        # пропускає угоду без свіжої ціни) — сигнал будь-якої давнини
+        # торгувати не має права. Причина пишеться в стан циклу.
+        message = ("Серверний час Binance недоступний — прохід paper-циклу пропущено: "
+                   "без нього неможливо відрізнити свіжий сигнал від застарілого.")
+        await asyncio.to_thread(store.record_cycle, [], error=message)
+        summary["error"] = message
+        summary["skipped_stale"] = len(latest)
+        return summary
     last_by_series = state.get("last_by_series") or {}
     for (symbol, interval, horizon), prediction in sorted(latest.items()):
         probability = float(prediction["probability_up"])
@@ -2184,7 +2199,7 @@ async def _paper_cycle_once() -> dict:
             continue
         open_time = prediction.get("bar_open_time_ms")
         step_ms = HISTORY_INTERVALS_MS.get(interval)
-        if step_ms and server_now_ms is not None \
+        if step_ms \
                 and isinstance(open_time, int) and not isinstance(open_time, bool) \
                 and server_now_ms - open_time > step_ms * (horizon * 3 + 3):
             summary["skipped_stale"] += 1
