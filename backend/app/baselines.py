@@ -53,7 +53,7 @@ import math
 from datetime import datetime
 
 from .calibration import calibration_correction
-from .dataset import EXPECTED_COLUMNS
+from .dataset import EXPECTED_COLUMNS, validate_columns
 from .features import FEATURE_NAMES, FeatureError, compute_features
 from .history import INTERVALS_MS
 from .logreg import predict as _logreg_predict
@@ -1381,7 +1381,16 @@ def evaluate_columns_triple_barrier_model(columns: dict, *, tp_mult=DEFAULT_TP_M
     }
 
 
-def _load_parquet_columns(parquet_store: ParquetStore, symbol: str, interval: str) -> dict:
+def _load_parquet_columns_checked(parquet_store: ParquetStore, symbol: str,
+                                  interval: str) -> tuple[dict, dict]:
+    """Parquet loader + DATA-003 валідація сировини (RA-19, 0.2.51).
+
+    Раніше ML/backtest-шляхи брали колонки без перевірок received_at/сітки/
+    OHLC-меж (вони робилися лише при збірці датасету): підправлена вручну
+    історія з переекспортом мовчки отруювала навчання. Тепер INVALID-серія
+    відхиляється з причиною, DEGRADED повертається разом із вердиктом
+    якості — виклидач кладе його в звіт як ``data_quality``.
+    """
     if interval not in INTERVALS_MS:
         raise BaselineError(f"Непідтримуваний інтервал: {interval!r}.")
     try:
@@ -1390,11 +1399,37 @@ def _load_parquet_columns(parquet_store: ParquetStore, symbol: str, interval: st
         raise  # відсутній pyarrow (503 на API) або контрольна сума — чесно нагору
     try:
         all_columns = pylist_columns(table)
-        return {name: all_columns[name] for name in EXPECTED_COLUMNS}
+        columns = {name: all_columns[name] for name in EXPECTED_COLUMNS}
     except (KeyError, TypeError, ValueError, AttributeError) as exc:
         raise BaselineError(
             f"Parquet {symbol} {interval} не має очікуваної схеми колонок: {exc}"
         ) from exc
+    try:
+        quality = validate_columns(symbol, interval, columns)
+    except Exception as exc:
+        raise BaselineError(
+            f"Parquet {symbol} {interval} не проходить валідацію сировини: {exc}"
+        ) from exc
+    if quality["status"] == "INVALID":
+        issues = "; ".join(quality["issues"])
+        raise BaselineError(
+            f"Серія {symbol} {interval} відхилена як INVALID за DATA-003: "
+            f"{issues or 'невідома причина'}.")
+    return columns, quality
+
+
+def _data_quality_payload(quality: dict) -> dict:
+    return {
+        "status": quality["status"],
+        "issues": quality["issues"],
+        "missing_steps": quality["missing_steps"],
+        "coverage_pct": quality["coverage_pct"],
+    }
+
+
+def _load_parquet_columns(parquet_store: ParquetStore, symbol: str, interval: str) -> dict:
+    columns, _quality = _load_parquet_columns_checked(parquet_store, symbol, interval)
+    return columns
 
 
 def _parquet_fingerprints(parquet_store: ParquetStore, symbol: str, interval: str) -> dict:
@@ -1412,13 +1447,14 @@ def _parquet_fingerprints(parquet_store: ParquetStore, symbol: str, interval: st
 def evaluate_parquet(parquet_store: ParquetStore, symbol: str, interval: str,
                      *, horizon: int = 5, folds: int = 0) -> dict:
     """Load one verified Parquet series and evaluate the strategies on it."""
-    columns = _load_parquet_columns(parquet_store, symbol, interval)
+    columns, quality = _load_parquet_columns_checked(parquet_store, symbol, interval)
     report = evaluate_columns(
         columns, horizon=horizon, step_ms=INTERVALS_MS[interval], folds=folds)
     return {
         "symbol": symbol,
         "interval": interval,
         **_parquet_fingerprints(parquet_store, symbol, interval),
+        "data_quality": _data_quality_payload(quality),
         **report,
     }
 
@@ -1426,13 +1462,14 @@ def evaluate_parquet(parquet_store: ParquetStore, symbol: str, interval: str,
 def evaluate_parquet_horizons(parquet_store: ParquetStore, symbol: str, interval: str,
                               *, folds: int = 5) -> dict:
     """Load one verified Parquet series and compare forward horizons on it."""
-    columns = _load_parquet_columns(parquet_store, symbol, interval)
+    columns, quality = _load_parquet_columns_checked(parquet_store, symbol, interval)
     report = evaluate_columns_horizons(
         columns, step_ms=INTERVALS_MS[interval], folds=folds)
     return {
         "symbol": symbol,
         "interval": interval,
         **_parquet_fingerprints(parquet_store, symbol, interval),
+        "data_quality": _data_quality_payload(quality),
         **report,
     }
 
@@ -1441,7 +1478,7 @@ def evaluate_parquet_triple_barrier(parquet_store: ParquetStore, symbol: str, in
                                     *, tp_mult=DEFAULT_TP_MULT, sl_mult=DEFAULT_SL_MULT,
                                     vertical_bars=DEFAULT_VERTICAL_BARS) -> dict:
     """Load one verified Parquet series and triple-barrier label it (LABEL-001)."""
-    columns = _load_parquet_columns(parquet_store, symbol, interval)
+    columns, quality = _load_parquet_columns_checked(parquet_store, symbol, interval)
     try:
         report = label_columns(
             columns, tp_mult=tp_mult, sl_mult=sl_mult, vertical_bars=vertical_bars,
@@ -1452,6 +1489,7 @@ def evaluate_parquet_triple_barrier(parquet_store: ParquetStore, symbol: str, in
         "symbol": symbol,
         "interval": interval,
         **_parquet_fingerprints(parquet_store, symbol, interval),
+        "data_quality": _data_quality_payload(quality),
         **summarize_triple_barrier(report),
     }
 
@@ -1467,9 +1505,10 @@ def evaluate_parquet_per_bar(parquet_store: ParquetStore, symbol: str, interval:
     серія помічника існує, поруч тренується спільна модель 1m+помічник.
     Відсутня серія помічника — просто без AI5, решта моделей незмінні.
     """
-    columns = _load_parquet_columns(parquet_store, symbol, interval)
+    columns, quality = _load_parquet_columns_checked(parquet_store, symbol, interval)
     helper_columns = None
     helper_step_ms = None
+    helper_warning = None
     if multi_helper_interval:
         try:
             helper_columns = _load_parquet_columns(
@@ -1477,6 +1516,11 @@ def evaluate_parquet_per_bar(parquet_store: ParquetStore, symbol: str, interval:
             helper_step_ms = INTERVALS_MS[multi_helper_interval]
         except ParquetError:
             helper_columns = None  # немає історії помічника — AI5 пропускається
+        except BaselineError as exc:
+            # RA-19: INVALID-помічник не отруює AI5 мовчки й не вбиває
+            # весь прогін — чесне попередження в звіті, AI5 пропускається.
+            helper_columns = None
+            helper_warning = str(exc)
     report = evaluate_columns_per_bar(
         columns, horizon=horizon, step_ms=INTERVALS_MS[interval],
         existing_keys=existing_keys, skip_if_complete=skip_if_complete,
@@ -1485,6 +1529,8 @@ def evaluate_parquet_per_bar(parquet_store: ParquetStore, symbol: str, interval:
         "symbol": symbol,
         "interval": interval,
         **_parquet_fingerprints(parquet_store, symbol, interval),
+        "data_quality": _data_quality_payload(quality),
+        **({"multi_helper_warning": helper_warning} if helper_warning else {}),
         **report,
     }
 
@@ -1492,7 +1538,7 @@ def evaluate_parquet_per_bar(parquet_store: ParquetStore, symbol: str, interval:
 def evaluate_parquet_live_predictions(parquet_store: ParquetStore, symbol: str, interval: str,
                                       *, horizon: int = 5) -> dict:
     """Load one verified Parquet series and predict its newest bars (PRED-002 live)."""
-    columns = _load_parquet_columns(parquet_store, symbol, interval)
+    columns, quality = _load_parquet_columns_checked(parquet_store, symbol, interval)
     report = evaluate_columns_live_predictions(
         columns, horizon=horizon, step_ms=INTERVALS_MS[interval])
     return {
@@ -1500,6 +1546,7 @@ def evaluate_parquet_live_predictions(parquet_store: ParquetStore, symbol: str, 
         "interval": interval,
         "source": "parquet",
         **_parquet_fingerprints(parquet_store, symbol, interval),
+        "data_quality": _data_quality_payload(quality),
         **report,
     }
 
@@ -1508,7 +1555,7 @@ def evaluate_parquet_triple_barrier_model(parquet_store: ParquetStore, symbol: s
                                           *, tp_mult=DEFAULT_TP_MULT, sl_mult=DEFAULT_SL_MULT,
                                           vertical_bars=DEFAULT_VERTICAL_BARS) -> dict:
     """Load one verified Parquet series and train/evaluate the label model."""
-    columns = _load_parquet_columns(parquet_store, symbol, interval)
+    columns, quality = _load_parquet_columns_checked(parquet_store, symbol, interval)
     report = evaluate_columns_triple_barrier_model(
         columns, tp_mult=tp_mult, sl_mult=sl_mult, vertical_bars=vertical_bars,
         step_ms=INTERVALS_MS[interval])
@@ -1516,6 +1563,7 @@ def evaluate_parquet_triple_barrier_model(parquet_store: ParquetStore, symbol: s
         "symbol": symbol,
         "interval": interval,
         **_parquet_fingerprints(parquet_store, symbol, interval),
+        "data_quality": _data_quality_payload(quality),
         **report,
     }
 

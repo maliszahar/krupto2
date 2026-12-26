@@ -423,3 +423,40 @@ def test_advantage_verdict_requires_significance():
     forest = strategies["forest"]
     assert forest["advantage_significant"] is True
     assert forest["advantage_verdict"] == "ADVANTAGE_CONFIRMED"
+
+
+class _FakeParquetStore:
+    def load(self, symbol, interval):
+        return object()
+
+    def manifest_entry(self, symbol, interval):
+        return {}
+
+
+def test_parquet_loader_rejects_received_before_close(monkeypatch):
+    # RA-19 (0.2.51): received_at раніше за закриття свічки (look-ahead)
+    # у Parquet — ML-шлях відхиляє серію з причиною, а не рахує на ній.
+    import backend.app.baselines as baselines_module
+    from backend.app.baselines import evaluate_parquet
+
+    columns = _columns([100.0 + 0.5 * i for i in range(300)])
+    columns["received_at"] = [c - 1000 for c in columns["close_time_ms"]]
+    monkeypatch.setattr(baselines_module, "pylist_columns", lambda table: dict(columns))
+    with pytest.raises(BaselineError, match="received_at"):
+        evaluate_parquet(_FakeParquetStore(), "BTCUSDT", "1m")
+
+
+def test_parquet_loader_warns_degraded_series_in_report(monkeypatch):
+    # RA-19 (0.2.51): серія з пропущеною свічкою (DEGRADED) рахується,
+    # але звіт несе data_quality із missing_steps — мовчазного приховування
+    # прогалин на ML-шляхах більше немає.
+    import backend.app.baselines as baselines_module
+    from backend.app.baselines import evaluate_parquet
+
+    columns = _columns([100.0 + 0.5 * i for i in range(300)])
+    for key in columns:
+        columns[key] = [v for j, v in enumerate(columns[key]) if j != 150]
+    monkeypatch.setattr(baselines_module, "pylist_columns", lambda table: dict(columns))
+    report = evaluate_parquet(_FakeParquetStore(), "BTCUSDT", "1m")
+    assert report["data_quality"]["status"] == "DEGRADED"
+    assert report["data_quality"]["missing_steps"] >= 1

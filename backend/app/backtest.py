@@ -29,7 +29,8 @@ import math
 from .baselines import (
     BaselineError,
     _build_labeled,
-    _load_parquet_columns,
+    _data_quality_payload,
+    _load_parquet_columns_checked,
     _parquet_fingerprints,
 )
 from .features import FeatureError, compute_features
@@ -390,7 +391,7 @@ def evaluate_parquet_backtest(parquet_store, symbol: str, interval: str,
                               stop_loss_pct: float | None = None,
                               take_profit_pct: float | None = None) -> dict:
     """Load one verified Parquet series and simulate the rule over it."""
-    columns = _load_parquet_columns(parquet_store, symbol, interval)
+    columns, quality = _load_parquet_columns_checked(parquet_store, symbol, interval)
     report = backtest_columns(
         columns, strategy=strategy, step_ms=INTERVALS_MS[interval],
         stop_loss_pct=stop_loss_pct, take_profit_pct=take_profit_pct)
@@ -398,6 +399,7 @@ def evaluate_parquet_backtest(parquet_store, symbol: str, interval: str,
         "symbol": symbol,
         "interval": interval,
         **_parquet_fingerprints(parquet_store, symbol, interval),
+        "data_quality": _data_quality_payload(quality),
         **report,
     }
 
@@ -408,7 +410,7 @@ def evaluate_parquet_backtest_model(parquet_store, symbol: str, interval: str,
                                     stop_loss_pct: float | None = None,
                                     take_profit_pct: float | None = None) -> dict:
     """Load one verified Parquet series and run the walk-forward model backtest."""
-    columns = _load_parquet_columns(parquet_store, symbol, interval)
+    columns, quality = _load_parquet_columns_checked(parquet_store, symbol, interval)
     report = backtest_model_columns(
         columns, horizon=horizon, step_ms=INTERVALS_MS[interval],
         model_kind=model_kind,
@@ -417,5 +419,6 @@ def evaluate_parquet_backtest_model(parquet_store, symbol: str, interval: str,
         "symbol": symbol,
         "interval": interval,
         **_parquet_fingerprints(parquet_store, symbol, interval),
+        "data_quality": _data_quality_payload(quality),
         **report,
     }
