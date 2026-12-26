@@ -1445,6 +1445,8 @@ async def _risk_status_payload() -> dict:
     daily_text: str | None = None
     drawdown_text: str | None = None
     entry_preview: bool | None = None
+    entry_preview_codes: list[str] = []
+    entry_preview_reasons: list[str] = []
     if snapshot.initialized:
         equity, equity_basis = await _current_equity(snapshot)
         try:
@@ -1459,13 +1461,28 @@ async def _risk_status_payload() -> dict:
         drawdown = drawdown_fraction(state, equity)
         daily_text = format(daily, "f") if daily is not None else None
         drawdown_text = format(drawdown, "f") if drawdown is not None else None
-        entry_preview = evaluate_entry(
+        # RA-18 (0.2.51): превʼю — частковий гейт (без суми входу,
+        # ліквідності, кореляції та ризику за стопом), тож payload чесно
+        # несе коди/причини й примітку про частковість, а UI показує рівно
+        # одну пігулку зі списком причин. Базис капіталу — той самий
+        # fail-closed (EQUITY_UNVERIFIED), що й у реального входу/стопа.
+        decision = evaluate_entry(
             config,
             state,
             equity=equity,
             open_position_count=len(snapshot.positions),
             is_new_position=True,
-        ).allowed
+        )
+        entry_preview = decision.allowed
+        entry_preview_codes = list(decision.codes)
+        entry_preview_reasons = list(decision.reasons)
+        if equity_basis in ("COST", "MIXED"):
+            entry_preview = False
+            entry_preview_codes.append("EQUITY_UNVERIFIED")
+            entry_preview_reasons.append(
+                "Капітал оцінено за собівартістю (немає свіжих цін для всіх "
+                "відкритих позицій) — реальний вхід буде заблоковано "
+                "[EQUITY_UNVERIFIED].")
 
     return {
         "initialized": snapshot.initialized,
@@ -1494,6 +1511,14 @@ async def _risk_status_payload() -> dict:
         "entries_stopped": state.entries_stopped,
         "observation_mode": state.observation_mode,
         "new_entry_allowed_preview": entry_preview,
+        "entry_preview_codes": entry_preview_codes,
+        "entry_preview_reasons": entry_preview_reasons,
+        "entry_preview_partial": True,
+        "entry_preview_note": (
+            "Попередній перегляд частковий: без суми входу, ліквідності "
+            "([LIQUIDITY_UNVERIFIED]), кореляції ([CORRELATION_UNVERIFIED]) "
+            "і ризику за стопом — реальна купівля може бути заблокована "
+            "цими гейтами, навіть якщо превʼю дозволяє."),
         "per_trade_risk_basis": "STOP_LOSS_DISTANCE_WHEN_SET",
         "correlation_basis": "HISTORY_1M_COMMON_RETURNS_50_200",
         "mode": "PAPER_ONLY",

@@ -392,6 +392,11 @@ export type RiskStatus = {
   entries_stopped: boolean;
   observation_mode: boolean;
   new_entry_allowed_preview: boolean | null;
+  // RA-18 (0.2.51): часткове превʼю входу з кодами/причинами для однієї пігулки.
+  entry_preview_codes?: string[];
+  entry_preview_reasons?: string[];
+  entry_preview_partial?: boolean;
+  entry_preview_note?: string;
   per_trade_risk_basis: string;
   mode: string;
 };

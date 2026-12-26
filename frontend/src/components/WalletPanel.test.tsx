@@ -131,6 +131,21 @@ describe('WalletPanel risk section (Stage 06 step 1)', () => {
     expect(container.textContent).toContain('Входи зупинено');
   });
 
+  it('shows exactly one blocked pill with reasons when the preview denies entries (RA-18)', async () => {
+    mockedApi.riskStatus.mockResolvedValue({
+      ...riskFixture, entries_stopped: false, new_entry_allowed_preview: false,
+      entry_preview_reasons: ['Денний ліміт збитку вичерпано.'],
+      entry_preview_note: 'Попередній перегляд частковий: без ліквідності та кореляції.',
+    } as never);
+    await act(async () => { root.render(<WalletPanel />); });
+    expect(container.textContent).not.toContain('Входи дозволено');
+    expect(container.textContent).toContain('Зараз ліміти блокують нові купівлі');
+    expect(container.textContent).toContain('Денний ліміт збитку вичерпано.');
+    expect(container.textContent).toContain('Попередній перегляд частковий');
+    expect(container.querySelectorAll('.wallet-risk-pill').length).toBe(1);
+    expect(container.querySelector('.wallet-risk-pill.blocked')).toBeTruthy();
+  });
+
   it('shows the minimum 24h volume field and sends it with saved limits (RISK-004)', async () => {
     mockedApi.riskSettings.mockResolvedValue(riskFixture as never);
     await act(async () => { root.render(<WalletPanel />); });

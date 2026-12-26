@@ -101,6 +101,11 @@ def test_risk_status_defaults_before_and_after_init(risk_client):
     assert Decimal(after_body["day_start_adjusted_equity_usdt"]) == Decimal("10000")
     assert Decimal(after_body["adjusted_high_water_mark_usdt"]) == Decimal("10000")
     assert after_body["new_entry_allowed_preview"] is True
+    # RA-18 (0.2.51): превʼю чесно часткове.
+    assert after_body["entry_preview_partial"] is True
+    assert after_body["entry_preview_codes"] == []
+    assert "LIQUIDITY_UNVERIFIED" in after_body["entry_preview_note"]
+    assert "CORRELATION_UNVERIFIED" in after_body["entry_preview_note"]
 
 
 def test_stop_entries_blocks_buy_but_sell_still_works(risk_client):
@@ -424,3 +429,20 @@ def test_correlation_settings_roundtrip_keep_when_omitted_and_validate(risk_clie
     assert bad_threshold.status_code == 422, bad_threshold.text
     (bad_limit,) = call([_settings(max_correlated_positions=21)])
     assert bad_limit.status_code == 422, bad_limit.text
+
+
+def test_entry_preview_fails_closed_on_cost_basis_equity(risk_client):
+    # RA-18 (0.2.51): капітал за собівартістю (немає свіжих цін) — превʼю
+    # входу False з кодом EQUITY_UNVERIFIED, як і реальний гейт.
+    state, call = risk_client
+    _created, bought = call([_init(), _buy()])
+    assert bought.status_code == 200, bought.text
+    state["ticker"] = {**state["ticker"], "status": "CACHED",
+                       "local_receive_age_seconds": 3.0}
+    (status,) = call([("GET", "/api/risk/status", {"headers": AUTH})])
+    assert status.status_code == 200, status.text
+    body = status.json()
+    assert body["equity_basis"] == "COST"
+    assert body["new_entry_allowed_preview"] is False
+    assert "EQUITY_UNVERIFIED" in body["entry_preview_codes"]
+    assert any("EQUITY_UNVERIFIED" in reason for reason in body["entry_preview_reasons"])

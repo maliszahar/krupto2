@@ -33,6 +33,21 @@ function pctText(fraction: string | null): string {
   return Number.isFinite(value) ? `${(value * 100).toFixed(2)}%` : '—';
 }
 
+// RA-18 (0.2.51): єдина пігулка ризику — список причин блокування входу.
+// Раніше зелена «Входи дозволено» (лише за entries_stopped) могла стояти
+// поруч із червоною «ліміти блокують», суперечачи сама собі.
+function riskBlockers(risk: RiskStatus): string[] {
+  if (risk.new_entry_allowed_preview === false) {
+    return risk.entry_preview_reasons?.length
+      ? [...risk.entry_preview_reasons]
+      : ['Зараз ліміти блокують нові купівлі'];
+  }
+  const blockers: string[] = [];
+  if (risk.entries_stopped) blockers.push('Входи зупинено');
+  if (risk.observation_mode) blockers.push('Режим спостереження увімкнено');
+  return blockers;
+}
+
 function equityBasisText(basis: string): string {
   if (basis === 'MARKET') return 'оцінено за свіжими ринковими цінами';
   if (basis === 'COST') return 'оцінено за собівартістю (немає свіжих цін)';
@@ -1104,14 +1119,17 @@ export function WalletPanel({symbols, activeSymbol, onTradeSymbolChange, onOpenC
                 </div>
               </div>
               <div className="wallet-risk-pills">
-                <span className={risk.entries_stopped ? 'wallet-risk-pill blocked' : 'wallet-risk-pill'}>
-                  {risk.entries_stopped ? 'Входи зупинено' : 'Входи дозволено'}
-                </span>
-                {risk.observation_mode && <span className="wallet-risk-pill blocked">Режим спостереження увімкнено</span>}
-                {risk.new_entry_allowed_preview === false && (
-                  <span className="wallet-risk-pill blocked">Зараз ліміти блокують нові купівлі</span>
+                {riskBlockers(risk).length > 0 ? (
+                  <span className="wallet-risk-pill blocked">
+                    Зараз ліміти блокують нові купівлі: {riskBlockers(risk).join(' ')}
+                  </span>
+                ) : (
+                  <span className="wallet-risk-pill">Входи дозволено</span>
                 )}
               </div>
+              {risk.entry_preview_note && (
+                <p className="wallet-note">{risk.entry_preview_note}</p>
+              )}
               <div className="wallet-risk-actions">
                 <button
                   type="button"
