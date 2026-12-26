@@ -1706,8 +1706,12 @@ def _place_protective_state(symbol: str) -> None:
 
 
 
-def _execution_payload(plan: dict, *, top_price: Decimal, result=None) -> dict:
+def _execution_payload(plan: dict, *, top_price: Decimal, result=None,
+                       venue_filters_applied: bool = False) -> dict:
     return {
+        # RA-08 (0.2.50): чи застосовувалися фільтри інструмента
+        # (stepSize/minQty/minNotional) до цієї угоди; false = чесні 8dp.
+        "venue_filters_applied": venue_filters_applied,
         "mode": plan["mode"],
         "avg_price": format(plan["avg_price"], "f") if plan["avg_price"] is not None else None,
         "top_price": format(top_price, "f"),
@@ -1717,6 +1721,34 @@ def _execution_payload(plan: dict, *, top_price: Decimal, result=None) -> dict:
         "filled_quantity": format(result.quantity, "f") if result is not None else None,
         "filled_notional": format(result.gross_notional_usdt, "f") if result is not None else None,
     }
+
+
+async def _venue_filters(symbol: str) -> dict | None:
+    """RA-08 (0.2.50): фільтри інструмента з реєстру точок-у-часі.
+
+    Реєстр живе лише там, де користувач синхронізував exchangeInfo.
+    Немає запису/синхронізації — None: виконання йде без venue-фільтрів
+    (8dp) і payload чесно каже venue_filters_applied=false, а не мовчить.
+    """
+    try:
+        record = await asyncio.to_thread(_get_instrument_registry().latest_as_of, symbol)
+    except Exception:
+        return None
+    if not isinstance(record, dict):
+        return None
+    parsed: dict[str, Decimal | None] = {}
+    for field in ("step_size", "min_qty", "min_notional"):
+        raw = record.get(field)
+        value: Decimal | None = None
+        if isinstance(raw, str) and raw:
+            try:
+                candidate = Decimal(raw)
+            except InvalidOperation:
+                candidate = None
+            if candidate is not None and candidate.is_finite() and candidate > 0:
+                value = candidate
+        parsed[field] = value
+    return parsed if any(parsed.values()) else None
 
 
 async def _plan_execution(symbol: str, side: str, *, top_price: Decimal,
@@ -1941,13 +1973,19 @@ async def _execute_buy(symbol: str, amount: Decimal, key: str, *,
             _spend = _plan["filled_notional"] * (Decimal(1) + _rate)
         wallet = _get_wallet()
         executed: list[PaperTradeResult] = []
+        _venue: dict | None = None  # RA-08: під локом перед виконанням
 
         def _buy_call() -> PaperTradeResult:
             # RA-07 (0.2.50): відбиток ідемпотентності — запитувана сума
             # користувача, а не фактичний спенд після book-walk (часткове
             # заповнення не має ламати чесний replay тієї самої операції).
+            # RA-08: venue-фільтри інструмента, якщо реєстр їх знає.
+            venue_kwargs = ({"quantity_step": _venue.get("step_size"),
+                             "min_qty": _venue.get("min_qty"),
+                             "min_notional": _venue.get("min_notional")}
+                            if _venue is not None else {})
             result = wallet.buy_market(symbol, _spend, _exec_price, _simulation_fee_policy(), key,
-                                       request_amount_usdt=amount)
+                                       request_amount_usdt=amount, **venue_kwargs)
             executed.append(result)
             return result
 
@@ -1971,6 +2009,7 @@ async def _execute_buy(symbol: str, amount: Decimal, key: str, *,
                 _spend = _plan["filled_notional"] * (Decimal(1) + _rate)
             order.execution_mode = _plan["mode"]
             order.impact_bps = _plan["impact_bps"]
+            _venue = await _venue_filters(symbol)
             # Ідемпотентний replay не є новим входом: свіжий план його не
             # стосується, гаманець поверне оригінальну угоду. RA-07 звірить
             # параметри запиту окремо; тут лише не блокуємо replay свіжим
@@ -2020,7 +2059,8 @@ async def _execute_buy(symbol: str, amount: Decimal, key: str, *,
                 order, OrderState.CANCELLED,
                 "залишок скасовано безпечно: видима ліквідність книги вичерпана; "
                 "кошти залишку лишилися на рахунку")
-        result_payload["execution"] = _execution_payload(_plan, top_price=price, result=result)
+        result_payload["execution"] = _execution_payload(
+            _plan, top_price=price, result=result, venue_filters_applied=_venue is not None)
         if not order.is_terminal:
             _order_transition(order, OrderState.FILLED)
         return result_payload
@@ -2061,7 +2101,13 @@ async def _execute_sell(symbol: str, quantity: Decimal, key: str) -> dict:
         if _plan["mode"] == "book-walk" and _plan["partial"]:
             _sell_qty = _plan["filled_quantity"]
         wallet = _get_wallet()
-        payload = _run_wallet_trade(lambda: wallet.sell_market(symbol, _sell_qty, _exec_price, _simulation_fee_policy(), key))
+        _venue = await _venue_filters(symbol)
+        venue_kwargs = ({"quantity_step": _venue.get("step_size"),
+                         "min_qty": _venue.get("min_qty"),
+                         "min_notional": _venue.get("min_notional")}
+                        if _venue is not None else {})
+        payload = _run_wallet_trade(lambda: wallet.sell_market(
+            symbol, _sell_qty, _exec_price, _simulation_fee_policy(), key, **venue_kwargs))
         _drop_protective_if_position_closed(wallet, symbol)
         if _plan["mode"] == "book-walk":
             order.filled_quantity = format(_plan["filled_quantity"], "f")
@@ -2075,7 +2121,8 @@ async def _execute_sell(symbol: str, quantity: Decimal, key: str) -> dict:
                 order, OrderState.CANCELLED,
                 "залишок скасовано безпечно: видима ліквідність книги вичерпана; "
                 "позиція лишається відкритою на непроданий залишок")
-        payload["execution"] = _execution_payload(_plan, top_price=price)
+        payload["execution"] = _execution_payload(
+            _plan, top_price=price, venue_filters_applied=_venue is not None)
         if not order.is_terminal:
             _order_transition(order, OrderState.FILLED)
         return payload

@@ -15,7 +15,7 @@ import shutil
 import sys
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
-from decimal import Decimal, ROUND_DOWN, ROUND_HALF_UP, localcontext
+from decimal import Decimal, ROUND_DOWN, ROUND_FLOOR, ROUND_HALF_UP, localcontext
 from pathlib import Path
 from threading import RLock
 from uuid import uuid4
@@ -364,6 +364,34 @@ class SpotPaperWallet:
             raise WalletError("Некоректний ключ ідемпотентності угоди.")
         return symbol, price, idempotency_key
 
+    # RA-08 (0.2.50): venue-фільтри інструмента (stepSize/minQty/
+    # minNotional з реєстру exchangeInfo). Гаманець лишається чистим
+    # ledger-ом: фільтри передає викликач; без них — колишня 8dp-семантика,
+    # а execution payload чесно маркує venue_filters_applied=false.
+    @staticmethod
+    def _validate_venue_filter(value, label: str) -> Decimal | None:
+        if value is None:
+            return None
+        if not isinstance(value, Decimal) or not value.is_finite() or value <= 0:
+            raise WalletError(f"Некоректне значення фільтра інструмента ({label}).")
+        return value
+
+    @staticmethod
+    def _floor_to_step(quantity: Decimal, step: Decimal) -> Decimal:
+        return (quantity / step).to_integral_value(rounding=ROUND_FLOOR) * step
+
+    def _check_venue_minimums(self, symbol: str, quantity: Decimal, price: Decimal,
+                              min_qty: Decimal | None, min_notional: Decimal | None) -> None:
+        if min_qty is not None and quantity < min_qty:
+            raise WalletError(
+                f"Кількість ({format(quantity, 'f')} {symbol}) менша за біржовий "
+                f"мінімум minQty={format(min_qty, 'f')} (venue-фільтри).")
+        if min_notional is not None and quantity * price < min_notional:
+            raise WalletError(
+                f"Ноціональна сума менша за біржовий мінімум "
+                f"minNotional={format(min_notional, 'f')} USDT (venue-фільтри); "
+                "збільште суму операції.")
+
     @staticmethod
     def _require_positive_decimal(value, label: str) -> Decimal:
         if not isinstance(value, Decimal) or not value.is_finite() or value <= 0:
@@ -575,7 +603,10 @@ class SpotPaperWallet:
 
     def buy_market(self, symbol: str, amount_usdt: Decimal, price: Decimal,
                    fee_policy: FeePolicy, idempotency_key: str,
-                   request_amount_usdt: Decimal | None = None) -> PaperTradeResult:
+                   request_amount_usdt: Decimal | None = None,
+                   quantity_step: Decimal | None = None,
+                   min_qty: Decimal | None = None,
+                   min_notional: Decimal | None = None) -> PaperTradeResult:
         """Spend up to ``amount_usdt`` (fee included) at an explicit ask price.
 
         ``request_amount_usdt`` (RA-07): the caller-level amount the
@@ -588,6 +619,9 @@ class SpotPaperWallet:
         amount_usdt = self._require_positive_decimal(amount_usdt, "Сума купівлі")
         fingerprint = (self._require_positive_decimal(request_amount_usdt, "Сума запиту купівлі")
                        if request_amount_usdt is not None else amount_usdt)
+        quantity_step = self._validate_venue_filter(quantity_step, "stepSize")
+        min_qty = self._validate_venue_filter(min_qty, "minQty")
+        min_notional = self._validate_venue_filter(min_notional, "minNotional")
         trade_key = f"paper-trade:{idempotency_key}"
         with self._lock:
             replayed = self._replay_trade(trade_key, TRADE_BUY_KIND,
@@ -605,8 +639,13 @@ class SpotPaperWallet:
                 context.prec = 50
                 target_notional = amount_usdt / (Decimal("1") + rate)
                 quantity = (target_notional / price).quantize(_QUANTUM_8DP, rounding=ROUND_DOWN)
+            if quantity_step is not None:
+                # RA-08: кількість кратна біржовому кроку (ROUND_DOWN —
+                # списуємо не більше, ніж просили).
+                quantity = self._floor_to_step(quantity, quantity_step)
             if quantity <= 0:
                 raise WalletError("Сума купівлі надто мала для цієї ціни.")
+            self._check_venue_minimums(symbol, quantity, price, min_qty, min_notional)
             fill = Fill(quantity, price, Liquidity.TAKER, fee_asset=FeeAsset.QUOTE)
             fee = calculate_fill_fee(fill, fee_policy)
             notional = fee.quote_notional
@@ -632,16 +671,32 @@ class SpotPaperWallet:
                                     request_amount=fingerprint)
 
     def sell_market(self, symbol: str, quantity: Decimal, price: Decimal,
-                    fee_policy: FeePolicy, idempotency_key: str) -> PaperTradeResult:
+                    fee_policy: FeePolicy, idempotency_key: str,
+                    quantity_step: Decimal | None = None,
+                    min_qty: Decimal | None = None,
+                    min_notional: Decimal | None = None) -> PaperTradeResult:
         """Sell an exact held ``quantity`` at an explicit bid price."""
         symbol, price, idempotency_key = self._validate_trade_inputs(symbol, price, idempotency_key)
         quantity = self._require_positive_decimal(quantity, "Кількість для продажу")
+        quantity_step = self._validate_venue_filter(quantity_step, "stepSize")
+        min_qty = self._validate_venue_filter(min_qty, "minQty")
+        min_notional = self._validate_venue_filter(min_notional, "minNotional")
+        if quantity_step is not None:
+            # RA-08: продаж квантується до кроку ДО replay-звірки, щоб
+            # відбиток (memo quantity) збігався з фактично проданим.
+            # Некратний залишок лишається пилом позиції — як на біржі.
+            quantity = self._floor_to_step(quantity, quantity_step)
+            if quantity <= 0:
+                raise WalletError("Кількість продажу надто мала для кроку інструмента (venue-фільтри).")
         trade_key = f"paper-trade:{idempotency_key}"
         with self._lock:
             replayed = self._replay_trade(trade_key, TRADE_SELL_KIND,
                                           symbol=symbol, quantity=quantity)
             if replayed is not None:
                 return replayed
+            # Мінімуми — після replay: повтор тієї самої операції повертає
+            # оригінал, навіть якщо ціна з рушила ноціональ нижче порогу.
+            self._check_venue_minimums(symbol, quantity, price, min_qty, min_notional)
             entries = self._ledger.entries()
             if not self._require_known_journal(entries):
                 raise WalletError("Віртуальний рахунок ще не створено; спочатку задайте початковий баланс.")

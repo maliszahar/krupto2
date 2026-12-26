@@ -325,3 +325,33 @@ def test_idempotency_key_reuse_with_different_params_is_conflict(tmp_path):
     assert replayed_sell.replayed is True
     assert wallet.snapshot().cash == cash_after_sell
     ledger.close()
+
+
+def test_venue_filters_quantize_and_enforce_minimums(tmp_path):
+    # RA-08 (0.2.50): stepSize квантує кількість вниз до кратного;
+    # minQty/minNotional нижче порогу — відмова з чесною причиною.
+    ledger, wallet = _wallet(tmp_path)
+    result = wallet.buy_market("BTCUSDT", D("1000"), D("100000"), POLICY, "venue-1",
+                               quantity_step=D("0.001"))
+    # сира кількість 0.00999000 -> до кроку 0.001: 0.009 (еталон аудитора)
+    assert result.quantity == D("0.009")
+    assert result.quantity % D("0.001") == 0
+
+    with pytest.raises(WalletError, match="minNotional"):
+        wallet.buy_market("BTCUSDT", D("5"), D("100000"), POLICY, "venue-2",
+                          min_notional=D("10"))
+    with pytest.raises(WalletError, match="minQty"):
+        wallet.buy_market("BTCUSDT", D("1000"), D("100000"), POLICY, "venue-3",
+                          min_qty=D("0.01"))
+    ledger.close()
+
+
+def test_venue_step_sell_leaves_dust(tmp_path):
+    # RA-08: продаж квантується до кроку; некратний залишок — пил позиції.
+    ledger, wallet = _wallet(tmp_path)
+    bought = wallet.buy_market("BTCUSDT", D("1000"), D("100000"), POLICY, "venue-sell-1")
+    sold = wallet.sell_market("BTCUSDT", bought.quantity, D("110000"), POLICY, "venue-sell-2",
+                              quantity_step=D("0.001"))
+    assert sold.quantity == D("0.009")  # 0.00999 -> кратно 0.001 вниз
+    assert wallet.snapshot().positions[0].quantity == D("0.00099")
+    ledger.close()

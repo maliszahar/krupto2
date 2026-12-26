@@ -374,3 +374,43 @@ def test_stop_risk_gate_uses_planned_avg_price(execution_client):
     assert "RISK_PER_TRADE" in result.text
     (status,) = call([("GET", "/api/wallet/status", {"headers": AUTH})])
     assert status.json()["positions"] == []  # купівлю не виконано
+
+
+class _StubVenueRegistry:
+    def __init__(self, **filters):
+        self._filters = filters
+
+    def latest_as_of(self, symbol, ts_ms=None):
+        return {"symbol": symbol, **self._filters}
+
+
+def test_buy_without_registry_sync_marks_filters_not_applied(execution_client):
+    # RA-08 (0.2.50): реєстр не синхронізовано -> виконання без фільтрів,
+    # payload чесно каже venue_filters_applied=false (колишні 8dp).
+    _state, call = execution_client
+    _c, bought = call([_init(), _buy(key="ra08-none")])
+    assert bought.status_code == 200, bought.text
+    assert bought.json()["execution"]["venue_filters_applied"] is False
+
+
+def test_buy_applies_venue_filters_when_registry_knows_symbol(execution_client, monkeypatch):
+    # RA-08: фільтри відомі (step 0.001, minNotional 5) — кількість
+    # виконання кратна кроку, payload маркує фільтри застосованими.
+    _state, call = execution_client
+    stub = _StubVenueRegistry(step_size="0.001", min_qty="0.00001", min_notional="5")
+    monkeypatch.setattr(main_module, "_get_instrument_registry", lambda: stub)
+    _c, bought = call([_init(), _buy(key="ra08-buy")])
+    assert bought.status_code == 200, bought.text
+    payload = bought.json()
+    assert payload["execution"]["venue_filters_applied"] is True
+    assert Decimal(payload["quantity"]) % Decimal("0.001") == 0
+
+
+def test_buy_below_min_notional_rejected_when_filters_known(execution_client, monkeypatch):
+    # RA-08: сума нижча за біржовий minNotional — відмова з причиною, не угода.
+    _state, call = execution_client
+    stub = _StubVenueRegistry(step_size="0.00001", min_qty="0.00001", min_notional="50")
+    monkeypatch.setattr(main_module, "_get_instrument_registry", lambda: stub)
+    _c, bought = call([_init(), _buy(key="ra08-small", amount_usdt="10")])
+    assert bought.status_code == 409, bought.text
+    assert "minNotional" in bought.text
