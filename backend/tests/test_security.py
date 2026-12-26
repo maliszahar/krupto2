@@ -262,6 +262,8 @@ def test_binance_client_has_only_public_read_methods():
     # klines та exchangeInfo, без жодних дій; get_recent_klines (Stage 09,
     # 0.1.92) — той самий публічний klines для сканера, нічого нового:
     # fetch_timings (LATENCY-001, 0.2.14) — локальна статистика тривалостей
-    # власних запитів, жодної мережевої дії; білий список лишається явним:
-    assert public_methods == {"close", "get_ticker", "get_candles", "get_klines_page", "get_recent_klines", "get_universe_symbols", "fetch_timings"}
+    # власних запитів, жодної мережевої дії; get_exchange_info
+    # (INSTRUMENT-001, 0.2.17) — лише читання публічного exchangeInfo;
+    # білий список лишається явним:
+    assert public_methods == {"close", "get_ticker", "get_candles", "get_klines_page", "get_recent_klines", "get_universe_symbols", "fetch_timings", "get_exchange_info"}
     assert not any("order" in name.lower() or "trade" in name.lower() for name in public_methods)

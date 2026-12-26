@@ -224,6 +224,27 @@ export type ResourceProfileInfo = {
   gpu_mode: string; gpu_note: string;
   background_tasks: string[]; interactive_note: string;
 };
+// INSTRUMENT-001 (0.2.17): point-in-time реєстр інструментів.
+export type InstrumentRegistryStatus = {
+  version: string; symbols_known: number; records: number; snapshots: number;
+  first_recorded_at_ms: number | null; last_recorded_at_ms: number | null; invalid_lines: number;
+};
+export type InstrumentRecord = {
+  recorded_at_ms: number; symbol: string; status: string | null; quote_asset: string | null;
+  tick_size: string | null; step_size: string | null; min_qty: string | null; min_notional: string | null;
+};
+export type InstrumentInfo = {
+  symbol: string; first_seen: InstrumentRecord; latest: InstrumentRecord;
+  history: InstrumentRecord[]; note: string;
+};
+export type InstrumentSyncResult = {
+  recorded_at_ms: number; symbols: number; written: number; previous_snapshot_at_ms: number | null;
+  diff: {
+    listed: string[]; removed: string[]; halted: string[]; resumed: string[];
+    filter_changes: {symbol: string; field: string; old: string | null; new: string | null}[];
+    counts: {listed: number; removed: number; halted: number; resumed: number; filter_changes: number};
+  };
+};
 export type SystemStatus = {
   cpu_percent: number | null;
   ram_used_gb: number | null;
@@ -814,6 +835,10 @@ export const api = {
   systemResources: () => get<ResourceProfileInfo>('/api/system/resources'),
   systemResourcesSettings: (profile: string) =>
     post<ResourceProfileInfo>('/api/system/resources/settings', {profile}),
+  instrumentsStatus: () => get<InstrumentRegistryStatus>('/api/system/instruments/status'),
+  instrumentsSync: () => post<InstrumentSyncResult>('/api/system/instruments/sync', {}),
+  instrumentInfo: (symbol: string) =>
+    get<InstrumentInfo>(`/api/system/instruments/${encodeURIComponent(symbol)}`),
   symbols: () => get<{symbols:string[]}>('/api/market/symbols'),
   prices: () => get<PriceSnapshot>('/api/market/prices'),
   marketUniverseTickers: () => get<UniverseTickers>('/api/market/universe-tickers'),

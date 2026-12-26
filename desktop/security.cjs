@@ -12,6 +12,8 @@ const ALLOWED_API_ROUTES = [
   /^\/api\/system\/status$/,
   /^\/api\/system\/selfcheck$/,
   /^\/api\/system\/resources$/, // RES-001 (0.2.16): профіль ресурсів і стан гейта
+  /^\/api\/system\/instruments\/status$/, // INSTRUMENT-001 (0.2.17): покриття реєстру
+  new RegExp(`^/api/system/instruments/${USDT_SYMBOL_SOURCE}$`), // INSTRUMENT-001: точка в часі символу
   /^\/api\/market\/symbols$/,
   /^\/api\/market\/status$/,
   /^\/api\/market\/prices$/,
@@ -59,6 +61,7 @@ const ALLOWED_POST_API_ROUTES = [
   /^\/api\/paper-cycle\/run-once$/,
   /^\/api\/recovery\/reconcile$/, // REC-001 (0.2.15): повторна звірка (порожнє тіло)
   /^\/api\/system\/resources\/settings$/, // RES-001 (0.2.16): вибір ресурсного профілю
+  /^\/api\/system\/instruments\/sync$/, // INSTRUMENT-001 (0.2.17): снапшот exchangeInfo (порожнє тіло)
 ];
 
 const RISK_EMERGENCY_ACTIONS = new Set([
@@ -270,6 +273,13 @@ function isAllowedResourcesPostBody(route, body) {
   return keys.length === 1 && keys[0] === 'profile' && RESOURCE_PROFILES.has(body.profile);
 }
 
+// Тіло синхронізації реєстру (INSTRUMENT-001, 0.2.17): лише порожній об'єкт {}.
+function isAllowedInstrumentsPostBody(route, body) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return false;
+  if (route !== '/api/system/instruments/sync') return false;
+  return Object.keys(body).length === 0;
+}
+
 function isAllowedPostApiRoute(route) {
   return isAllowedApiRoute(route, 'POST');
 }
@@ -360,4 +370,4 @@ function restartDelayMs(attemptIndex) {
   return Math.min(16000, 1000 * (2 ** attemptIndex));
 }
 
-module.exports = { isAllowedApiRoute, isAllowedPostApiRoute, isAllowedWalletPostBody, isAllowedRiskPostBody, isAllowedProtectivePostBody, isAllowedHistoryPostBody, isAllowedPaperCyclePostBody, isAllowedRecoveryPostBody, isAllowedResourcesPostBody, isAllowedNavigation, restartDelayMs, buildDevelopmentCsp, parseUvicornBoundPort, readinessMatchesSpawnedProcess, readinessRequestSignature, readinessResponseProof, verifyBackendReadiness, formatLocalApiError };
+module.exports = { isAllowedApiRoute, isAllowedPostApiRoute, isAllowedWalletPostBody, isAllowedRiskPostBody, isAllowedProtectivePostBody, isAllowedHistoryPostBody, isAllowedPaperCyclePostBody, isAllowedRecoveryPostBody, isAllowedResourcesPostBody, isAllowedInstrumentsPostBody, isAllowedNavigation, restartDelayMs, buildDevelopmentCsp, parseUvicornBoundPort, readinessMatchesSpawnedProcess, readinessRequestSignature, readinessResponseProof, verifyBackendReadiness, formatLocalApiError };

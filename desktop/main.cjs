@@ -4,7 +4,7 @@ const { randomBytes } = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const net = require('node:net');
-const { isAllowedApiRoute, isAllowedWalletPostBody, isAllowedRiskPostBody, isAllowedProtectivePostBody, isAllowedHistoryPostBody, isAllowedPaperCyclePostBody, isAllowedRecoveryPostBody, isAllowedResourcesPostBody, isAllowedNavigation, restartDelayMs, buildDevelopmentCsp, readinessRequestSignature, verifyBackendReadiness, formatLocalApiError } = require('./security.cjs');
+const { isAllowedApiRoute, isAllowedWalletPostBody, isAllowedRiskPostBody, isAllowedProtectivePostBody, isAllowedHistoryPostBody, isAllowedPaperCyclePostBody, isAllowedRecoveryPostBody, isAllowedResourcesPostBody, isAllowedInstrumentsPostBody, isAllowedNavigation, restartDelayMs, buildDevelopmentCsp, readinessRequestSignature, verifyBackendReadiness, formatLocalApiError } = require('./security.cjs');
 const { requestLocalBackend } = require('./local-backend.cjs');
 const { registerSingleInstance } = require('./single-instance.cjs');
 const { waitForBoundPort } = require('./process-ready.cjs');
@@ -327,7 +327,9 @@ ipcMain.handle('market:get', async (event, route) => callLocalBackend(event, rou
 ipcMain.handle('power:set-keep-awake', async (_event, enabled) => keepAwake.setEnabled(enabled === true));
 
 ipcMain.handle('wallet:post', async (event, route, body) => {
-  const bodyAllowed = typeof route === 'string' && route.startsWith('/api/system/resources')
+  const bodyAllowed = typeof route === 'string' && route.startsWith('/api/system/instruments/')
+    ? isAllowedInstrumentsPostBody(route, body)
+    : typeof route === 'string' && route.startsWith('/api/system/resources')
     ? isAllowedResourcesPostBody(route, body)
     : typeof route === 'string' && route.startsWith('/api/recovery/')
     ? isAllowedRecoveryPostBody(route, body)

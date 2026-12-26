@@ -63,6 +63,11 @@ from .prediction_journal import (
     build_triple_barrier_model_record,
 )
 from .recovery import reconcile as _reconcile_stores
+from .instruments import (
+    InstrumentRegistryStore,
+    diff_snapshots as _diff_instrument_snapshots,
+    parse_exchange_info as _parse_exchange_info,
+)
 from .resources import (
     BACKGROUND_TASKS_UK,
     GPU_MODE,
@@ -180,7 +185,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         await service.client.close()
 
 
-app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.2.16", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.2.17", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
 logger = logging.getLogger(__name__)
 
@@ -687,6 +692,94 @@ async def system_resources_settings(payload: dict | None = None):
     return await asyncio.to_thread(_resources_payload, gpu)
 
 
+# --- Реєстр інструментів (INSTRUMENT-001, 0.2.17) ---
+# Append-only снапшоти exchangeInfo: лістинги/делістинги/фільтри в часі.
+_instrument_registry: InstrumentRegistryStore | None = None
+_instrument_registry_lock = threading.Lock()
+
+
+def _get_instrument_registry() -> InstrumentRegistryStore:
+    global _instrument_registry
+    if _instrument_registry is None:
+        with _instrument_registry_lock:
+            if _instrument_registry is None:
+                _instrument_registry = InstrumentRegistryStore(
+                    default_data_dir() / "instruments.jsonl")
+    return _instrument_registry
+
+
+def _sync_instrument_snapshot(records: list[dict], recorded_at_ms: int) -> tuple[int, int | None, dict]:
+    store = _get_instrument_registry()
+    prev_ts, prev_map = store.latest_snapshot()
+    written = store.record_snapshot(records, recorded_at_ms)
+    diff = _diff_instrument_snapshots(
+        prev_map, {record["symbol"]: record for record in records})
+    return written, prev_ts, diff
+
+
+@app.post("/api/system/instruments/sync")
+async def instruments_sync(payload: dict | None = None):
+    """INSTRUMENT-001: fetch exchangeInfo and append a point-in-time snapshot."""
+    try:
+        raw = await _market_service().exchange_info()
+    except Exception as exc:
+        raise HTTPException(
+            status_code=503,
+            detail=f"Не вдалося отримати exchangeInfo з Binance: {type(exc).__name__}: {exc}"[:300],
+        ) from exc
+    records = _parse_exchange_info(raw)
+    if not records:
+        raise HTTPException(
+            status_code=503,
+            detail="Binance повернув порожній список інструментів — снапшот не записано.")
+    recorded_at_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+    written, prev_ts, diff = await asyncio.to_thread(
+        _sync_instrument_snapshot, records, recorded_at_ms)
+    return {
+        "recorded_at_ms": recorded_at_ms,
+        "symbols": len(records),
+        "written": written,
+        "previous_snapshot_at_ms": prev_ts,
+        "diff": diff,
+    }
+
+
+@app.get("/api/system/instruments/status")
+async def instruments_status():
+    """INSTRUMENT-001: registry coverage (symbols/snapshots/invalid lines)."""
+    return await asyncio.to_thread(_get_instrument_registry().status)
+
+
+@app.get("/api/system/instruments/{symbol}")
+async def instrument_info(symbol: str):
+    """INSTRUMENT-001: point-in-time facts for one symbol."""
+    cleaned = symbol.strip().upper()
+    if not is_usdt_pair(cleaned):
+        raise HTTPException(
+            status_code=422,
+            detail=f"Непідтримуваний символ: {symbol!r}. Потрібна одна USDT-пара (напр. BTCUSDT).")
+    store = _get_instrument_registry()
+
+    def _collect() -> tuple[dict | None, dict | None, list[dict]]:
+        return (store.latest_as_of(cleaned), store.first_seen(cleaned),
+                store.history(cleaned, limit=10))
+
+    latest, first, history = await asyncio.to_thread(_collect)
+    if latest is None:
+        raise HTTPException(
+            status_code=404,
+            detail=(f"Символ {cleaned} ще не траплявся в жодному снапшоті реєстру. "
+                    "Натисніть «Синхронізувати реєстр інструментів» у «Стан системи»."))
+    return {
+        "symbol": cleaned,
+        "first_seen": first,
+        "latest": latest,
+        "history": history,
+        "note": ("Записи — лише те, що Binance повідомляв у моментах синхронізацій; "
+                 "між ними зміни не фіксуються."),
+    }
+
+
 @app.get("/api/system/status")
 async def system_status():
     try:
@@ -763,6 +856,7 @@ async def system_selfcheck():
         dataset_store=_get_dataset_store(),
         recovery_state=await asyncio.to_thread(_recovery_verdict),
         resources_state=await asyncio.to_thread(_resources_selfcheck_state),
+        instruments_state=await asyncio.to_thread(_get_instrument_registry().status),
         data_dir=default_data_dir(),
     )
 

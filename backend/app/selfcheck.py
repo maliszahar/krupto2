@@ -217,7 +217,7 @@ def _dataset_check(dataset_store) -> dict:
 
 async def build_selfcheck(*, market_service, wallet, history_store, parquet_store,
                           data_dir, dataset_store=None, recovery_state=None,
-                          resources_state=None) -> dict:
+                          resources_state=None, instruments_state=None) -> dict:
     """Run all checks; the report itself never raises for a failed check."""
     checks: list[dict] = []
 
@@ -268,6 +268,24 @@ async def build_selfcheck(*, market_service, wallet, history_store, parquet_stor
                 "resources", "Ресурсний профіль", "ok",
                 f"Профіль «{label}»: важкі задачі паралельно — {workers}, "
                 f"резерв памʼяті {reserve} ГБ (вільно {available} ГБ)."))
+    if instruments_state is not None:  # INSTRUMENT-001 (0.2.17)
+        if not instruments_state.get("records"):
+            checks.append(_check(
+                "instruments", "Реєстр інструментів", "warn",
+                "Реєстр порожній: ще не було жодної синхронізації з Binance.",
+                "У «Стан системи» натисніть «Синхронізувати реєстр інструментів»."))
+        elif instruments_state.get("invalid_lines"):
+            checks.append(_check(
+                "instruments", "Реєстр інструментів", "warn",
+                f"Відомо символів: {instruments_state.get('symbols_known')}, "
+                f"снапшотів: {instruments_state.get('snapshots')}, "
+                f"пошкоджених рядків: {instruments_state.get('invalid_lines')}.",
+                "Пошкоджені рядки пропущено; за потреби зробіть нову синхронізацію."))
+        else:
+            checks.append(_check(
+                "instruments", "Реєстр інструментів", "ok",
+                f"Відомо символів: {instruments_state.get('symbols_known')}, "
+                f"снапшотів: {instruments_state.get('snapshots')}."))
     if dataset_store is not None:
         checks.append(_dataset_check(dataset_store))
     checks.append(_disk_check(Path(data_dir)))

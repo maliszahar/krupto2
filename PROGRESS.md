@@ -23,6 +23,13 @@
 - `npm run typecheck`, `npm run build`, syntax checks; живий backend у sandbox: health 200, без токена 401, ціни без доступу до Binance — чесний DISCONNECTED/UNAVAILABLE.
 - Binance live, Electron binary/runtime, Windows GUI та installer не перевірені.
 
+## 0.2.17 — INSTRUMENT-001: point-in-time реєстр інструментів
+
+- Нове ядро `instruments.py`: `parse_exchange_info()` (статус/quoteAsset/PRICE_FILTER/LOT_SIZE/MIN_NOTIONAL → tick/step/min_qty/min_notional, невідоме = None), `diff_snapshots()` (listed/removed/halted/resumed/filter_changes із counts; delisting = «був у попередньому снапшоті, зник у новому» — єдина чесна інференція), `InstrumentRegistryStore` (append-only `instruments.jsonl`, `latest_as_of`/`first_seen`/`history`/`latest_snapshot`/`status`, пошкоджені рядки рахуються й пропускаються).
+- `market.py`: публічний `get_exchange_info()` клієнта (SPOT payload) + tolerant `MarketService.exchange_info()`; whitelist security-тесту розширено явно. `main.py`: `POST /api/system/instruments/sync` (порожній пейлоад → чесний 503, снапшот не пишеться), `GET .../status`, `GET .../{symbol}` (404 якщо ще не бачили, 422 на не-USDT). Electron: GET-шляхи + symbol-regex, POST sync із валідатором порожнього тіла.
+- Selfcheck: рядок «Реєстр інструментів» (warn порожній/пошкоджені рядки, ok із лічильниками). UI: блок реєстру в «Стан системи» — статус, кнопка синхронізації з підсумком різниці, пошук монети point-in-time полями.
+- INSTRUMENT-001 → TESTED. Тести: Python 512, Vitest 122, Node 35, build OK (sandbox).
+
 ## 0.2.16 — RES-001: ресурсні профілі з пріоритетами завдань
 
 - Нове ядро `resources.py`: `PROFILES` (eco 1 воркер/резерв 25%, balanced 2/12%, full 4/5%), `detect_profile(cores, ram_gb)`, відсотковий RAM-guard (`ram_guard_allows`/`ram_reserve_gb`), `BackgroundGate` (threading BoundedSemaphore + лічильник активних), `ResourceStore` (`resources.json`; зіпсуті дані fail-closed в eco). GPU чесно `monitor-only`.

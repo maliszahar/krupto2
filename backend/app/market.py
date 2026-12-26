@@ -659,6 +659,18 @@ class BinancePublicClient:
             "Не вдалося отримати список пар Binance: " + " | ".join(errors)
         )
 
+    async def get_exchange_info(self) -> dict[str, Any]:
+        """Raw public exchangeInfo payload (INSTRUMENT-001, 0.2.17).
+
+        SPOT-permission payload (smaller, mirrors get_universe_symbols'
+        fallback): every spot symbol with status + filters, TRADING
+        or not — the registry needs halted/delisted-to-be symbols too.
+        """
+        response = await self._get(
+            "/api/v3/exchangeInfo", params={"permissions": "SPOT"},
+            timeout_seconds=30.0)
+        return _object_payload(response, "exchangeInfo")
+
 
 class MarketService:
     def __init__(
@@ -943,6 +955,14 @@ class MarketService:
         if received > 0:
             return "DEGRADED"
         return "DISCONNECTED"
+
+    async def exchange_info(self) -> dict[str, Any]:
+        """INSTRUMENT-001 (0.2.17): raw exchangeInfo via the client."""
+        fetch = getattr(self.client, "get_exchange_info", None)
+        if not callable(fetch):
+            raise BinanceAPIError(
+                "Поточний клієнт Binance не підтримує exchangeInfo.")
+        return await fetch()
 
     def fetch_timings(self) -> dict[str, dict[str, float]]:
         """LATENCY-001: local Binance fetch durations from the client, if any."""
