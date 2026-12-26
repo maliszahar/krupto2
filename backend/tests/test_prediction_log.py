@@ -79,6 +79,10 @@ def _regression_record(**overrides):
                      actual_direction="UP", correct=True,
                      predicted_return_pct=0.8, actual_return_pct=1.2)
     record.update(overrides)
+    # RA-11: різні bar_index — різні свічки (час відкриття за індексом).
+    if "bar_open_time_ms" not in overrides and isinstance(record.get("bar_index"), int) \
+            and not isinstance(record.get("bar_index"), bool):
+        record["bar_open_time_ms"] = 600_000 + record["bar_index"] * 60_000
     return record
 
 
@@ -654,3 +658,20 @@ def test_resolution_survives_gap_fill_index_shift(tmp_path):
     assert prediction_dedup_key(shifted) == prediction_dedup_key(
         _pending_record(bar_index=10, bar_open_time_ms=1_200_000))
     assert store.prediction_keys("BTCUSDT", "1m") == {(1_200_000, 5, "logistic")}
+
+
+def test_append_many_dedupes_under_lock(tmp_path):
+    # RA-11 (0.2.51): повторний батч в append_many не пише дублів —
+    # дедуп під локом сховища, а не лише попередній fetch ключів у main.
+    # Дублі всередині одного батчу теж згортаються до одного запису.
+    store = PredictionLogStore(tmp_path)
+    batch = [_record(bar_index=i) for i in range(4)]
+    assert store.append_many(batch) == 4
+    assert store.append_many(batch) == 0
+    assert store.status()["count"] == 4
+    assert store.append_many([_record(bar_index=9), _record(bar_index=9)]) == 1
+    assert store.status()["count"] == 5
+    # Той самий бар під іншим позиційним номером (gap-fill зсув, RA-10) —
+    # теж дубль за часом свічки.
+    assert store.append_many([_record(bar_index=77, bar_open_time_ms=600_000 + 9 * 60_000)]) == 0
+    assert store.status()["count"] == 5

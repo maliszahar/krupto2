@@ -615,6 +615,32 @@ class PredictionLogStore:
     def _append_bodies(self, bodies: list[dict]) -> int:
         """Fingerprint and append already-validated bodies. Caller holds the lock."""
         self._agg_seed_state()
+        # RA-11 (0.2.51): дедуплікація під локом у момент append.
+        # Викликачі в main спершу читають prediction_keys, потім окремим
+        # to_thread дописують — між цим вікном ручний live і фоновий цикл
+        # могли обидва записати ту саму свічку. Фільтруємо за тим самим
+        # dedup-ключем (час свічки, RA-10) проти кешу ключів і всередині
+        # самого батчу; резолюції dedup-ключа не мають (їхній дедуп —
+        # resolved_ids у resolve_pending).
+        if self._keys_cache is None or not self._cache_valid \
+                or self._cache_stat != self._file_stat_key():
+            self._read_records()
+        seen_in_batch: set[tuple] = set()
+        unique_bodies: list[dict] = []
+        for body in bodies:
+            if body.get("kind") == "resolution":
+                unique_bodies.append(body)
+                continue
+            series = (body.get("symbol"), body.get("interval"))
+            key = prediction_dedup_key(body)
+            known = (self._keys_cache or {}).get(series, set())
+            if key in known or (series, key) in seen_in_batch:
+                continue
+            seen_in_batch.add((series, key))
+            unique_bodies.append(body)
+        bodies = unique_bodies
+        if not bodies:
+            return 0
         recorded_at = datetime.now(timezone.utc).isoformat()
         lines = []
         stored_records: list[dict] = []
