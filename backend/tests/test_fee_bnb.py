@@ -52,7 +52,8 @@ def test_buy_fee_in_bnb_discounts_and_debits_bnb_position(tmp_path):
     # 1000/1.001 = 999.000999...; /600 = 1.66500166... -> 1.66500166 (8dp down)
     assert bnb_qty == D("1.66500166")
     assert seed_notional == D("999.000996")
-    assert seed_fee == D("0.999000996")
+    # FEE-002 (0.8.0): комісія квантується до 8dp ROUND_DOWN (0.999000996 -> 0.99900099).
+    assert seed_fee == D("0.99900099")
 
     result = wallet.buy_market("BTCUSDT", D("1000"), D("100000"), POLICY, "buy-bnb", **BNB_KW)
 
@@ -66,14 +67,14 @@ def test_buy_fee_in_bnb_discounts_and_debits_bnb_position(tmp_path):
     assert result.cash_change_usdt == D("-1000")
 
     snapshot = wallet.snapshot()
-    assert snapshot.cash == D("8000.000003004")
+    assert snapshot.cash == D("8000.00000301")
     # BNB-склад зменшився рівно на комісію; імпульс USDT не торкнувся комісії.
     assert _position(wallet, "BNBUSDT").quantity == D("1.66375166")
     btc = _position(wallet, "BTCUSDT")
     assert btc.quantity == D("0.01")
     assert btc.cost_usdt == D("1000")
     # Звітні комісії: USDT-еквівалент BNB-комісії додано до USDT-витрат.
-    assert snapshot.trading_fees_paid_usdt == D("1.749000996")
+    assert snapshot.trading_fees_paid_usdt == D("1.74900099")
     assert snapshot.bnb_fees_paid == D("0.00125")
 
 
@@ -120,7 +121,7 @@ def test_sell_fee_in_bnb_keeps_aud04_net_definition(tmp_path):
 
     snapshot = wallet.snapshot()
     assert snapshot.net_result_closed_usdt == D("98.425")
-    assert snapshot.cash == D("9100.000003004")
+    assert snapshot.cash == D("9100.00000301")
     assert snapshot.bnb_fees_paid == D("0.002625")  # 0.00125 + 0.001375
     assert _position(wallet, "BNBUSDT").quantity == D("1.66500166") - D("0.002625")
 
