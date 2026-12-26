@@ -129,7 +129,7 @@ function EnvironmentsSection() {
       {report?.environments.map(env => (
         <div key={env.name}>
           <p className="wallet-note">
-            <b>{env.label_uk}</b> — {env.initialized ? `баланс ${env.cash ?? '—'} ${env.unit}` : 'не ініціалізовано'}
+            <b>{env.label_uk}</b> — {env.initialized ? `баланс ${env.cash != null ? fmt(env.cash, 2) : '—'} ${env.unit}` : 'не ініціалізовано'}
             {env.tradable ? ' · торговий контур' : ' · без угод'}
             {env.error ? ` · помилка журналу: ${env.error}` : ''}
           </p>

@@ -1,5 +1,10 @@
 # Звіт перевірки поточного зрізу
 
+## 0.2.22 — баланс ізоляції з 2 знаками
+
+- Python: 541 passed; Vitest 122 passed; Node-security 35 passed; typecheck/build OK.
+
+
 ## 0.2.21 — Parquet auto-refresh + дрібні UX-правки
 
 - Python: 541 passed (+6 нових у `test_parquet_auto.py`): цілі автооновлення групуються за інтервалами лише для застарілих серій із відставанням; `due` спрацьовує на порозі 1000 і поважає мін. 120 с між спробами; `_maybe_auto_export_parquet` експортує лише застарілі, записує стан, пропускає нижче порогу, не падає на помилках сховища/диска; `GET /api/history/parquet/status` містить `auto_refresh`.
