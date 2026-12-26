@@ -195,6 +195,48 @@ class BinancePublicClient:
         self._rate_limit_status_code = 429
         self._server_time_cache: tuple[int, float] | None = None
         self._server_time_lock = asyncio.Lock()
+        # LATENCY-001 (0.2.14): LOCAL request-duration measurements per
+        # endpoint label. Honest scope: this is how long OUR call took
+        # (network + TLS + server time + parsing of the response object
+        # by httpx) — it is NOT an RTT/network-latency estimate and is
+        # never presented as one.
+        self._fetch_timings: dict[str, dict[str, float]] = {}
+
+    @staticmethod
+    def _fetch_label(path: str) -> str:
+        if "bookTicker" in path:
+            return "ticker"
+        if "klines" in path:
+            return "klines"
+        if "exchangeInfo" in path:
+            return "universe"
+        if "ticker/24hr" in path:
+            return "ticker24h"
+        if path.rstrip("/").endswith("/time"):
+            return "server_time"
+        return path.rstrip("/").rsplit("/", 1)[-1] or "other"
+
+    def _record_fetch(self, label: str, elapsed_seconds: float) -> None:
+        entry = self._fetch_timings.setdefault(
+            label, {"last_ms": 0.0, "total_ms": 0.0, "samples": 0})
+        ms = max(0.0, elapsed_seconds * 1000.0)
+        entry["last_ms"] = ms
+        entry["total_ms"] += ms
+        entry["samples"] += 1
+
+    def fetch_timings(self) -> dict[str, dict[str, float]]:
+        """Snapshot of local fetch durations (last/avg per endpoint label)."""
+        result: dict[str, dict[str, float]] = {}
+        for label, entry in self._fetch_timings.items():
+            samples = int(entry["samples"])
+            if samples <= 0:
+                continue
+            result[label] = {
+                "last_ms": round(entry["last_ms"], 1),
+                "avg_ms": round(entry["total_ms"] / samples, 1),
+                "samples": samples,
+            }
+        return result
 
     @property
     def _retry_after_remaining_seconds(self) -> int:
@@ -224,7 +266,12 @@ class BinancePublicClient:
         request_options: dict[str, Any] = {"params": params}
         if timeout_seconds is not None:
             request_options["timeout"] = timeout_seconds
-        response = await self._client.get(path, **request_options)
+        _started = time.monotonic()
+        try:
+            response = await self._client.get(path, **request_options)
+        finally:
+            # LATENCY-001: measured even when the request itself failed.
+            self._record_fetch(self._fetch_label(path), time.monotonic() - _started)
         status_code = getattr(response, "status_code", 200)
         if status_code in (418, 429):
             retry_after = self._retry_after_seconds(response)
@@ -885,6 +932,7 @@ class MarketService:
             "quotes_cached": cached_count,
             "quotes_stale": stale_count,
             "last_cycle_success": all_quality_gates_passed,
+            "fetch_timings": self.fetch_timings(),
             "retry_after_seconds": retry_after or None,
             "event_time_verified": False,
         }
@@ -895,6 +943,17 @@ class MarketService:
         if received > 0:
             return "DEGRADED"
         return "DISCONNECTED"
+
+    def fetch_timings(self) -> dict[str, dict[str, float]]:
+        """LATENCY-001: local Binance fetch durations from the client, if any."""
+        timings = getattr(self.client, "fetch_timings", None)
+        if not callable(timings):
+            return {}
+        try:
+            value = timings()
+        except Exception:  # a broken clock must never break market status
+            return {}
+        return value if isinstance(value, dict) else {}
 
     def status(self) -> dict[str, Any]:
         now = time.monotonic()
@@ -926,6 +985,11 @@ class MarketService:
             "last_cycle_success": self._last_cycle_success,
             "last_cycle_received": self._last_cycle_received,
             "event_time_verified": False,
+            # LATENCY-001 (0.2.14): local durations, explicitly not RTT.
+            "fetch_timings": self.fetch_timings(),
+            "fetch_timings_note": (
+                "Локальні виміри тривалості наших запитів до Binance "
+                "(мережа + TLS + час сервера), НЕ RTT і не затримка мережі."),
             "poll_interval_seconds": self.poll_interval_seconds,
             "stale_after_seconds": self.stale_after_seconds,
             "retry_after_seconds": retry_after or None,

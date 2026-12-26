@@ -23,6 +23,12 @@
 - `npm run typecheck`, `npm run build`, syntax checks; живий backend у sandbox: health 200, без токена 401, ціни без доступу до Binance — чесний DISCONNECTED/UNAVAILABLE.
 - Binance live, Electron binary/runtime, Windows GUI та installer не перевірені.
 
+## 0.2.14 — LATENCY-001: локальні виміри тривалості запитів без хибного RTT
+
+- `BinancePublicClient._get`: `time.monotonic` навколо HTTP-виклику (finally — міряє і невдалі), мітки за шляхом (ticker/klines/universe/ticker24h/server_time), `fetch_timings()` = {last_ms, avg_ms, samples}; тест-білий список публічних методів розширено явно (+fetch_timings, security-тест).
+- `MarketService.fetch_timings()` (tolerant до фейкових клієнтів) у `status()` (+`fetch_timings_note` «НЕ RTT») і в prices-снапшоті; фронт: тип PriceSnapshot.fetch_timings, стан із снапшота, рядок у панелі «Стан системи» з роз'ясненням складу виміру.
+- LATENCY-001 → TESTED. Тести: Python 486, Vitest 122, Node 35, build OK (sandbox).
+
 ## 0.2.13 — COINSTATS-001: формули метрик монет, явні знаменники, чесні невідомі
 
 - `per_symbol_stats` журналу прогнозів: додано per-coin `log_loss` (той самий кліп 1e-15, що в totals/per-model).

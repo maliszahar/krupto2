@@ -166,6 +166,8 @@ export type PriceSnapshot = {
   last_cycle_success: boolean;
   retry_after_seconds?: number | null;
   event_time_verified: boolean;
+  // LATENCY-001 (0.2.14): локальні тривалості наших запитів (НЕ RTT).
+  fetch_timings?: Record<string, {last_ms: number; avg_ms: number; samples: number}>;
 };
 export type SelfCheckItem = {
   id: string;

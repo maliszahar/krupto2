@@ -1273,3 +1273,33 @@ def test_scanner_route_validates_period(monkeypatch):
     assert ok.status_code == 200, ok.text
     assert ok.json()["coins"][0]["change_pct"] == 7.0
     assert bad.status_code == 422
+
+
+def test_fetch_timings_measure_local_durations_not_rtt():
+    # LATENCY-001 (0.2.14): durations are recorded per endpoint label from
+    # OUR side of the wire; the snapshot exposes last/avg/samples and the
+    # service status carries the explicit not-RTT note.
+    async def run():
+        client = BinancePublicClient(FakeHttp())
+        await client.get_ticker("BTCUSDT")
+        await client.get_ticker("BTCUSDT")
+        timings = client.fetch_timings()
+        assert timings["ticker"]["samples"] >= 2
+        assert timings["ticker"]["last_ms"] >= 0
+        assert timings["ticker"]["avg_ms"] >= 0
+        assert "server_time" in timings  # get_ticker читає серверний час
+
+        service = MarketService(client)
+        status = service.status()
+        assert status["fetch_timings"]["ticker"]["samples"] >= 2
+        assert "НЕ RTT" in status["fetch_timings_note"]
+
+    asyncio.run(run())
+
+
+def test_service_fetch_timings_tolerates_clients_without_timings():
+    class BareClient:
+        pass
+
+    service = MarketService(BareClient())
+    assert service.fetch_timings() == {}

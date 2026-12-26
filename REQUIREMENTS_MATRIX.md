@@ -48,7 +48,7 @@
 | STOR-001 | P0 / 07 | Бюджет диска, вільний резерв, захист фінансових даних | IN_PROGRESS | Бюджет 512 МБ (історія+Parquet) і ротація снепшотів журналу (0.1.40) є; політики вільного резерву диска та очищення ще немає — чесно IN_PROGRESS |
 | TIME-001 | P0 / 07,10 | `event_time`, `available_at`, UTC та no-lookahead | IN_PROGRESS | received_at=available_at в історії/датасеті, причинні ознаки, серверний час у графіку й доборі (AUD-06, 0.1.40); локальний receive-час у JSONL лишається — повна серверна шкала попереду |
 | INSTRUMENT-001 | P0 / 07 | Point-in-time реєстр лістингів/делістингів/фільтрів | NOT_STARTED | — |
-| LATENCY-001 | P0 / 02,14 | Вимірювати локальну затримку без хибної оцінки RTT | NOT_STARTED | — |
+| LATENCY-001 | P0 / 02,14 | Вимірювати локальну затримку без хибної оцінки RTT | TESTED | 0.2.14: `BinancePublicClient._get` міряє локальну тривалість кожного HTTP-виклику (`time.monotonic`, finally — включно з невдалими), мітки ticker/klines/universe/ticker24h/server_time; `fetch_timings()` last/avg/samples у market status (з `fetch_timings_note` «НЕ RTT») і prices-снапшоті; UI — рядок у «Стан системи» з поясненням складу виміру; RTT окремо не оцінюється і не вдається |
 | LEDGER-002 | P0 / 03 | Атомарні подвійні проводки, типізовані рахунки й баланс per asset | TESTED | SQLite BEGIN IMMEDIATE; asset-by-asset double-entry tests |
 | LEDGER-003 | P0 / 03 | Idempotency, SQL-trigger-protected journal, audit/rebuild/reopen recovery | TESTED | Tests idempotent Decimal scales, `INSERT OR REPLACE` rejection, orphan detection/blocking, audit/rebuild. Not cryptographic tamper evidence if the SQLite file/schema is directly modified. |
 | WALLET-002 | P0 / 04–05 | Spot/Futures/BNB/експерименти ізольовані між собою | NOT_STARTED | — |
@@ -118,5 +118,5 @@
 Підсумок нижче генерується та перевіряється `scripts/check_requirements.py`; не редагуйте його вручну.
 
 <!-- generated-requirements-summary:start -->
-**Згенеровано перевіркою:** 101 унікальних ID. IMPLEMENTED 16; TESTED 36; IN_PROGRESS 18; NOT_STARTED 7; DEFERRED 20; BLOCKED 2; VERIFIED 2.
+**Згенеровано перевіркою:** 101 унікальних ID. IMPLEMENTED 16; TESTED 37; IN_PROGRESS 18; NOT_STARTED 6; DEFERRED 20; BLOCKED 2; VERIFIED 2.
 <!-- generated-requirements-summary:end -->
