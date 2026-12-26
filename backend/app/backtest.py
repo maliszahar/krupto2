@@ -74,21 +74,47 @@ def _validate_money(fee_rate: float, initial_cash: float) -> tuple[float, float]
     return float(fee_rate), float(initial_cash)
 
 
+def _validate_barrier_pct(name: str, value) -> float | None:
+    """Optional SL/TP distance in percent (BACKTEST-003): None = off."""
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise BacktestError(f"{name} має бути числом (відсотки) або порожнім полем.")
+    pct = float(value)
+    if not math.isfinite(pct) or not 0.0 < pct <= 50.0:
+        raise BacktestError(f"{name} має бути від 0% (не рахуючи) до 50%: зараз {value!r}.")
+    return pct
+
+
 def _simulate(opens: list[float], closes: list[float], want_long: dict[int, bool],
-              *, start_index: int, fee_rate: float, initial_cash: float) -> dict:
-    """All-in long/flat simulation; signals execute at the next bar's open."""
+              *, start_index: int, fee_rate: float, initial_cash: float,
+              highs: list[float] | None = None, lows: list[float] | None = None,
+              stop_loss_pct: float | None = None,
+              take_profit_pct: float | None = None) -> dict:
+    """All-in long/flat simulation; signals execute at the next bar's open.
+
+    Optional SL/TP barriers (BACKTEST-003, 0.1.111) are checked against
+    each open position's entry price using the bar's own high/low —
+    never a future bar. A bar touching BOTH barriers is ambiguous: it
+    resolves conservatively at the stop (counted in ``ambiguous_exits``),
+    because intrabar order is unknowable from OHLC alone. Gaps through
+    a barrier fill at the bar's open (worse than the barrier price).
+    """
     cash = initial_cash
     qty = 0.0
     entry_cost = 0.0  # gross + entry fee, everything paid to open
+    entry_price = 0.0
     fees_paid = 0.0
     trades = wins = losses = 0
+    barrier_exits = 0
+    ambiguous_exits = 0
     peak_equity = initial_cash
     max_drawdown = 0.0
     exposed_bars = 0
     pending: bool | None = None
 
     def sell_all(price: float) -> None:
-        nonlocal cash, qty, entry_cost, fees_paid, trades, wins, losses
+        nonlocal cash, qty, entry_cost, entry_price, fees_paid, trades, wins, losses
         gross = qty * price
         fee = gross * fee_rate
         proceeds = gross - fee
@@ -101,6 +127,7 @@ def _simulate(opens: list[float], closes: list[float], want_long: dict[int, bool
             losses += 1
         qty = 0.0
         entry_cost = 0.0
+        entry_price = 0.0
 
     for i in range(start_index, len(closes)):
         if pending is True and qty == 0.0:
@@ -109,11 +136,33 @@ def _simulate(opens: list[float], closes: list[float], want_long: dict[int, bool
             fee = gross * fee_rate
             qty = gross / price
             entry_cost = gross + fee
+            entry_price = price
             fees_paid += fee
             cash = 0.0
         elif pending is False and qty > 0.0:
             sell_all(opens[i])
         pending = None
+        if qty > 0.0 and entry_price > 0.0 \
+                and (stop_loss_pct is not None or take_profit_pct is not None):
+            high = highs[i] if highs is not None else closes[i]
+            low = lows[i] if lows is not None else closes[i]
+            sl_price = entry_price * (1.0 - stop_loss_pct / 100.0) \
+                if stop_loss_pct is not None else None
+            tp_price = entry_price * (1.0 + take_profit_pct / 100.0) \
+                if take_profit_pct is not None else None
+            hit_sl = sl_price is not None and low <= sl_price
+            hit_tp = tp_price is not None and high >= tp_price
+            if hit_sl and hit_tp:
+                # Неоднозначна свічка: порядок усередині невідомий — стоп першим.
+                ambiguous_exits += 1
+                barrier_exits += 1
+                sell_all(opens[i] if opens[i] < sl_price else sl_price)
+            elif hit_sl:
+                barrier_exits += 1
+                sell_all(opens[i] if opens[i] < sl_price else sl_price)
+            elif hit_tp:
+                barrier_exits += 1
+                sell_all(opens[i] if opens[i] > tp_price else tp_price)
         if i in want_long:
             pending = want_long[i]
         equity = cash + qty * closes[i]
@@ -147,6 +196,8 @@ def _simulate(opens: list[float], closes: list[float], want_long: dict[int, bool
         "max_drawdown_pct": round(max_drawdown * 100.0, 2),
         "exposure_pct": round(
             100.0 * exposed_bars / max(1, len(closes) - start_index), 2),
+        "barrier_exits": barrier_exits,
+        "ambiguous_exits": ambiguous_exits,
         "liquidated_at_end": liquidated_at_end,
     }
 
@@ -154,18 +205,28 @@ def _simulate(opens: list[float], closes: list[float], want_long: dict[int, bool
 def backtest_columns(columns: dict, *, strategy: str = "momentum",
                      fee_rate: float = DEFAULT_FEE_RATE,
                      initial_cash: float = DEFAULT_INITIAL_CASH,
-                     step_ms: int | None = None) -> dict:
+                     step_ms: int | None = None,
+                     stop_loss_pct: float | None = None,
+                     take_profit_pct: float | None = None) -> dict:
     """Simulate one causal rule over a series' columns, fees included."""
     if strategy not in RULE_STRATEGIES:
         raise BacktestError(
             f"Невідома стратегія бектесту: {strategy!r}. Доступні: {', '.join(RULE_STRATEGIES)}.")
     fee_rate, initial_cash = _validate_money(fee_rate, initial_cash)
+    stop_loss_pct = _validate_barrier_pct("Stop-loss бектесту", stop_loss_pct)
+    take_profit_pct = _validate_barrier_pct("Take-profit бектесту", take_profit_pct)
 
     opens = _series_numbers(columns, "open")
     closes = _series_numbers(columns, "close")
     n = len(closes)
     if len(opens) != n:
         raise BacktestError("Колонки open/close різної довжини — бектест не рахується.")
+    highs = lows = None
+    if stop_loss_pct is not None or take_profit_pct is not None:
+        highs = _series_numbers(columns, "high")
+        lows = _series_numbers(columns, "low")
+        if len(highs) != n or len(lows) != n:
+            raise BacktestError("Колонки high/low різної довжини — бар'єри не рахуються.")
     if n < MIN_SIGNAL_BARS + 30:
         raise BacktestError(
             f"Замало свічок для бектесту ({n}); треба щонайменше {MIN_SIGNAL_BARS + 30}.")
@@ -202,7 +263,9 @@ def backtest_columns(columns: dict, *, strategy: str = "momentum",
             f"треба ≥ {MIN_SIGNAL_BARS}.")
 
     result = _simulate(opens, closes, want_long, start_index=0,
-                       fee_rate=fee_rate, initial_cash=initial_cash)
+                       fee_rate=fee_rate, initial_cash=initial_cash,
+                       highs=highs, lows=lows,
+                       stop_loss_pct=stop_loss_pct, take_profit_pct=take_profit_pct)
     # buy&hold у правила — від першої сигнальної свічки (стара поведінка звіту)
     bh_gross = initial_cash / (1.0 + fee_rate)
     bh_qty = bh_gross / opens[min(want_long)]
@@ -213,6 +276,8 @@ def backtest_columns(columns: dict, *, strategy: str = "momentum",
         "strategy": strategy,
         "backtest_version": BACKTEST_VERSION,
         "fee_rate_each_side": fee_rate,
+        "stop_loss_pct": stop_loss_pct,
+        "take_profit_pct": take_profit_pct,
         **result,
         "bars": n,
         "signal_bars": len(want_long),
@@ -224,7 +289,9 @@ def backtest_model_columns(columns: dict, *, horizon: int = 5,
                            fee_rate: float = DEFAULT_FEE_RATE,
                            initial_cash: float = DEFAULT_INITIAL_CASH,
                            step_ms: int | None = None,
-                           model_kind: str = "logistic") -> dict:
+                           model_kind: str = "logistic",
+                           stop_loss_pct: float | None = None,
+                           take_profit_pct: float | None = None) -> dict:
     """Expanding-window model walk-forward traded with fees (0.1.91 logistic,
     0.1.104 forest choice — same blocks, embargo and simulation core).
 
@@ -244,12 +311,20 @@ def backtest_model_columns(columns: dict, *, horizon: int = 5,
     if model_kind not in MODEL_KINDS:
         raise BacktestError(
             f"Невідома модель бектесту: {model_kind!r}. Доступні: {', '.join(MODEL_KINDS)}.")
+    stop_loss_pct = _validate_barrier_pct("Stop-loss бектесту", stop_loss_pct)
+    take_profit_pct = _validate_barrier_pct("Take-profit бектесту", take_profit_pct)
 
     opens = _series_numbers(columns, "open")
     closes = _series_numbers(columns, "close")
     n = len(closes)
     if len(opens) != n:
         raise BacktestError("Колонки open/close різної довжини — бектест не рахується.")
+    highs = lows = None
+    if stop_loss_pct is not None or take_profit_pct is not None:
+        highs = _series_numbers(columns, "high")
+        lows = _series_numbers(columns, "low")
+        if len(highs) != n or len(lows) != n:
+            raise BacktestError("Колонки high/low різної довжини — бар'єри не рахуються.")
     try:
         labeled, excluded_flat, _total = _build_labeled(columns, horizon, step_ms)
     except BaselineError as exc:
@@ -285,12 +360,16 @@ def backtest_model_columns(columns: dict, *, horizon: int = 5,
 
     start_index = labeled[initial][0]
     result = _simulate(opens, closes, want_long, start_index=start_index,
-                       fee_rate=fee_rate, initial_cash=initial_cash)
+                       fee_rate=fee_rate, initial_cash=initial_cash,
+                       highs=highs, lows=lows,
+                       stop_loss_pct=stop_loss_pct, take_profit_pct=take_profit_pct)
     return {
         "mode": "backtest",
         "strategy": FOREST_MODEL_STRATEGY if model_kind == "forest" else MODEL_STRATEGY,
         "backtest_version": BACKTEST_VERSION,
         "fee_rate_each_side": fee_rate,
+        "stop_loss_pct": stop_loss_pct,
+        "take_profit_pct": take_profit_pct,
         "model": model_kind,
         "horizon_bars": horizon,
         "retrain_every_bars": retrain_every,
@@ -306,11 +385,14 @@ def backtest_model_columns(columns: dict, *, horizon: int = 5,
 
 
 def evaluate_parquet_backtest(parquet_store, symbol: str, interval: str,
-                              *, strategy: str = "momentum") -> dict:
+                              *, strategy: str = "momentum",
+                              stop_loss_pct: float | None = None,
+                              take_profit_pct: float | None = None) -> dict:
     """Load one verified Parquet series and simulate the rule over it."""
     columns = _load_parquet_columns(parquet_store, symbol, interval)
     report = backtest_columns(
-        columns, strategy=strategy, step_ms=INTERVALS_MS[interval])
+        columns, strategy=strategy, step_ms=INTERVALS_MS[interval],
+        stop_loss_pct=stop_loss_pct, take_profit_pct=take_profit_pct)
     return {
         "symbol": symbol,
         "interval": interval,
@@ -321,12 +403,15 @@ def evaluate_parquet_backtest(parquet_store, symbol: str, interval: str,
 
 def evaluate_parquet_backtest_model(parquet_store, symbol: str, interval: str,
                                     *, horizon: int = 5,
-                                    model_kind: str = "logistic") -> dict:
+                                    model_kind: str = "logistic",
+                                    stop_loss_pct: float | None = None,
+                                    take_profit_pct: float | None = None) -> dict:
     """Load one verified Parquet series and run the walk-forward model backtest."""
     columns = _load_parquet_columns(parquet_store, symbol, interval)
     report = backtest_model_columns(
         columns, horizon=horizon, step_ms=INTERVALS_MS[interval],
-        model_kind=model_kind)
+        model_kind=model_kind,
+        stop_loss_pct=stop_loss_pct, take_profit_pct=take_profit_pct)
     return {
         "symbol": symbol,
         "interval": interval,

@@ -157,6 +157,84 @@ def test_backtest_rerun_on_same_columns_is_identical():
     assert model_first == model_second
 
 
+def _flat_sim(*, highs, lows, opens=None, sl=None, tp=None):
+    from backend.app.backtest import _simulate
+    n = len(highs)
+    return _simulate(opens or [100.0] * n, [100.0] * n, {0: True},
+                     start_index=0, fee_rate=0.001, initial_cash=10_000.0,
+                     highs=highs, lows=lows, stop_loss_pct=sl, take_profit_pct=tp)
+
+
+def test_barrier_take_profit_exits_at_target():
+    # BACKTEST-003: тік до +2% усередині бару 5 — вихід за тейком, угода в плюс.
+    highs = [100.0] * 10
+    highs[5] = 103.0
+    result = _flat_sim(highs=highs, lows=[99.0] * 10, sl=2.0, tp=2.0)
+    assert result["barrier_exits"] == 1
+    assert result["ambiguous_exits"] == 0
+    assert result["trades"] == 1
+    assert result["wins"] == 1
+    assert result["final_equity"] > 10_000.0
+
+
+def test_barrier_ambiguous_bar_resolves_at_stop_conservatively():
+    # Обидві межі в одній свічці: порядок невідомий → стоп, і це полічено.
+    highs = [100.0] * 10
+    lows = [99.0] * 10
+    highs[5] = 103.0
+    lows[5] = 97.0
+    result = _flat_sim(highs=highs, lows=lows, sl=2.0, tp=2.0)
+    assert result["barrier_exits"] == 1
+    assert result["ambiguous_exits"] == 1
+    assert result["losses"] == 1
+    assert result["final_equity"] < 10_000.0
+
+
+def test_barrier_gap_through_stop_fills_at_open_worse_than_stop():
+    # Падіння відкриттям нижче стопа: виконання за відкриттям, не за стопом.
+    opens = [100.0] * 10
+    opens[5] = 90.0
+    lows = [99.0] * 10
+    lows[5] = 89.0
+    gapped = _flat_sim(highs=[100.0] * 10, lows=lows, opens=opens, sl=2.0)
+    touched_lows = [99.0] * 10
+    touched_lows[5] = 97.0  # той самий стоп, але без гепу
+    touched = _flat_sim(highs=[100.0] * 10, lows=touched_lows, sl=2.0)
+    assert gapped["barrier_exits"] == 1
+    assert gapped["final_equity"] < touched["final_equity"]
+
+
+def test_no_barriers_means_no_barrier_exits_and_same_result():
+    highs = [100.0] * 10
+    highs[5] = 103.0
+    plain = _flat_sim(highs=highs, lows=[90.0] * 10)
+    assert plain["barrier_exits"] == 0
+    assert plain["ambiguous_exits"] == 0
+    # Без бар'єрів позиція тримається до примусової ліквідації в кінці ряду.
+    assert plain["trades"] == 1
+    assert plain["liquidated_at_end"] is True
+
+
+def test_barriers_via_rule_report_and_validation():
+    closes = [100.0 + i for i in range(200)]
+    report = backtest_columns(_columns(closes), step_ms=STEP_MS,
+                              stop_loss_pct=0.5, take_profit_pct=0.5)
+    assert report["stop_loss_pct"] == 0.5
+    assert report["take_profit_pct"] == 0.5
+    assert report["barrier_exits"] >= 1  # тісні бар'єри спрацьовують на тренді
+    plain = backtest_columns(_columns(closes), step_ms=STEP_MS)
+    assert plain["stop_loss_pct"] is None
+    assert plain["barrier_exits"] == 0
+    assert plain["ambiguous_exits"] == 0
+
+    with pytest.raises(BacktestError):
+        backtest_columns(_columns(closes), step_ms=STEP_MS, stop_loss_pct=0)
+    with pytest.raises(BacktestError):
+        backtest_columns(_columns(closes), step_ms=STEP_MS, take_profit_pct=60)
+    with pytest.raises(BacktestError):
+        backtest_columns(_columns(closes), step_ms=STEP_MS, stop_loss_pct="2")
+
+
 def test_backtest_result_changes_when_data_changes():
     # BACKTEST-002: інші дані — інші цифри (відбиток sha у API-шарі це покаже).
     base = backtest_columns(_columns([100.0 + i for i in range(200)]), step_ms=STEP_MS)

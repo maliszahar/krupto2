@@ -559,6 +559,37 @@ def test_backtest_forest_model_is_accepted_and_journaled(baselines_client):
     assert record["model"] == "forest"
 
 
+def test_backtest_barriers_accepted_and_journaled(baselines_client):
+    # BACKTEST-003 (0.1.111): стоп/тейк у % проходять крізь API в журнал.
+    _seed_and_export(n=300)
+    (report, status) = baselines_client([
+        _post({"symbol": "BTCUSDT", "interval": "1m", "horizon": 5, "backtest": True,
+               "backtest_strategy": "momentum",
+               "backtest_stop_loss_pct": 0.5, "backtest_take_profit_pct": 2.0}),
+        ("GET", "/api/predictions/status", {"headers": AUTH}),
+    ])
+    assert report.status_code == 200, report.text
+    body = report.json()
+    assert body["stop_loss_pct"] == 0.5
+    assert body["take_profit_pct"] == 2.0
+    assert "barrier_exits" in body
+    assert "ambiguous_exits" in body
+    record = status.json()["records"][0]
+    assert record["kind"] == "backtest_run"
+    assert record["stop_loss_pct"] == 0.5
+    assert record["take_profit_pct"] == 2.0
+    assert record["barrier_exits"] == body["barrier_exits"]
+    assert record["ambiguous_exits"] == body["ambiguous_exits"]
+
+
+def test_backtest_barrier_out_of_range_is_422(baselines_client):
+    _seed_and_export(n=300)
+    (report,) = baselines_client([
+        _post({"symbol": "BTCUSDT", "interval": "1m", "horizon": 5, "backtest": True,
+               "backtest_stop_loss_pct": 60})])
+    assert report.status_code == 422
+
+
 def test_backtest_unknown_model_kind_is_422(baselines_client):
     _seed_and_export(n=300)
     (report,) = baselines_client([

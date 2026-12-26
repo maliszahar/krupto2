@@ -639,6 +639,11 @@ export type BacktestReport = {
   exposure_pct?: number;
   data_sha256?: string | null;
   source_sha256?: string | null;
+  // BACKTEST-003 (0.1.111): необов'язкові бар'єри стоп/тейк у % від входу.
+  stop_loss_pct?: number | null;
+  take_profit_pct?: number | null;
+  barrier_exits?: number | null;
+  ambiguous_exits?: number | null;
   bars: number;
   model?: string;
   horizon_bars?: number;
@@ -809,12 +814,16 @@ export const api = {
   historyTripleBarrierModel: (symbol:string, interval:string) =>
     post<TripleBarrierModelReport>('/api/history/baselines',
       {symbol, interval, horizon: 5, triple_barrier_model: true}),
-  historyBacktest: (symbol:string, interval:string, strategy='momentum') =>
+  historyBacktest: (symbol:string, interval:string, strategy='momentum', barriers?: {stopLossPct?: number; takeProfitPct?: number}) =>
     post<BacktestReport>('/api/history/baselines',
-      {symbol, interval, horizon: 5, backtest: true, backtest_strategy: strategy}),
-  historyBacktestModel: (symbol:string, interval:string, modelKind='logistic', horizon=5) =>
+      {symbol, interval, horizon: 5, backtest: true, backtest_strategy: strategy,
+        ...(barriers?.stopLossPct !== undefined ? {backtest_stop_loss_pct: barriers.stopLossPct} : {}),
+        ...(barriers?.takeProfitPct !== undefined ? {backtest_take_profit_pct: barriers.takeProfitPct} : {})}),
+  historyBacktestModel: (symbol:string, interval:string, modelKind='logistic', horizon=5, barriers?: {stopLossPct?: number; takeProfitPct?: number}) =>
     post<BacktestReport>('/api/history/baselines',
-      {symbol, interval, horizon, backtest_model: true, backtest_model_kind: modelKind}),
+      {symbol, interval, horizon, backtest_model: true, backtest_model_kind: modelKind,
+        ...(barriers?.stopLossPct !== undefined ? {backtest_stop_loss_pct: barriers.stopLossPct} : {}),
+        ...(barriers?.takeProfitPct !== undefined ? {backtest_take_profit_pct: barriers.takeProfitPct} : {})}),
   historyParquetExport: (symbol:string, interval:string) =>
     post<HistoryParquetExportResult>('/api/history/parquet', {symbol, interval}),
 };

@@ -176,6 +176,11 @@ function isAllowedHistoryPostBody(route, body) {
       || body.backtest_strategy === 'rsi_rule';
     const backtestModelKindOk = body.backtest_model_kind === undefined
       || body.backtest_model_kind === 'logistic' || body.backtest_model_kind === 'forest';
+    // BACKTEST-003 (0.1.111): бар'єри стоп/тейк — число (0, 50] або відсутні.
+    const barrierPctOk = (value) => value === undefined
+      || (typeof value === 'number' && Number.isFinite(value) && value > 0 && value <= 50);
+    const backtestSlOk = barrierPctOk(body.backtest_stop_loss_pct);
+    const backtestTpOk = barrierPctOk(body.backtest_take_profit_pct);
     const keysOk = keys === 'horizon,interval,symbol'
       || keys === 'folds,horizon,interval,symbol'
       || keys === 'compare_horizons,horizon,interval,symbol'
@@ -197,8 +202,20 @@ function isAllowedHistoryPostBody(route, body) {
       || keys === 'backtest_model,horizon,interval,symbol'
       || keys === 'backtest_model,folds,horizon,interval,symbol'
       || keys === 'backtest_model,backtest_model_kind,horizon,interval,symbol'
-      || keys === 'backtest_model,backtest_model_kind,folds,horizon,interval,symbol';
-    return keysOk && compareOk && tripleOk && perBarOk && liveOk && tbModelOk && liveHistoryOk && backtestOk && backtestModelOk && backtestStrategyOk && backtestModelKindOk
+      || keys === 'backtest_model,backtest_model_kind,folds,horizon,interval,symbol'
+      || keys === 'backtest,backtest_stop_loss_pct,backtest_strategy,horizon,interval,symbol'
+      || keys === 'backtest,backtest_stop_loss_pct,backtest_strategy,folds,horizon,interval,symbol'
+      || keys === 'backtest,backtest_strategy,backtest_take_profit_pct,horizon,interval,symbol'
+      || keys === 'backtest,backtest_strategy,backtest_take_profit_pct,folds,horizon,interval,symbol'
+      || keys === 'backtest,backtest_stop_loss_pct,backtest_strategy,backtest_take_profit_pct,horizon,interval,symbol'
+      || keys === 'backtest,backtest_stop_loss_pct,backtest_strategy,backtest_take_profit_pct,folds,horizon,interval,symbol'
+      || keys === 'backtest_model,backtest_model_kind,backtest_stop_loss_pct,horizon,interval,symbol'
+      || keys === 'backtest_model,backtest_model_kind,backtest_stop_loss_pct,folds,horizon,interval,symbol'
+      || keys === 'backtest_model,backtest_model_kind,backtest_take_profit_pct,horizon,interval,symbol'
+      || keys === 'backtest_model,backtest_model_kind,backtest_take_profit_pct,folds,horizon,interval,symbol'
+      || keys === 'backtest_model,backtest_model_kind,backtest_stop_loss_pct,backtest_take_profit_pct,horizon,interval,symbol'
+      || keys === 'backtest_model,backtest_model_kind,backtest_stop_loss_pct,backtest_take_profit_pct,folds,horizon,interval,symbol';
+    return keysOk && compareOk && tripleOk && perBarOk && liveOk && tbModelOk && liveHistoryOk && backtestOk && backtestModelOk && backtestStrategyOk && backtestModelKindOk && backtestSlOk && backtestTpOk
       && isUsdtPairSymbol(body.symbol) && intervalOk && foldsOk
       && Number.isInteger(body.horizon) && body.horizon >= 1 && body.horizon <= 60;
   }

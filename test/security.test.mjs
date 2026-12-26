@@ -324,6 +324,13 @@ test('history routes (Stage 07) follow the same IPC allowlist pattern', () => {
   assert.equal(isAllowedHistoryPostBody('/api/history/baselines', { symbol: 'BTCUSDT', interval: '1m', horizon: 5, backtest: true, backtest_strategy: 'crystal_ball' }), false);
   assert.equal(isAllowedHistoryPostBody('/api/history/baselines', { symbol: 'BTCUSDT', interval: '1m', horizon: 5, backtest_model: true, backtest_model_kind: 'forest' }), true);
   assert.equal(isAllowedHistoryPostBody('/api/history/baselines', { symbol: 'BTCUSDT', interval: '1m', horizon: 5, backtest_model: true, backtest_model_kind: 'neural' }), false);
+  // BACKTEST-003 (0.1.111): бар'єри стоп/тейк — число (0, 50], комбінації ключів.
+  assert.equal(isAllowedHistoryPostBody('/api/history/baselines', { symbol: 'BTCUSDT', interval: '1m', horizon: 5, backtest: true, backtest_strategy: 'momentum', backtest_stop_loss_pct: 2 }), true);
+  assert.equal(isAllowedHistoryPostBody('/api/history/baselines', { symbol: 'BTCUSDT', interval: '1m', horizon: 5, backtest: true, backtest_strategy: 'momentum', backtest_stop_loss_pct: 2, backtest_take_profit_pct: 4 }), true);
+  assert.equal(isAllowedHistoryPostBody('/api/history/baselines', { symbol: 'BTCUSDT', interval: '1m', horizon: 5, backtest_model: true, backtest_model_kind: 'forest', backtest_take_profit_pct: 4 }), true);
+  assert.equal(isAllowedHistoryPostBody('/api/history/baselines', { symbol: 'BTCUSDT', interval: '1m', horizon: 5, backtest: true, backtest_strategy: 'momentum', backtest_stop_loss_pct: 0 }), false);
+  assert.equal(isAllowedHistoryPostBody('/api/history/baselines', { symbol: 'BTCUSDT', interval: '1m', horizon: 5, backtest: true, backtest_strategy: 'momentum', backtest_stop_loss_pct: 60 }), false);
+  assert.equal(isAllowedHistoryPostBody('/api/history/baselines', { symbol: 'BTCUSDT', interval: '1m', horizon: 5, backtest: true, backtest_strategy: 'momentum', backtest_stop_loss_pct: '2' }), false);
   assert.equal(isAllowedApiRoute('/api/history/dataset'), false);
   assert.equal(isAllowedHistoryPostBody('/api/history/dataset', { symbol: 'ALL', interval: '1m', as_of: null }), true);
   assert.equal(isAllowedHistoryPostBody('/api/history/dataset', { symbol: 'PEPEUSDT', interval: '3m', as_of: '2026-12-24T10:00:00Z' }), true);

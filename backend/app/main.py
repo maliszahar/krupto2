@@ -164,7 +164,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         await service.client.close()
 
 
-app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.1.110", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.1.111", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
 logger = logging.getLogger(__name__)
 
@@ -2113,6 +2113,10 @@ class HistoryBaselinesRequest(BaseModel):
     # значення валідують backtest-функції (BacktestError → 422).
     backtest_strategy: str = "momentum"
     backtest_model_kind: str = "logistic"
+    # BACKTEST-003 (0.1.111): необов'язкові бар'єри стоп/тейк у % від входу;
+    # діапазон (0, 50] валідує backtest-ядро (BacktestError → 422).
+    backtest_stop_loss_pct: float | None = None
+    backtest_take_profit_pct: float | None = None
 
 
 async def _apply_live_predictions(report: dict, symbol: str, interval: str) -> None:
@@ -2251,14 +2255,18 @@ async def history_baselines(payload: HistoryBaselinesRequest):
             # 0.1.104: стратегію обирає backtest_strategy (momentum за замовчуванням).
             report = await asyncio.to_thread(
                 evaluate_parquet_backtest, _get_parquet_store(), symbol, interval,
-                strategy=payload.backtest_strategy)
+                strategy=payload.backtest_strategy,
+                stop_loss_pct=payload.backtest_stop_loss_pct,
+                take_profit_pct=payload.backtest_take_profit_pct)
             builder = build_backtest_record
         elif payload.backtest_model:
             # BACKTEST-001 model (0.1.91): walk-forward модель торгує з комісією.
             # 0.1.104: вид моделі обирає backtest_model_kind (logistic/forest).
             report = await asyncio.to_thread(
                 evaluate_parquet_backtest_model, _get_parquet_store(), symbol, interval,
-                horizon=payload.horizon, model_kind=payload.backtest_model_kind)
+                horizon=payload.horizon, model_kind=payload.backtest_model_kind,
+                stop_loss_pct=payload.backtest_stop_loss_pct,
+                take_profit_pct=payload.backtest_take_profit_pct)
             builder = build_backtest_record
         elif payload.per_bar_predictions:
             # PRED-002 core (0.1.83): прогноз по кожній тестовій свічці

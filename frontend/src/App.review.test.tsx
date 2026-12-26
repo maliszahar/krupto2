@@ -851,8 +851,8 @@ describe('0.1.62 topbar cleanup, sidebar settings/logs, auto dataset rebuild', (
     await act(async () => { logsButton.click(); });
     const area = container.querySelector<HTMLTextAreaElement>('.logs-text')!;
     expect(area).toBeTruthy();
-    expect(area.value).toContain('Версія: 0.1.110');
-    expect(container.querySelector('footer.footer')?.textContent).toContain('0.1.110'); // футер без застарілої 0.1.47
+    expect(area.value).toContain('Версія: 0.1.111');
+    expect(container.querySelector('footer.footer')?.textContent).toContain('0.1.111'); // футер без застарілої 0.1.47
     expect(area.value).toContain('Самоперевірка:');
     const copyButton = [...container.querySelectorAll<HTMLButtonElement>('button')]
       .find(button => button.textContent?.includes('Копіювати діагностику'))!;
@@ -1584,7 +1584,7 @@ describe('0.1.89 backtest + honest disk labels (BACKTEST-001 core)', () => {
     const button = [...container.querySelectorAll<HTMLButtonElement>('button')]
       .find(candidate => candidate.textContent?.includes('Бектест') && !candidate.closest('.data-guide'))!;
     await act(async () => { button.click(); });
-    expect(mockedApi.historyBacktest).toHaveBeenCalledWith('BTCUSDT', '1m', 'momentum');
+    expect(mockedApi.historyBacktest).toHaveBeenCalledWith('BTCUSDT', '1m', 'momentum', {stopLossPct: undefined, takeProfitPct: undefined}); // BACKTEST-003 (0.1.111): 4-й аргумент — бар'єри
     expect(container.textContent).toContain('Бектест BTCUSDT (1m, momentum, комісія 0.10% за бік)');
     expect(container.textContent).toContain('фінальний капітал 12,345.6 USDT (23.46%)');
     expect(container.textContent).toContain('buy&hold 40.1%');
@@ -1629,7 +1629,7 @@ describe('0.1.91 model backtest (BACKTEST-001 logistic walk-forward)', () => {
     const button = [...container.querySelectorAll<HTMLButtonElement>('button')]
       .find(candidate => candidate.textContent?.includes('Бектест моделі') && !candidate.closest('.data-guide'))!;
     await act(async () => { button.click(); });
-    expect(mockedApi.historyBacktestModel).toHaveBeenCalledWith('BTCUSDT', '1m', 'logistic', 5);
+    expect(mockedApi.historyBacktestModel).toHaveBeenCalledWith('BTCUSDT', '1m', 'logistic', 5, {stopLossPct: undefined, takeProfitPct: undefined}); // BACKTEST-003 (0.1.111): 5-й аргумент — бар'єри
     expect(container.textContent).toContain('Бектест моделі BTCUSDT (1m, горизонт 5, logistic_walkforward, комісія 0.10% за бік)');
     expect(container.textContent).toContain('перетренувань 2 на зростаючому вікні');
     expect(container.textContent).toContain('Запис у журнал прогнозів: №10');
@@ -1664,7 +1664,7 @@ describe('0.1.104 backtest choices (strategy + model kind selects)', () => {
     const button = [...container.querySelectorAll<HTMLButtonElement>('button')]
       .find(candidate => candidate.textContent?.includes('Бектест BTCUSDT'))!;
     await act(async () => { button.click(); });
-    expect(mockedApi.historyBacktest).toHaveBeenCalledWith('BTCUSDT', '1m', 'rsi_rule');
+    expect(mockedApi.historyBacktest).toHaveBeenCalledWith('BTCUSDT', '1m', 'rsi_rule', {stopLossPct: undefined, takeProfitPct: undefined}); // BACKTEST-003 (0.1.111): 4-й аргумент — бар'єри
     expect(container.textContent).toContain('Бектест BTCUSDT (1m, rsi_rule, комісія 0.10% за бік)');
     expect(container.textContent).toContain('у ринку 42.5% часу');
   });
@@ -1690,7 +1690,7 @@ describe('0.1.104 backtest choices (strategy + model kind selects)', () => {
     const button = [...container.querySelectorAll<HTMLButtonElement>('button')]
       .find(candidate => candidate.textContent?.includes('Бектест моделі'))!;
     await act(async () => { button.click(); });
-    expect(mockedApi.historyBacktestModel).toHaveBeenCalledWith('BTCUSDT', '1m', 'forest', 5);
+    expect(mockedApi.historyBacktestModel).toHaveBeenCalledWith('BTCUSDT', '1m', 'forest', 5, {stopLossPct: undefined, takeProfitPct: undefined});
     expect(container.textContent).toContain('Бектест моделі BTCUSDT (1m, горизонт 5, forest_walkforward, комісія 0.10% за бік)');
     expect(container.textContent).toContain('у ринку 60% часу');
   });
@@ -1797,8 +1797,47 @@ describe('0.1.105 model backtest horizon choice', () => {
     const button = [...container.querySelectorAll<HTMLButtonElement>('button')]
       .find(candidate => candidate.textContent?.includes('Бектест моделі'))!;
     await act(async () => { button.click(); });
-    expect(mockedApi.historyBacktestModel).toHaveBeenCalledWith('BTCUSDT', '1m', 'logistic', 15);
+    expect(mockedApi.historyBacktestModel).toHaveBeenCalledWith('BTCUSDT', '1m', 'logistic', 15, {stopLossPct: undefined, takeProfitPct: undefined});
     expect(container.textContent).toContain('горизонт 15, logistic_walkforward');
+  });
+});
+
+
+describe('0.1.111 backtest barriers (BACKTEST-003 stop/TP %)', () => {
+  it('passes filled stop/take fields as barriers and shows the barrier note segment', async () => {
+    localStorage.setItem('crypto-ai-scalper.workspace.v1', JSON.stringify({
+      symbol: 'BTCUSDT', interval: '1m', sidebarOpen: true, page: 'Навчання ШІ',
+    }));
+    mockedApi.historyDatasetStatus.mockResolvedValue({
+      datasets: [{dataset_id: 'abc', interval: '1m', as_of_ms: null, built_at: '2026-12-21T10:00:00Z', status: 'OK', series_count: 5, ok_count: 5, degraded_count: 0, invalid_count: 0, error_count: 0, total_rows: 10000, total_missing_steps: 0, total_feature_rows: 9900}],
+      count: 1,
+    } as never);
+    mockedApi.historyBacktestModel.mockResolvedValue({
+      symbol: 'BTCUSDT', interval: '1m', mode: 'backtest', strategy: 'logistic_walkforward',
+      fee_rate_each_side: 0.001, final_equity: 10000, total_return_pct: 0.0,
+      buy_hold_return_pct: 1.0, trades: 4, wins: 2, fees_paid: 40.0, max_drawdown_pct: 2.0,
+      exposure_pct: 55.0, stop_loss_pct: 0.5, take_profit_pct: 2.0,
+      barrier_exits: 3, ambiguous_exits: 1, retrains: 2, horizon_bars: 5,
+      journal: {seq: 14, record_id: 'z'},
+    } as never);
+    await renderApp();
+    const setInput = (label: string, value: string) => {
+      const input = container.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!;
+      expect(input).not.toBeNull();
+      const setter = Object.getOwnPropertyDescriptor(
+        window.HTMLInputElement.prototype, 'value')?.set!;
+      setter.call(input, value);
+      input.dispatchEvent(new Event('input', {bubbles: true}));
+    };
+    setInput('Stop-loss бектесту, %', '0.5');
+    setInput('Take-profit бектесту, %', '2');
+    const button = [...container.querySelectorAll<HTMLButtonElement>('button')]
+      .find(candidate => candidate.textContent?.includes('Бектест моделі'))!;
+    await act(async () => { button.click(); });
+    expect(mockedApi.historyBacktestModel).toHaveBeenCalledWith(
+      'BTCUSDT', '1m', 'logistic', 5, {stopLossPct: 0.5, takeProfitPct: 2});
+    expect(container.textContent).toContain("Бар'єри: стоп 0.5%, тейк 2% від входу");
+    expect(container.textContent).toContain('виходів за бар\'єрами 3 (із них неоднозначних свічок 1');
   });
 });
 

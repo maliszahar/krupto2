@@ -217,6 +217,10 @@ def build_backtest_record(report: dict, *, app_version=None) -> dict:
         # самих даних дає той самий відбиток і ті самі цифри.
         "data_sha256": report.get("data_sha256"),
         "source_sha256": report.get("source_sha256"),
+        "stop_loss_pct": report.get("stop_loss_pct"),
+        "take_profit_pct": report.get("take_profit_pct"),
+        "barrier_exits": report.get("barrier_exits"),
+        "ambiguous_exits": report.get("ambiguous_exits"),
         "bars": report.get("bars"),
         "retrains": report.get("retrains"),
         "test_bars": report.get("test_bars"),
@@ -328,6 +332,7 @@ class PredictionJournalStore:
         "total_return_pct", "buy_hold_return_pct", "final_equity", "trades",
         "wins", "fees_paid", "max_drawdown_pct", "exposure_pct",
         "data_sha256", "source_sha256",
+        "stop_loss_pct", "take_profit_pct", "barrier_exits", "ambiguous_exits",
     )
 
     def latest_backtests_by_symbol(self) -> dict[str, dict]:
