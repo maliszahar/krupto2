@@ -28,6 +28,7 @@ import hashlib
 import json
 import os
 import threading
+import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
@@ -73,6 +74,8 @@ class _FileIndex:
     conflicts: int = 0
 
 
+_UNAVAILABLE_TTL_MS = 7 * 24 * 3600 * 1000  # 7 днів
+
 class HistoryStore:
     def __init__(self, data_dir: str | Path, *, disk_limit_bytes: int = DEFAULT_DISK_LIMIT_BYTES) -> None:
         self._root = Path(data_dir).expanduser() / "history"
@@ -85,6 +88,7 @@ class HistoryStore:
         self._sha_cache: dict[tuple[str, int, int], str] = {}
         self._MAX_INDEXES = 64
         self.last_error: str | None = None
+        self._unavailable_cache: dict | None = None  # 0.2.41, див. unavailable_pairs
 
     # -- paths / manifest -------------------------------------------------
 
@@ -115,6 +119,72 @@ class HistoryStore:
         tmp_path = self._manifest_path().with_suffix(".json.tmp")
         tmp_path.write_text(json.dumps(manifest, indent=2, sort_keys=True), encoding="utf-8")
         os.replace(tmp_path, self._manifest_path())
+
+    # -- недоступні пари (0.2.41) ------------------------------------------
+    # Деякі пари універсу Binance стабільно не віддає на споті (напр.
+    # SNDKBUSDT: токенізована акція без klines) — кожна автоматика пробувала
+    # їх наново, падала в failed і лякала нотою «не завантажено». Тепер така
+    # пара позначається в unavailable.json і пропускається протягом TTL;
+    # після TTL пробується знову (раптом пара оживе).
+    def _unavailable_path(self) -> Path:
+        return self._root / "unavailable.json"
+
+    def _load_unavailable(self) -> dict:
+        if self._unavailable_cache is not None:
+            return self._unavailable_cache
+        data: dict = {"pairs": {}}
+        path = self._unavailable_path()
+        if path.exists():
+            try:
+                raw = json.loads(path.read_text(encoding="utf-8"))
+                if isinstance(raw, dict) and isinstance(raw.get("pairs"), dict):
+                    data = raw
+            except (ValueError, OSError):
+                data = {"pairs": {}}  # битий сайдкар не блокує історію
+        self._unavailable_cache = data
+        return data
+
+    def _save_unavailable(self) -> None:
+        self._root.mkdir(parents=True, exist_ok=True)
+        tmp_path = self._unavailable_path().with_suffix(".json.tmp")
+        tmp_path.write_text(
+            json.dumps(self._unavailable_cache or {"pairs": {}}, indent=2, sort_keys=True),
+            encoding="utf-8")
+        os.replace(tmp_path, self._unavailable_path())
+
+    def unavailable_pairs(self, interval: str, now_ms: int | None = None) -> dict[str, str]:
+        """символ → причина для пар, яким Binance стабільно не віддає історію."""
+        if now_ms is None:
+            now_ms = int(time.time() * 1000)
+        with self._lock:
+            data = self._load_unavailable()
+            kept: dict = {}
+            changed = False
+            for key, entry in data["pairs"].items():
+                marked = entry.get("marked_at_ms") if isinstance(entry, dict) else None
+                if isinstance(marked, int) and now_ms - marked <= _UNAVAILABLE_TTL_MS:
+                    kept[key] = entry
+                else:
+                    changed = True
+            if changed:
+                data["pairs"] = kept
+                self._save_unavailable()
+            result: dict[str, str] = {}
+            for key, entry in kept.items():
+                symbol, _, entry_interval = key.rpartition("|")
+                if entry_interval == interval and symbol:
+                    result[symbol] = str(
+                        entry.get("reason") or "Binance не віддає історію цієї пари.")
+            return result
+
+    def mark_unavailable(self, symbol: str, interval: str, reason: str,
+                         now_ms: int | None = None) -> None:
+        if now_ms is None:
+            now_ms = int(time.time() * 1000)
+        with self._lock:
+            data = self._load_unavailable()
+            data["pairs"][f"{symbol}|{interval}"] = {"marked_at_ms": now_ms, "reason": reason}
+            self._save_unavailable()
 
     # -- index loading -----------------------------------------------------
 

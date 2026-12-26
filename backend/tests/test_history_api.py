@@ -4,6 +4,7 @@ import time
 from datetime import datetime, timezone
 
 import pytest
+import httpx
 from httpx import ASGITransport, AsyncClient
 
 from backend.app import main as main_module
@@ -42,6 +43,16 @@ def history_client(tmp_path, monkeypatch):
         state["starts"].append((symbol, start_time_ms))
         if symbol in state["failing"]:
             raise BinanceRateLimitError(7, 429)
+        if symbol in state.get("invalid", set()):
+            request = httpx.Request("GET", "http://test/api/v3/klines")
+            raise httpx.HTTPStatusError(
+                "400 Bad Request", request=request,
+                response=httpx.Response(
+                    400, request=request,
+                    json={"code": -1121, "msg": "Invalid symbol."}))
+        if symbol in state.get("flaky", set()):
+            raise httpx.ConnectError(
+                "мережа впала", request=httpx.Request("GET", "http://test"))
         return [dict(candle) for candle in state["pages"].get(symbol, [])
                 if candle["open_time_ms"] >= start_time_ms][:limit]
 
@@ -170,6 +181,8 @@ def test_backfill_all_continues_past_rate_limited_symbol(history_client):
     state, call = history_client
     state["pages"]["BTCUSDT"] = [_raw_candle(BASE)]
     state["pages"]["SOLUSDT"] = [_raw_candle(BASE)]
+    state["pages"]["BNBUSDT"] = [_raw_candle(BASE)]
+    state["pages"]["XRPUSDT"] = [_raw_candle(BASE)]
     state["failing"] = {"ETHUSDT"}
     (response,) = call([_backfill(symbol="ALL")])
     assert response.status_code == 200, response.text
@@ -252,3 +265,69 @@ def test_backfill_never_stores_candle_still_forming_on_exchange_clock(history_cl
     result = response.json()["results"][0]
     assert result["added"] == 2
     assert result["last_open_time_ms"] == BASE + STEP
+
+
+# 0.2.41: пара, якій Binance стабільно відмовляє (SNDKBUSDT), позначається
+# unavailable і пропускається без запитів у наступних запусках.
+def test_backfill_all_skips_invalid_symbol_and_remembers(history_client):
+    state, call = history_client
+    for sym in ("BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT"):
+        if sym != "SOLUSDT":
+            state["pages"][sym] = [_raw_candle(BASE)]
+    state["invalid"] = {"SOLUSDT"}
+    (response,) = call([_backfill(symbol="ALL")])
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert [item["symbol"] for item in body["skipped_unavailable"]] == ["SOLUSDT"]
+    assert body["failed"] == []
+    attempts_before = len([s for s, _ in state["starts"] if s == "SOLUSDT"])
+    assert attempts_before == 1
+    (response2,) = call([_backfill(symbol="ALL")])
+    body2 = response2.json()
+    assert [item["symbol"] for item in body2["skipped_unavailable"]] == ["SOLUSDT"]
+    # без повторних мережевих спроб
+    assert len([s for s, _ in state["starts"] if s == "SOLUSDT"]) == attempts_before
+
+
+def test_backfill_single_invalid_symbol_returns_skipped_not_503(history_client):
+    state, call = history_client
+    state["invalid"] = {"SOLUSDT"}
+    (response,) = call([_backfill(symbol="SOLUSDT")])
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert [item["symbol"] for item in body["skipped_unavailable"]] == ["SOLUSDT"]
+    assert body["failed"] == []
+
+
+def test_backfill_transient_error_stays_failed_and_retried(history_client):
+    state, call = history_client
+    for sym in ("BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT"):
+        state["pages"][sym] = [_raw_candle(BASE)]
+    state["flaky"] = {"XRPUSDT"}
+    (response,) = call([_backfill(symbol="ALL")])
+    body = response.json()
+    assert [item["symbol"] for item in body["failed"]] == ["XRPUSDT"]
+    assert body["skipped_unavailable"] == []
+    # тимчасова помилка НЕ позначається: наступний запуск пробує знову
+    (response2,) = call([_backfill(symbol="ALL")])
+    assert [item["symbol"] for item in response2.json()["failed"]] == ["XRPUSDT"]
+
+
+def test_backfill_empty_history_marked_unavailable(history_client):
+    # 0.2.41: Binance повернув порожньо для нової пари — позначаємо, не failed.
+    state, call = history_client
+    for sym in ("BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT"):
+        state["pages"][sym] = [_raw_candle(BASE)]
+    (response,) = call([_backfill(symbol="ALL")])
+    body = response.json()
+    assert [item["symbol"] for item in body["skipped_unavailable"]] == ["XRPUSDT"]
+    assert body["failed"] == []
+
+
+def test_unavailable_pairs_expire_after_ttl(tmp_path):
+    from backend.app.history import HistoryStore, _UNAVAILABLE_TTL_MS
+    store = HistoryStore(tmp_path)
+    store.mark_unavailable("SNDKBUSDT", "1h", "немає споту", now_ms=1_000_000)
+    assert store.unavailable_pairs("1h", now_ms=1_000_000) == {"SNDKBUSDT": "немає споту"}
+    assert store.unavailable_pairs("1m", now_ms=1_000_000) == {}
+    assert store.unavailable_pairs("1h", now_ms=1_000_000 + _UNAVAILABLE_TTL_MS + 1) == {}

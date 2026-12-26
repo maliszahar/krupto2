@@ -215,7 +215,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         await service.client.close()
 
 
-app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.2.40", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.2.41", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
 logger = logging.getLogger(__name__)
 
@@ -2900,6 +2900,12 @@ async def history_dataset_build(payload: HistoryDatasetRequest):
     try:
         if symbol == "ALL":
             targets = list((await _market_service().universe())["symbols"])
+            # 0.2.41: пари без історії на Binance (SNDKBUSDT) не мають Parquet
+            # і ніколи не з'являться — не рахуємо їх «виключеними без Parquet»
+            # у кожному датасеті, а просто пропускаємо в переліку.
+            unavailable = await asyncio.to_thread(
+                _get_history_store().unavailable_pairs, interval)
+            targets = [target for target in targets if target not in unavailable]
             return await asyncio.to_thread(_run_heavy, store.build, targets, interval, as_of_ms=as_of_ms)
         return await asyncio.to_thread(_run_heavy, store.build, [symbol], interval, as_of_ms=as_of_ms, single=True)
     except DatasetError as exc:
@@ -3420,6 +3426,25 @@ async def coin_statistics():
         invalid_lines=invalid_lines, last_backtests=last_backtests)
 
 
+def _history_unavailable_reason(exc: httpx.HTTPStatusError) -> str | None:
+    """0.2.41: стабільна відмова Binance саме для цієї пари (а не тимчасова
+    мережева помилка) — таку пару позначаємо unavailable і не пробуємо
+    протягом TTL, замість вічного «failed» на кожному запуску (SNDKBUSDT)."""
+    response = exc.response
+    if response is None:
+        return None
+    if response.status_code == 451:
+        return "Binance обмежує доступ до історії цієї пари у вашому регіоні."
+    if response.status_code == 400:
+        try:
+            payload = response.json()
+        except ValueError:
+            payload = None
+        if isinstance(payload, dict) and payload.get("code") == -1121:
+            return "Цієї пари немає на споті Binance (Binance відхилив символ)."
+    return None
+
+
 async def _backfill_symbol(store: HistoryStore, symbol: str, interval: str) -> dict:
     step = HISTORY_INTERVALS_MS[interval]
     now_ms = await _exchange_now_ms()
@@ -3458,6 +3483,7 @@ async def _backfill_symbol(store: HistoryStore, symbol: str, interval: str) -> d
         start = min(start, first_gap)
     added_total = duplicates_total = conflicts_total = skipped_total = 0
     reached_latest = False
+    first_page_empty = False
     for _page_index in range(_BACKFILL_MAX_PAGES):
         if _page_index:
             # Пауза між сторінками однієї пари (0.1.66): фронт викликає
@@ -3469,6 +3495,8 @@ async def _backfill_symbol(store: HistoryStore, symbol: str, interval: str) -> d
         # навіть якщо локальний годинник хоста випереджає біржу.
         page = [c for c in page if int(c["close_time_ms"]) < now_ms]
         if not page:
+            if _page_index == 0:
+                first_page_empty = True
             reached_latest = True
             break
         report = await asyncio.to_thread(store.append_candles, symbol, interval, page)
@@ -3488,6 +3516,9 @@ async def _backfill_symbol(store: HistoryStore, symbol: str, interval: str) -> d
         "conflicts": conflicts_total,
         "skipped_forming": skipped_total,
         "reached_latest": reached_latest,
+        # 0.2.41: жодної свічки від Binance і серії локально немає — пара,
+        # імовірно, узагалі без спот-історії; викликач позначить її.
+        "no_history": bool(first_page_empty and watermark is None and added_total == 0),
         "last_open_time_ms": await asyncio.to_thread(store.watermark, symbol, interval),
     }
 
@@ -3521,14 +3552,33 @@ async def history_backfill(payload: HistoryBackfillRequest):
         _enforce_ram_guard()
         results: list[dict] = []
         failed: list[dict] = []
+        skipped_unavailable: list[dict] = []
+        # 0.2.41: пари без історії на Binance пропускаємо одразу (вже
+        # позначені попередніми запусками) — без жодного запиту.
+        unavailable = (
+            await asyncio.to_thread(store.unavailable_pairs, interval)
+            if symbol == "ALL" else {}
+        )
         for index, target in enumerate(targets):
+            if target in unavailable:
+                skipped_unavailable.append({"symbol": target, "detail": unavailable[target]})
+                continue
             if symbol == "ALL" and index:
                 # Пауза між парами (0.1.65): без неї сотні пар миттєво б'ють
                 # у вагу запитів Binance — після ~50 пар приходить 429 і всі
                 # наступні пари падають у failed (Windows 0.1.64: 50/529).
                 await asyncio.sleep(0.3)
             try:
-                results.append(await _backfill_symbol(store, target, interval))
+                result = await _backfill_symbol(store, target, interval)
+                if result.get("no_history"):
+                    # 0.2.41: Binance не віддав жодної свічки — позначаємо
+                    # пару недоступною, щоб автоматика не пробувала її вічно.
+                    reason = "Binance не віддає жодної свічки цієї пари."
+                    await asyncio.to_thread(store.mark_unavailable, target, interval, reason)
+                    skipped_unavailable.append({"symbol": target, "detail": reason})
+                    if symbol == "ALL":
+                        continue
+                results.append(result)
             except BinanceRateLimitError as exc:
                 if symbol != "ALL":
                     raise HTTPException(
@@ -3536,6 +3586,28 @@ async def history_backfill(payload: HistoryBackfillRequest):
                         headers={"Retry-After": str(exc.retry_after_seconds)},
                     ) from exc
                 failed.append({"symbol": target, "detail": str(exc)})
+            except httpx.HTTPStatusError as exc:
+                reason = _history_unavailable_reason(exc)
+                if reason is None:
+                    if symbol != "ALL":
+                        raise HTTPException(
+                            status_code=503,
+                            detail="Не вдалося отримати історію свічок із Binance для цієї монети.",
+                        ) from exc
+                    failed.append({"symbol": target, "detail": "Не вдалося отримати історію свічок із Binance."})
+                else:
+                    await asyncio.to_thread(store.mark_unavailable, target, interval, reason)
+                    skipped_unavailable.append({"symbol": target, "detail": reason})
+                    if symbol != "ALL":
+                        # 0.2.41: пара без спот-історії — чесний результат
+                        # «пропущено», а не 503: фронт не ретраїть її тричі.
+                        return {
+                            "interval": interval,
+                            "results": [],
+                            "failed": [],
+                            "skipped_unavailable": skipped_unavailable,
+                            "source": "Binance Spot public klines",
+                        }
             except (HistoryError, OSError) as exc:
                 raise HTTPException(status_code=503, detail=str(exc)) from exc
             except (httpx.HTTPError, BinanceAPIError, KeyError, TypeError, ValueError):
@@ -3551,5 +3623,6 @@ async def history_backfill(payload: HistoryBackfillRequest):
         "interval": interval,
         "results": results,
         "failed": failed,
+        "skipped_unavailable": skipped_unavailable,
         "source": "Binance Spot public klines",
     }

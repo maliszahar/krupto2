@@ -819,6 +819,42 @@ describe('App automatic data pipeline (0.1.56)', () => {
     expect(container.textContent).toContain('logistic 61.64%');
   });
 
+  it('auto pipeline also launches bulk per-bar training by itself (0.2.41)', async () => {
+    seedEmptyState();
+    const intervals=['1m','3m','5m','15m','1h'];
+    mockedApi.historyStatus.mockResolvedValue({
+      entries: intervals.map(iv=>({symbol:'BTCUSDT',interval:iv,candles:1500,gaps_total:0,last_open_time_ms:Date.now()-60000})),
+      total_candles: 7500, total_bytes: 0, disk_limit_bytes: 536870912,
+      all_checksums_ok: true, supported_intervals: intervals, last_error: null,
+    } as never);
+    mockedApi.historyDatasetStatus.mockResolvedValue({
+      datasets: intervals.map(iv=>({interval:iv,status:'OK',total_rows:1500,error_count:0})),
+      count: 5,
+    } as never);
+    mockedApi.historyParquetStatus.mockResolvedValue({
+      entries: intervals.map(iv=>({interval:iv,rows:1500,rows_behind:0})),
+      total_rows: 7500, total_bytes: 0, files: 5, stale_files: 0,
+      all_checksums_ok: true, last_error: null,
+    } as never);
+    mockedApi.historyParquetExport.mockResolvedValue({
+      interval: '1m', results: [{rows: 1500}], failed: [], skipped: [], source: 'test',
+    } as never);
+    mockedApi.historyDatasetBuild.mockResolvedValue({dataset_id: 'ds-test', status: 'OK'} as never);
+    mockedApi.historyPerBarAll.mockResolvedValue({
+      running: false, done: 2, total: 2, recorded: 10, skipped_done: 1,
+      failed: [], current: '', error: null, cancelled: false,
+    } as never);
+    await renderApp();
+
+    const autoButton = container.querySelector<HTMLButtonElement>('.data-guide-auto')!;
+    expect(autoButton.textContent).toContain('тренування'); // 0.2.41: навчання — частина автоматики
+    await act(async () => { autoButton.click(); });
+
+    expect(mockedApi.historyPerBarAll).toHaveBeenCalledWith('1m', 5);
+    expect(container.textContent).toContain('Тренування прогнозів завершено');
+    expect(container.textContent).toContain('записано нових прогнозів 10');
+  });
+
   it('stops with manual guidance when the first step fails', async () => {
     seedEmptyState();
     mockedApi.historyBackfill.mockRejectedValue(new Error('мережа недоступна'));
@@ -901,8 +937,8 @@ describe('0.1.62 topbar cleanup, sidebar settings/logs, auto dataset rebuild', (
     await act(async () => { logsButton.click(); });
     const area = container.querySelector<HTMLTextAreaElement>('.logs-text')!;
     expect(area).toBeTruthy();
-    expect(area.value).toContain('Версія: 0.2.40');
-    expect(container.querySelector('footer.footer')?.textContent).toContain('0.2.40'); // футер без застарілої 0.1.47
+    expect(area.value).toContain('Версія: 0.2.41');
+    expect(container.querySelector('footer.footer')?.textContent).toContain('0.2.41'); // футер без застарілої 0.1.47
     expect(area.value).toContain('Самоперевірка:');
     const copyButton = [...container.querySelectorAll<HTMLButtonElement>('button')]
       .find(button => button.textContent?.includes('Копіювати діагностику'))!;

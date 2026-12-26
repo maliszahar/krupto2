@@ -4,6 +4,12 @@
 
 
 
+## 0.2.41 — автоматика вчить сама; unavailable-пари пропускаються
+
+- App.runAutoPipeline: крок 5/5 — масовий прогін прогнозів (обраний інтервал) після бейзлайну; нумерація кроків 1/5…5/5; collectHistory рахує skipped_unavailable і показує їх окремою інформаційною нотою.
+- history.py: реєстр unavailable.json (TTL 7 днів, протухання) unavailable_pairs/mark_unavailable.
+- main: класифікація стабільних відмов Binance (_history_unavailable_reason: 400/−1121, 451) + порожня перша сторінка (no_history) → пропуск без failed; одиночний запит пари без історії повертає skipped, а не 503; dataset-build ALL фільтрує unavailable-пари.
+
 ## 0.2.40 — predictions/protective тайм-аути після рестарту
 
 - prediction_log: персистентні агрегати predictions.agg.json (інкрементно, у _append_bodies, під тим самим локом; stat-звірка; троттлінг запису 2 с); status/per_model/per_symbol/latest рахуються з лічильників без перечитування журналу.

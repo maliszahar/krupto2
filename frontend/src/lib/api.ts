@@ -825,6 +825,9 @@ export type HistoryBackfillResult = {
     skipped_forming: number; reached_latest: boolean; last_open_time_ms: number | null;
   }[];
   failed: { symbol: string; detail: string }[];
+  // 0.2.41: пари без спот-історії на Binance (позначені unavailable на бекенді,
+  // повторно не пробуються протягом 7 днів) — не помилка, а чесний пропуск.
+  skipped_unavailable?: { symbol: string; detail: string }[];
   source: string;
 };
 export type ProtectiveEvaluateResult = {
