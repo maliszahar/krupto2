@@ -53,3 +53,14 @@ def test_windows_batch_files_use_crlf_and_repository_enforces_it():
     assert "call npm run dev" in start_script
     assert "pause >nul" in start_script
     assert "exit /b %APP_EXIT_CODE%" in start_script
+
+
+def test_requirements_matrix_checker_rejects_extra_columns():
+    # RA-15 (0.2.51): рядок із 6 комірками (порожня перед доказом) ламає
+    # markdown-таблицю й маскує доказ — валідатор вимагає рівно 5 колонок.
+    six_cells = "| AA-001 | P0 | example | TESTED | | evidence |"
+    with pytest.raises(ValueError, match="рівно 5"):
+        parse_matrix(six_cells)
+    four_cells = "| AA-001 | P0 | example | TESTED |"
+    with pytest.raises(ValueError, match="рівно 5"):
+        parse_matrix(four_cells)

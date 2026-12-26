@@ -23,8 +23,11 @@ def parse_matrix(text: str) -> list[tuple[str, str, str]]:
         if not ROW_PATTERN.match(line):
             continue
         columns = [column.strip() for column in line.strip().strip("|").split("|")]
-        if len(columns) < 5:
-            raise ValueError(f"Рядок {line_number}: очікується щонайменше 5 колонок таблиці.")
+        if len(columns) != 5:
+            # RA-15 (0.2.51): зайва порожня комірка ламає markdown-таблицю
+            # і маскує доказ від валідатора — рівно 5 колонок заголовка.
+            raise ValueError(
+                f"Рядок {line_number}: очікується рівно 5 колонок таблиці, знайдено {len(columns)}.")
         requirement_id, status, evidence = columns[0], columns[3], columns[4]
         if requirement_id in seen:
             raise ValueError(f"Рядок {line_number}: ID {requirement_id} повторюється.")
