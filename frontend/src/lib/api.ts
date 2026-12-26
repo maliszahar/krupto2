@@ -488,6 +488,7 @@ export type DatasetReport = {
   degraded_count: number;
   invalid_count: number;
   error_count: number;
+  skipped_count: number;
   total_rows: number;
   total_missing_steps: number;
   total_excluded_after_as_of: number;
@@ -499,6 +500,7 @@ export type DatasetReport = {
   label_counts_pct?: Record<string, number>;
   label_excluded?: Record<string, number>;
   first_errors?: {symbol: string; issue: string}[];
+  first_skipped?: {symbol: string; issue: string}[];
   series: DatasetSeriesResult[];
 };
 export type DatasetStatusEntry = {
@@ -512,6 +514,7 @@ export type DatasetStatusEntry = {
   degraded_count: number;
   invalid_count: number;
   error_count: number;
+  skipped_count: number;
   total_rows: number;
   total_missing_steps: number;
   total_feature_rows: number | null;
@@ -522,6 +525,7 @@ export type DatasetStatusEntry = {
   label_counts_pct?: Record<string, number> | null;
   label_excluded?: Record<string, number> | null;
   first_errors?: {symbol: string; issue: string}[];
+  first_skipped?: {symbol: string; issue: string}[];
 };
 export type HistoryDatasetStatus = {
   datasets: DatasetStatusEntry[];

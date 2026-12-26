@@ -96,15 +96,19 @@ def test_dataset_build_single_ok_then_status_lists_it(dataset_client):
     assert listed["datasets"][0]["dataset_id"] == body["dataset_id"]
 
 
-def test_dataset_build_all_marks_missing_series_as_error(dataset_client):
-    _seed_and_export("BTCUSDT")  # ETHUSDT із універсу-фікстури без Parquet
+def test_dataset_build_all_marks_missing_series_as_skipped(dataset_client):
+    # 0.2.33: ETHUSDT із універсу-фікстури без Parquet — це SKIPPED
+    # (авто-виключення), а не ERROR: датасет цілий, помилок 0.
+    _seed_and_export("BTCUSDT")
     (report,) = dataset_client([_build(symbol="ALL")])
     assert report.status_code == 200, report.text
     body = report.json()
-    assert body["status"] == "INCOMPLETE"
+    assert body["status"] == "OK"
+    assert body["error_count"] == 0
+    assert body["skipped_count"] == 1
     by_symbol = {s["symbol"]: s for s in body["series"]}
     assert by_symbol["BTCUSDT"]["status"] == "OK"
-    assert by_symbol["ETHUSDT"]["status"] == "ERROR"
+    assert by_symbol["ETHUSDT"]["status"] == "SKIPPED"
 
 
 def test_dataset_build_validation_errors(dataset_client):

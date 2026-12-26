@@ -198,6 +198,27 @@ def test_build_all_tampered_series_is_error_not_silent(tmp_path):
     assert report["error_count"] == 1
 
 
+def test_build_all_missing_parquet_is_skipped_not_error(tmp_path):
+    """0.2.33 (SNDKBUSDT 1h на Windows): монета не тягнеться на одному
+    інтервалі — серія автоматично виключається (SKIPPED), датасет лишається
+    OK, а не вічно INCOMPLETE із примусовим переекспортом при кожній автоматиці."""
+    _store, parquet = _seeded(tmp_path)
+    datasets = DatasetStore(parquet, tmp_path)
+    report = datasets.build(["BTCUSDT", "ETHUSDT"], "1m")  # ETH без Parquet
+    by_symbol = {s["symbol"]: s for s in report["series"]}
+    assert by_symbol["BTCUSDT"]["status"] == "OK"
+    assert by_symbol["ETHUSDT"]["status"] == "SKIPPED"
+    assert "відсутній" in by_symbol["ETHUSDT"]["issues"][0]
+    assert report["status"] == "OK"
+    assert report["error_count"] == 0
+    assert report["skipped_count"] == 1
+    assert report["first_skipped"][0]["symbol"] == "ETHUSDT"
+    entry = datasets.status()["datasets"][0]
+    assert entry["skipped_count"] == 1
+    assert entry["first_skipped"][0]["symbol"] == "ETHUSDT"
+    assert entry["error_count"] == 0
+
+
 def test_build_rejects_bad_symbol_and_interval(tmp_path):
     store, parquet = _seeded(tmp_path)
     datasets = DatasetStore(parquet, tmp_path)

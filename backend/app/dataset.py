@@ -21,7 +21,10 @@ later feature stages will rely on:
 
 Verdicts: ``OK`` (no problems), ``DEGRADED`` (valid candles but gaps),
 ``INVALID`` (broken values — the series must not train anything),
-``ERROR`` (the Parquet could not even be loaded/verified).
+``ERROR`` (the Parquet could not even be loaded/verified),
+``SKIPPED`` (0.2.33: no Parquet for this interval in an ALL build — the
+series is auto-excluded from the dataset, like a per-interval blacklist;
+NOT an error, and it heals itself if the Parquet ever appears).
 """
 from __future__ import annotations
 
@@ -220,31 +223,39 @@ def _overall_status(series: list[dict]) -> str:
     return "OK"
 
 
-def _representative_errors(series: list[dict], limit: int = 3) -> list[dict]:
-    """First errors worth showing a human.
+def _is_missing_parquet(message: str) -> bool:
+    return "відсутній" in (message or "")
 
-    For an ALL build over the whole universe, hundreds of series are
-    simply missing Parquet files -- those are expected, not news. Show
-    series that HAVE data but failed processing first (or the missing
-    ones when nothing else failed), so the UI note names the real cause.
+
+def _representative_errors(series: list[dict], limit: int = 3) -> list[dict]:
+    """First REAL errors worth showing a human (0.2.33).
+
+    Missing-Parquet series in an ALL build are SKIPPED, not ERROR, so
+    they never crowd out a genuinely broken series here.
     """
     errors = [s for s in series if s.get("status") == "ERROR"]
-    present = [
-        s for s in errors
-        if not any("відсутній" in issue for issue in s.get("issues", []))
-    ]
-    chosen = (present or errors)[:limit]
     return [
         {"symbol": s["symbol"],
          "issue": s["issues"][0] if s.get("issues") else "невідома помилка"}
-        for s in chosen
+        for s in errors[:limit]
     ]
 
 
-def _error_series_entry(symbol: str, interval: str, message: str) -> dict:
-    """One ERROR series row: a bad series never sinks the whole build."""
+def _representative_skipped(series: list[dict], limit: int = 3) -> list[dict]:
+    """First auto-excluded series (no Parquet for this interval)."""
+    skipped = [s for s in series if s.get("status") == "SKIPPED"]
+    return [
+        {"symbol": s["symbol"],
+         "issue": s["issues"][0] if s.get("issues") else "немає Parquet"}
+        for s in skipped[:limit]
+    ]
+
+
+def _error_series_entry(symbol: str, interval: str, message: str,
+                        status: str = "ERROR") -> dict:
+    """One ERROR/SKIPPED series row: a bad series never sinks the build."""
     return {
-        "symbol": symbol, "interval": interval, "status": "ERROR",
+        "symbol": symbol, "interval": interval, "status": status,
         "rows": 0, "sha256": None, "source_sha256": None,
         "first_open_time_ms": None, "last_open_time_ms": None,
         "expected_rows": 0, "missing_steps": 0, "coverage_pct": 0.0,
@@ -286,16 +297,14 @@ class DatasetStore:
                     raise  # відсутня бібліотека — це 503 із підказкою SETUP.bat, не 422
                 if single:
                     raise DatasetError(str(exc)) from exc
-                series.append({
-                    "symbol": symbol, "interval": interval, "status": "ERROR",
-                    "rows": 0, "sha256": None, "source_sha256": None,
-                    "first_open_time_ms": None, "last_open_time_ms": None,
-                    "expected_rows": 0, "missing_steps": 0, "coverage_pct": 0.0,
-                    "issue_counts": {}, "issues": [str(exc)],
-                    "excluded_after_as_of": 0,
-                    "features": {"names": list(FEATURE_NAMES), "rows_total": 0, "rows_complete": 0},
-                    "labels": empty_label_summary(0),
-                })
+                # 0.2.33: відсутній Parquet для інтервалу (монета не
+                # тягнеться саме на цьому інтервалі, напр. SNDKBUSDT 1h) —
+                # це НЕ помилка: серія автоматично виключається з датасету
+                # (SKIPPED, «чорний список» лише для цього інтервалу) і сама
+                # повертається, щойно Parquet з'явиться. Справжні пошкодження
+                # лишаються ERROR/INCOMPLETE.
+                status = "SKIPPED" if _is_missing_parquet(str(exc)) else "ERROR"
+                series.append(_error_series_entry(symbol, interval, str(exc), status=status))
                 continue
             try:
                 all_columns = pylist_columns(table)
@@ -346,10 +355,12 @@ class DatasetStore:
                 series.append(_error_series_entry(                    symbol, interval, f"Помилка обробки серії: {exc}"))
                 continue
 
-        if not any(s["status"] != "ERROR" for s in series):
-            errors = [s for s in series if s.get("status") == "ERROR"]
-            all_missing = bool(errors) and all(
-                any("відсутній" in issue for issue in s.get("issues", [])) for s in errors
+        if not any(s["status"] not in ("ERROR", "SKIPPED") for s in series):
+            failed = [s for s in series if s.get("status") in ("ERROR", "SKIPPED")]
+            all_missing = bool(failed) and all(
+                s["status"] == "SKIPPED"
+                or any("відсутній" in issue for issue in s.get("issues", []))
+                for s in failed
             )
             if all_missing:
                 # Немає жодного експорту саме для цього інтервалу (типово:
@@ -434,6 +445,7 @@ class DatasetStore:
             "degraded_count": sum(1 for s in series if s["status"] == "DEGRADED"),
             "invalid_count": sum(1 for s in series if s["status"] == "INVALID"),
             "error_count": sum(1 for s in series if s["status"] == "ERROR"),
+            "skipped_count": sum(1 for s in series if s["status"] == "SKIPPED"),
             "total_rows": sum(s["rows"] for s in series),
             "total_missing_steps": sum(s["missing_steps"] for s in series),
             "total_excluded_after_as_of": sum(s["excluded_after_as_of"] for s in series),
@@ -445,6 +457,7 @@ class DatasetStore:
             "label_counts_pct": label_counts_pct,
             "label_excluded": label_excluded,
             "first_errors": _representative_errors(series),
+            "first_skipped": _representative_skipped(series),
             "series": series,
         }
         with self._lock:
@@ -484,6 +497,7 @@ class DatasetStore:
                     "degraded_count": raw.get("degraded_count"),
                     "invalid_count": raw.get("invalid_count"),
                     "error_count": raw.get("error_count"),
+                    "skipped_count": raw.get("skipped_count", 0),
                     "total_rows": raw.get("total_rows"),
                     "total_missing_steps": raw.get("total_missing_steps"),
                     "total_feature_rows": raw.get("total_feature_rows"),
@@ -494,6 +508,7 @@ class DatasetStore:
                     "label_counts_pct": raw.get("label_counts_pct"),
                     "label_excluded": raw.get("label_excluded"),
                     "first_errors": raw.get("first_errors", []),
+                    "first_skipped": raw.get("first_skipped", []),
                 })
         datasets.sort(key=lambda d: str(d.get("built_at") or ""), reverse=True)
         return {"datasets": datasets[:50], "count": len(datasets)}

@@ -201,6 +201,19 @@ def _dataset_check(dataset_store) -> dict:
               f"невалідних: {latest.get('invalid_count')}, помилок: {latest.get('error_count')}")
     if latest.get('total_feature_rows') is not None:
         counts += f", рядків із повними ознаками: {latest.get('total_feature_rows')}"
+    # 0.2.33: серії без Parquet для інтервалу виключено автоматично — це
+    # не помилка і не «неповний датасет», а чесна примітка в деталях.
+    skipped_count = int(latest.get('skipped_count') or 0)
+    if skipped_count:
+        counts += f", виключено без Parquet: {skipped_count}"
+    skipped_note = ""
+    if skipped_count:
+        names = ", ".join(str(item.get("symbol"))
+                          for item in (latest.get("first_skipped") or [])[:3]
+                          if item.get("symbol"))
+        skipped_note = (f" Автоматично виключено з датасету (немає Parquet для інтервалу): {names}."
+                        if names else
+                        " Серії без Parquet автоматично виключено з датасету.")
     if overall == "INVALID":
         return _check("dataset", "Датасет даних (DATA-003)", "error",
                       f"Останній датасет НЕВАЛІДНИЙ ({counts}).",
@@ -212,14 +225,14 @@ def _dataset_check(dataset_store) -> dict:
         error_note = (f" Перша помилка серії: {first.get('symbol')}: {first.get('issue')}"
                       if first.get("symbol") else "")
         return _check("dataset", "Датасет даних (DATA-003)", "warn",
-                      f"Останній датасет (інтервал {latest.get('interval') or '—'}) зібрано не повністю ({counts}).{error_note}",
-                      "Натисніть «Зробити все автоматично» ще раз — помилкові серії переекспортуються в Parquet автоматично; вручну: «Експорт у Parquet» для цього інтервалу, потім «Зібрати датасет».")
+                      f"Останній датасет (інтервал {latest.get('interval') or '—'}) зібрано не повністю ({counts}).{error_note}{skipped_note}",
+                      "Натисніть «Зробити все автоматично» ще раз — ПОШКОДЖЕНІ Parquet-серії переекспортуються автоматично; вручну: «Експорт у Parquet» для цього інтервалу, потім «Зібрати датасет». Серії, яких просто немає для цього інтервалу (монета не тягнеться на ньому), автоматично виключаються з датасету і помилками не рахуються.")
     if overall == "DEGRADED":
         return _check("dataset", "Датасет даних (DATA-003)", "warn",
-                      f"Останній датасет із прогалинами ({counts}; пропущено свічок: {latest.get('total_missing_steps')}).",
+                      f"Останній датасет із прогалинами ({counts}; пропущено свічок: {latest.get('total_missing_steps')}).{skipped_note}",
                       "Дозберіть історію кнопками вище, переекспортуйте в Parquet і зберіть датасет ще раз.")
     return _check("dataset", "Датасет даних (DATA-003)", "ok",
-                  f"Останній датасет цілий ({counts}).")
+                  f"Останній датасет цілий ({counts}).{skipped_note}")
 
 
 async def build_selfcheck(*, market_service, wallet, history_store, parquet_store,

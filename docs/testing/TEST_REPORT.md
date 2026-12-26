@@ -1,5 +1,10 @@
 # Звіт перевірки поточного зрізу
 
+## 0.2.33 — SKIPPED-серії датасету
+
+- Python 545 passed (нові: відсутній Parquet у ALL = SKIPPED без INCOMPLETE; самоперевірка показує виключену монету як ok; INCOMPLETE-тест переведено на справжнє пошкодження); Vitest 125 passed; Node-security 35 passed; typecheck/build OK.
+
+
 ## 0.2.32 — лікування помилкових серій датасету
 
 - Python 543 passed (новий тест: самоперевірка називає інтервал і монету ERROR-серії); Vitest 125 passed (автоматика не зламалася на новому порядку статусів); Node-security 35 passed; typecheck/build OK.

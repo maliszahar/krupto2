@@ -172,8 +172,16 @@ def test_selfcheck_dataset_incomplete_names_interval_and_error_symbol(tmp_path):
 
     history.append_candles("BTCUSDT", "1m", [candle(base)], received_at=received)
     parquet.export("BTCUSDT", "1m")
+    history.append_candles("ETHUSDT", "1m", [candle(base)], received_at=received)
+    parquet.export("ETHUSDT", "1m")
+    # 0.2.33: відсутній Parquet — уже SKIPPED, тож INCOMPLETE тепер лише від
+    # справжньої пошкодженої серії (контрольна сума).
+    path = tmp_path / "history_parquet" / "ETHUSDT_1m.parquet"
+    data = bytearray(path.read_bytes())
+    data[-10] ^= 0xFF
+    path.write_bytes(bytes(data))
     datasets = DatasetStore(parquet, tmp_path)
-    datasets.build(["BTCUSDT", "ETHUSDT"], "1m")  # ETH без Parquet -> ERROR
+    datasets.build(["BTCUSDT", "ETHUSDT"], "1m")  # ETH пошкоджено -> ERROR
 
     async def run():
         return await build_selfcheck(market_service=_FakeMarket(), wallet=_FakeWalletOk(),
@@ -187,6 +195,40 @@ def test_selfcheck_dataset_incomplete_names_interval_and_error_symbol(tmp_path):
     assert "не повністю" in checks["dataset"]["detail"]
     assert "інтервал 1m" in checks["dataset"]["detail"]
     assert "ETHUSDT" in checks["dataset"]["detail"]
+    assert "Контрольна сума" in checks["dataset"]["detail"]
+
+
+def test_selfcheck_dataset_missing_parquet_is_excluded_not_error(tmp_path):
+    # 0.2.33: SNDKBUSDT 1h — монети немає в Parquet саме для інтервалу;
+    # датасет цілий, монета автоматично виключена (не warn, не INCOMPLETE).
+    history, parquet = _stores(tmp_path)
+    from datetime import datetime, timezone
+
+    step = 60_000
+    base = (1_700_000_100_000 // step) * step
+    received = datetime.fromtimestamp((base + 10 * step) / 1000, tz=timezone.utc)
+
+    def candle(open_time):
+        return {"open_time_ms": open_time, "close_time_ms": open_time + step - 1,
+                "open": "99", "high": "105", "low": "95", "close": "100", "volume": "10"}
+
+    history.append_candles("BTCUSDT", "1m", [candle(base)], received_at=received)
+    parquet.export("BTCUSDT", "1m")
+    datasets = DatasetStore(parquet, tmp_path)
+    datasets.build(["BTCUSDT", "ETHUSDT"], "1m")  # ETH без Parquet -> SKIPPED
+
+    async def run():
+        return await build_selfcheck(market_service=_FakeMarket(), wallet=_FakeWalletOk(),
+                                     history_store=history, parquet_store=parquet,
+                                     data_dir=tmp_path, dataset_store=datasets)
+
+    report = asyncio.run(run())
+    checks = _by_id(report)
+    assert checks["dataset"]["status"] == "ok"
+    assert checks["dataset"]["advice"] == ""
+    assert "виключено без Parquet: 1" in checks["dataset"]["detail"]
+    assert "ETHUSDT" in checks["dataset"]["detail"]
+    assert "не повністю" not in checks["dataset"]["detail"]
 
 
 def test_parquet_stale_threshold_by_rows_behind(tmp_path):
