@@ -4,6 +4,16 @@
 
 
 
+## 0.2.50 — RA-05…RA-10: чесне виконання (плани, гейти, фільтри) і часова ідентичність прогнозів
+
+- RA-05 (main): `_execute_buy` переплановує під `_buy_lock` після recovery-гейту (свіжі ціни + книга); свіжий стоп ≥ ціни виконання → 422; ідемпотентний replay гард стопа не блокує.
+- RA-06 (main): `_planned_stop_risk` — ризик стопа від avg/qty після book-walk; топ-fallback без книги без змін.
+- RA-07 (wallet/main): відбиток ідемпотентності — символ+сума купівлі (`request_amount` у мемо; API передає запитувану суму користувача) / символ+кількість продажу (мемо quantity); невідповідність → WalletError→409; ціна поза відбитком навмисно.
+- RA-08 (wallet/main): `quantity_step/min_qty/min_notional` у buy/sell (квантизація ROUND_FLOOR до кроку, min-перевірки після replay); `_venue_filters` читає point-in-time реєстр; `_execution_payload.venue_filters_applied`.
+- RA-09 (main): paper-цикл без серверного часу — пропуск проходу fail-closed, `error` у стані циклу.
+- RA-10 (prediction_log/baselines/main): `prediction_dedup_key` за `bar_open_time_ms` (legacy `("idx", bar_index)`); `resolve_pending` матчить за часом, resolution несе `bar_open_time_ms`; `known_outcomes` ключований часом; per-bar skip-if-complete через той самий хелпер.
+- Тести: Python 604 (нові регресійні на кожну знахідку), Vitest 127, Node-security 35, typecheck/build OK.
+
 ## 0.2.49 — RA-03/RA-04: ефективні бари в pooled-CI і значущість вердикту переваги
 
 - stats_math: винесено `_wilson_interval(p, n, z)`; додано `effective_ci95_pct`/`effective_adjusted_ci95_pct` — інтервал зберігає спостережувану частку, але цінить невизначеність за ефективним n.
