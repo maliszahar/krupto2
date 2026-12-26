@@ -6,6 +6,7 @@ history grew >=1000 rows past the last export (same threshold as the
 selfcheck warn), under the resource gate. Manual export stays available.
 """
 import asyncio
+import time
 
 import pytest
 from httpx import ASGITransport, AsyncClient
@@ -56,7 +57,8 @@ class _FakeParquetStore:
 def auto_state(monkeypatch):
     saved = dict(main_module._parquet_auto_state)
     main_module._parquet_auto_state.update(
-        {"last_attempt_at": 0.0, "last_export_at_ms": None,
+        # RA-14: відносний до monotonic час — тест не залежить від аптайму хоста.
+        {"last_attempt_at": time.monotonic() - 1000.0, "last_export_at_ms": None,
          "last_files": 0, "last_error": None})
     monkeypatch.setattr(main_module, "_run_heavy",
                         lambda fn, *a, **k: fn(*a, **k))

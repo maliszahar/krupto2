@@ -414,3 +414,21 @@ def test_buy_below_min_notional_rejected_when_filters_known(execution_client, mo
     _c, bought = call([_init(), _buy(key="ra08-small", amount_usdt="10")])
     assert bought.status_code == 409, bought.text
     assert "minNotional" in bought.text
+
+
+def test_protective_stop_refused_on_unverified_equity(execution_client, monkeypatch):
+    # RA-12 (0.2.51): капітал за собівартістю (COST) не дає ставити
+    # захисний стоп — той самий fail-closed EQUITY_UNVERIFIED, що й у входів.
+    _state, call = execution_client
+    _c, bought = call([_init(), _buy(key="ra12-buy")])
+    assert bought.status_code == 200, bought.text
+
+    async def cost_equity(snapshot):
+        return Decimal("10000"), "COST"
+
+    monkeypatch.setattr(main_module, "_current_equity", cost_equity)
+    (result,) = call([("POST", "/api/protective/orders",
+                       {"headers": AUTH, "json": {"symbol": "BTCUSDT",
+                                                   "stop_loss_price": "99000"}})])
+    assert result.status_code == 403, result.text
+    assert "EQUITY_UNVERIFIED" in result.text

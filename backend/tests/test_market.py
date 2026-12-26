@@ -136,6 +136,30 @@ def test_health_is_public_but_market_status_needs_session_and_has_separate_thres
     asyncio.run(run())
 
 
+def test_system_status_survives_missing_data_dir(monkeypatch, tmp_path):
+    # RA-14 (0.2.51): каталогу даних ще немає (чистий HOME / холодний
+    # старт) — метрики деградують поштучно: CPU лишається, диск міряється
+    # за батьківським томом, а не падає весь payload у None.
+    import backend.app.main as main_module
+
+    monkeypatch.setenv("SESSION_TOKEN", "test-secret")
+    monkeypatch.setattr(main_module.psutil, "cpu_percent",
+                        lambda interval=None: 37.5 if interval == 0.1 else 0.0)
+    missing = tmp_path / "nope" / "Crypto AI Scalper Pro 2 Z"
+    monkeypatch.setattr(main_module, "default_data_dir", lambda: missing)
+
+    async def run():
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            authorized = await client.get("/api/system/status", headers={"x-session-token": "test-secret"})
+        assert authorized.status_code == 200
+        values = authorized.json()
+        assert values["cpu_percent"] == 37.5
+        assert values["disk_total_gb"] is not None
+        assert values["data_dir"].endswith("Crypto AI Scalper Pro 2 Z")
+
+    asyncio.run(run())
+
+
 def test_gpu_metrics_parses_nvidia_smi_output(monkeypatch):
     import backend.app.main as main_module
 

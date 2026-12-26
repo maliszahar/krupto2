@@ -811,54 +811,79 @@ async def instrument_info(symbol: str):
     }
 
 
+def _safe_disk_usage(path: str):
+    """disk_usage that survives a not-yet-created data directory (RA-14).
+
+    On a cold start (or a clean CI HOME) the data dir may not exist yet;
+    measuring the nearest existing parent still describes the same
+    volume in practice, instead of failing the whole status payload.
+    """
+    try:
+        return psutil.disk_usage(path)
+    except Exception:
+        candidate = Path(path)
+        while not candidate.exists() and candidate.parent != candidate:
+            candidate = candidate.parent
+        try:
+            return psutil.disk_usage(str(candidate))
+        except Exception:
+            return None
+
+
 @app.get("/api/system/status")
 async def system_status():
+    # RA-14 (0.2.51): кожна група метрик деградує окремо. Раніше один
+    # виняток (напр., disk_usage на відсутньому каталозі даних) обнуляв
+    # УСЮ панель — CPU/RAM/GPU зникали через диск.
+    payload: dict = {
+        "cpu_percent": None,
+        "ram_used_gb": None,
+        "ram_total_gb": None,
+        "disk_free_gb": None,
+        "disk_total_gb": None,
+        "disk_drive": None,
+        "data_dir": str(default_data_dir()),
+        "program_disk_free_gb": None,
+        "program_disk_total_gb": None,
+        "program_disk_drive": None,
+        "gpu": "Не перевірено",
+        "gpu_percent": None,
+        "vram_percent": None,
+        "vram_used_mb": None,
+        "vram_total_mb": None,
+        "poll_interval_seconds": service.poll_interval_seconds,
+        "stale_after_seconds": service.stale_after_seconds,
+    }
     try:
         memory = psutil.virtual_memory()
-        # A blocking sample avoids psutil's synthetic 0.0 on its first call.
-        cpu = await asyncio.to_thread(psutil.cpu_percent, interval=0.1)
-        # 0.1.83: міряємо той самий том, що й самоперевірка (каталог даних),
-        # а не cwd процесу — інакше панель і перевірка показували різне.
-        disk = psutil.disk_usage(str(default_data_dir()))
-        # 0.1.90: окремо — том із файлами програми (cwd), бо дані й програма
-        # можуть жити на різних дисках (напр. дані на C:, програма на F:).
-        program_disk = psutil.disk_usage(os.getcwd())
-        gpu = await asyncio.to_thread(_gpu_metrics)
-        return {
-            "cpu_percent": cpu,
-            "ram_used_gb": round(memory.used / 1024**3, 2),
-            "ram_total_gb": round(memory.total / 1024**3, 2),
-            "disk_free_gb": round(disk.free / 1024**3, 2),
-            "disk_total_gb": round(disk.total / 1024**3, 2),
-            "disk_drive": Path(str(default_data_dir())).drive or None,
-            "data_dir": str(default_data_dir()),
-            "program_disk_free_gb": round(program_disk.free / 1024**3, 2),
-            "program_disk_total_gb": round(program_disk.total / 1024**3, 2),
-            "program_disk_drive": Path(os.getcwd()).drive or None,
-            **gpu,
-            "poll_interval_seconds": service.poll_interval_seconds,
-            "stale_after_seconds": service.stale_after_seconds,
-        }
+        payload["ram_used_gb"] = round(memory.used / 1024**3, 2)
+        payload["ram_total_gb"] = round(memory.total / 1024**3, 2)
     except Exception:
-        return {
-            "cpu_percent": None,
-            "ram_used_gb": None,
-            "ram_total_gb": None,
-            "disk_free_gb": None,
-            "disk_total_gb": None,
-            "disk_drive": None,
-            "data_dir": str(default_data_dir()),
-            "program_disk_free_gb": None,
-            "program_disk_total_gb": None,
-            "program_disk_drive": None,
-            "gpu": "Не перевірено",
-            "gpu_percent": None,
-            "vram_percent": None,
-            "vram_used_mb": None,
-            "vram_total_mb": None,
-            "poll_interval_seconds": service.poll_interval_seconds,
-            "stale_after_seconds": service.stale_after_seconds,
-        }
+        pass
+    try:
+        # A blocking sample avoids psutil's synthetic 0.0 on its first call.
+        payload["cpu_percent"] = await asyncio.to_thread(psutil.cpu_percent, interval=0.1)
+    except Exception:
+        pass
+    # 0.1.83: міряємо той самий том, що й самоперевірка (каталог даних),
+    # а не cwd процесу — інакше панель і перевірка показували різне.
+    disk = _safe_disk_usage(str(default_data_dir()))
+    if disk is not None:
+        payload["disk_free_gb"] = round(disk.free / 1024**3, 2)
+        payload["disk_total_gb"] = round(disk.total / 1024**3, 2)
+        payload["disk_drive"] = Path(str(default_data_dir())).drive or None
+    # 0.1.90: окремо — том із файлами програми (cwd), бо дані й програма
+    # можуть жити на різних дисках (напр. дані на C:, програма на F:).
+    program_disk = _safe_disk_usage(os.getcwd())
+    if program_disk is not None:
+        payload["program_disk_free_gb"] = round(program_disk.free / 1024**3, 2)
+        payload["program_disk_total_gb"] = round(program_disk.total / 1024**3, 2)
+        payload["program_disk_drive"] = Path(os.getcwd()).drive or None
+    try:
+        payload.update(await asyncio.to_thread(_gpu_metrics))
+    except Exception:
+        pass
+    return payload
 
 
 @app.get("/api/market/symbols")
@@ -2638,6 +2663,16 @@ async def protective_place(payload: ProtectiveOrderRequest):
         except (RiskError, OSError) as exc:
             raise HTTPException(status_code=503, detail="Модуль ризиків недоступний (risk.json).") from exc
         equity, _basis = await _current_equity(snapshot)
+        # RA-12 (0.2.51): той самий fail-closed, що й для нових входів
+        # (AUD-05): капітал за собівартістю може завищувати знаменник
+        # ліміту 0.5% — стоп за неверифікованого капіталу не ставимо.
+        if _basis in ("COST", "MIXED"):
+            raise HTTPException(
+                status_code=403,
+                detail=("Модуль ризиків блокує встановлення стопа [EQUITY_UNVERIFIED]: немає свіжих цін "
+                        "для всіх відкритих позицій, тому капітал для ліміту достовірно не оцінити. "
+                        "Зачекайте свіжих даних і спробуйте ще раз."),
+            )
         risk_usdt = position_risk_usdt(position.quantity, position.average_cost_usdt, stop_loss)
         risk_limit_usdt = equity * config.risk_per_trade
         if risk_usdt > risk_limit_usdt:
