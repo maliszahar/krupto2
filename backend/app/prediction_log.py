@@ -41,6 +41,10 @@ from .prediction_journal import _canonical, _fingerprint
 from .stats_math import adjusted_ci95_pct, wilson_ci95_pct
 
 PREDICTION_LOG_VERSION = "per-bar-predictions-v2"
+# 0.2.38: стеля кешу розпарсованих записів. На журналі в мільйони записів
+# тримати все в RAM небезпечно; понад стелю працюють лише кеші ключів і
+# агрегатів (повне читання — раз на зміну stat файлу).
+_RECORDS_CACHE_MAX = 400_000
 MODEL_VERSION = "logistic-stdlib-v1"
 
 
@@ -221,7 +225,7 @@ class PredictionLogStore:
             self._cache_invalid = invalid
             self._cache_valid = True
             self._keys_cache = keys_cache
-            self._records_cache = records
+            self._records_cache = records if len(records) <= _RECORDS_CACHE_MAX else None
         return list(records), invalid
 
     def _invalid_count(self) -> int:
@@ -259,7 +263,10 @@ class PredictionLogStore:
                         (stored.get("bar_index"), stored.get("horizon_bars"),
                          stored.get("strategy")))
             if self._records_cache is not None:
-                self._records_cache.extend(stored_records)
+                if len(self._records_cache) + len(stored_records) <= _RECORDS_CACHE_MAX:
+                    self._records_cache.extend(stored_records)
+                else:
+                    self._records_cache = None  # стеля: далі без утримання в RAM
             self._cache_stat = self._file_stat_key()
             self._cache_invalid = 0
             self._cache_valid = True

@@ -31,7 +31,7 @@ const BACKEND_HEARTBEAT_INTERVAL_MS = 5000;
 // 0.2.37: 1.5 с не вистачало під важким фоновим прогоном (GIL-контеншн):
 // три провали поспіль — і watchdog рестартував живий backend просто
 // під час тренування. Readiness дешевий; 5 с — чесний запас.
-const BACKEND_HEARTBEAT_TIMEOUT_MS = 5000;
+const BACKEND_HEARTBEAT_TIMEOUT_MS = 8000; // 0.2.38: ще запас під пікове навантаження
 const BACKEND_API_REQUEST_TIMEOUT_MS = 8000;
 // Довгі операції історії (0.1.69): експорт Parquet на сотні файлів і
 // перезбірка датасету на 529 серій не вкладаються у 8 с — IPC падав за
@@ -78,7 +78,7 @@ function apiTimeoutForRoute(route) {
 function apiMaxResponseBytesForRoute(route) {
   return isLongRunningApiRoute(route) ? 16 * 1024 * 1024 : 524288;
 }
-const BACKEND_HEARTBEAT_FAILURE_THRESHOLD = 3;
+const BACKEND_HEARTBEAT_FAILURE_THRESHOLD = 4; // 0.2.38: 3×5с було мало під довгим тренуванням
 const projectRoot = path.resolve(__dirname, '..');
 const userDataPath = app.isPackaged ? app.getPath('userData') : path.join(projectRoot, '.local');
 // 0.2.30: папку даних можна тримати біля програми (запит користувача —
@@ -243,7 +243,16 @@ function attachBackendSupervisor(child, token) {
     stopWatchdog = createFailureThresholdMonitor({
       intervalMs: BACKEND_HEARTBEAT_INTERVAL_MS,
       failureThreshold: BACKEND_HEARTBEAT_FAILURE_THRESHOLD,
-      check: () => checkBackendHeartbeat(child, token, port),
+      check: async () => {
+        try {
+          await checkBackendHeartbeat(child, token, port);
+        } catch (error) {
+          // 0.2.38: кожен провал — у журнал, щоб було видно картину
+          // (повільний backend чи справді мертвий).
+          logBackend(`Backend heartbeat check failed: ${error.message}`);
+          throw error;
+        }
+      },
       onUnhealthy: error => {
         if (isQuitting || backend !== child || ownedChildHasExited(child)) return;
         logBackend(`Backend failed ${BACKEND_HEARTBEAT_FAILURE_THRESHOLD} authenticated heartbeat checks; restarting owned child: ${error.message}`);
@@ -563,15 +572,33 @@ async function createWindow() {
   else await mainWindow.loadFile(path.join(projectRoot, 'dist', 'index.html'));
 }
 
+async function waitForBackendAvailable(timeoutMs = 20000) {
+  const deadline = Date.now() + timeoutMs;
+  while (!isQuitting) {
+    const child = backend;
+    if (child && backendPort && !ownedChildHasExited(child)) {
+      return { child, port: backendPort };
+    }
+    if (Date.now() >= deadline) return null;
+    await new Promise(resolve => setTimeout(resolve, 250));
+  }
+  return null;
+}
+
 async function callLocalBackend(event, route, options = {}) {
   if (event.sender !== mainWindow?.webContents) throw new Error('Запит надійшов не з основного вікна.');
   if (!isAllowedApiRoute(route, options.method ?? 'GET')) {
     throw new Error('Цей запит не дозволений.');
   }
-  const child = backend;
-  const port = backendPort;
+  // 0.2.38: під час старту/перезапуску backend (і міграції даних) запит
+  // тепер чекає готовності до 20 с замість миттєвої помилки «недоступний» —
+  // саме ці вікна давали стіну однакових помилок у консолі користувача.
+  let available = (backend && backendPort && !ownedChildHasExited(backend))
+    ? { child: backend, port: backendPort } : null;
+  if (!available) available = await waitForBackendAvailable();
   const token = sessionToken;
-  if (ownedChildHasExited(child) || !port || !token) throw new Error('Власний локальний backend наразі недоступний.');
+  if (!available || !token) throw new Error('Власний локальний backend наразі недоступний.');
+  const { child, port } = available;
   const timeoutMs = apiTimeoutForRoute(route);
   let statusCode, body;
   try {

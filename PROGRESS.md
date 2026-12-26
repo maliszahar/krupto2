@@ -2,6 +2,12 @@
 
 
 
+
+## 0.2.38 — backend unavailable: wait-for-ready + мʼякий watchdog
+
+- desktop/main.cjs: waitForBackendAvailable (20 с) у callLocalBackend; heartbeat timeout 8 с, threshold 4, логування кожного провалу.
+- prediction_log: _RECORDS_CACHE_MAX=400k (скидання кешу записів понад стелю, агрегати лишаються).
+
 ## 0.2.37 — фікс повторних market:get тайм-аутів
 
 - prediction_log: _records_cache (stat-ключ, інкрементне подовження в _append_bodies) + _agg_cache для status/per_model/per_symbol/recent/latest.

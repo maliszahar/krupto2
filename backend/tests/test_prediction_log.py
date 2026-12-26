@@ -184,6 +184,19 @@ def test_stats_cache_reflects_own_append_and_external_damage(tmp_path):
     assert refreshed["count"] == 2
 
 
+def test_records_cache_cap_drops_cache_but_stats_stay_correct(tmp_path, monkeypatch):
+    # 0.2.38: понад стелю кеш записів скидається (пам'ять), але статистика
+    # лишається коректною — повне читання за новою версією файлу.
+    import backend.app.prediction_log as prediction_log_module
+    monkeypatch.setattr(prediction_log_module, "_RECORDS_CACHE_MAX", 3)
+    store = PredictionLogStore(tmp_path)
+    store.append_many([_record(bar_index=30), _record(bar_index=31)])
+    assert store.per_model_stats()["logistic"]["scored"] == 2
+    store.append_many([_record(bar_index=32), _record(bar_index=33)])
+    assert store._records_cache is None
+    assert store.per_model_stats()["logistic"]["scored"] == 4
+
+
 def test_tampered_line_is_detected_and_blocks_append(tmp_path):
     store = PredictionLogStore(tmp_path)
     store.append_many([_record()])

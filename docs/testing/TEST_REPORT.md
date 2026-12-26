@@ -3,6 +3,11 @@
 
 
 
+
+## 0.2.38 — очікування готовності backend і стеля кешу
+
+- Python 568 passed (новий тест стелі кешу: скидання понад ліміт, статистика коректна); Vitest 125 passed; Node-security 35 passed (heartbeat 8 с × 4, waitForBackendAvailable); typecheck/build OK.
+
 ## 0.2.37 — кеш журналу прогнозів і тайм-аути оболонки
 
 - Python 567 passed (новий тест: статистика відображає власні дописи після прогріву кешу, мутація повернутого об'єкта не отруює кеш, зовнішнє пошкодження інвалідовує кеш); Vitest 125 passed; Node-security 35 passed (інтерактивний таймаут 30 с, heartbeat 5 с, маршрут у тайм-ауті); typecheck/build OK.

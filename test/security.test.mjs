@@ -26,7 +26,8 @@ test('candle HTTP operation budget is shorter than Electron IPC timeout', () => 
   // 0.2.37: інтерактивні маршрути — 30 с; heartbeat — 5 с (не рестартувати
   // живий backend під фоновим прогоном).
   assert.match(main, /BACKEND_INTERACTIVE_TIMEOUT_MS = 30 \* 1000/);
-  assert.match(main, /BACKEND_HEARTBEAT_TIMEOUT_MS = 5000/);
+  assert.match(main, /BACKEND_HEARTBEAT_TIMEOUT_MS = 8000/);
+  assert.match(main, /waitForBackendAvailable/);
   assert.match(main, /Local backend timeout: route=\$\{route\}/);
   assert.match(main, /'\/api\/history\/dataset'/);
   assert.match(main, /'\/api\/history\/parquet'/);
@@ -448,7 +449,7 @@ test('backend uses process-bound readiness proof, randomized port, and never rou
   assert.match(main, /readinessRequestSignature\(token, nonce\)/);
   assert.match(main, /x-readiness-signature/);
   assert.match(main, /verifyBackendReadiness\(body, nonce, token, child\.pid\)/);
-  assert.match(main, /BACKEND_HEARTBEAT_FAILURE_THRESHOLD = 3/);
+  assert.match(main, /BACKEND_HEARTBEAT_FAILURE_THRESHOLD = 4/);
   assert.match(main, /createFailureThresholdMonitor/);
   assert.match(main, /reserveLoopbackPort/);
   assert.match(main, /ELECTRON_MAIN_PID: String\(process\.pid\)/);
@@ -458,7 +459,7 @@ test('backend uses process-bound readiness proof, randomized port, and never rou
   assert.match(localBackend, /agent: false/);
   assert.doesNotMatch(main, /fetch\(`http:\/\/127\.0\.0\.1/);
   assert.doesNotMatch(main, /127\.0\.0\.1:8765/);
-  assert.match(main, /if \(ownedChildHasExited\(child\) \|\| !port \|\| !token\)/);
+  assert.match(main, /if \(!available \|\| !token\)/); // 0.2.38: очікування готовності замість миттєвої відмови
   assert.match(main, /terminateOwnedChild\(child/);
   assert.match(main, /BACKEND_TERMINATION_GRACE_MS = 1500/);
   const ownedChild = fs.readFileSync(new URL('../desktop/owned-child.cjs', import.meta.url), 'utf8');
