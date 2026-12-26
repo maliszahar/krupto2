@@ -145,13 +145,15 @@ export type RecoveryStatus = {
 };
 export type PaperCycleSettings = {
   enabled: boolean;
+  // 0.2.47 (RA-01): закріплена стратегія сигналу циклу.
+  signal_strategy: string;
   buy_probability: number;
   sell_probability: number;
   order_percent: number;
 };
 export type PaperCycleDecision = {
   at: string; symbol: string; interval: string; horizon_bars: number;
-  action: string; probability_up: number;
+  action: string; probability_up: number; strategy?: string;
   bar_open_time_ms: number | null; bar_index: number | null; detail: string;
 };
 export type PaperCycleState = {

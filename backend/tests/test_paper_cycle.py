@@ -51,8 +51,9 @@ def test_validate_settings_ranges_and_types():
         "enabled": True, "buy_probability": 0.7,
         "sell_probability": 0.3, "order_percent": 10,
     })
-    assert ok == {"enabled": True, "buy_probability": 0.7,
-                  "sell_probability": 0.3, "order_percent": 10.0}
+    assert ok == {"enabled": True, "signal_strategy": "logistic",
+                  "buy_probability": 0.7, "sell_probability": 0.3,
+                  "order_percent": 10.0}
     for bad in (
         {"enabled": "yes", "buy_probability": 0.7, "sell_probability": 0.3, "order_percent": 5},
         {"enabled": True, "buy_probability": True, "sell_probability": 0.3, "order_percent": 5},
@@ -61,6 +62,13 @@ def test_validate_settings_ranges_and_types():
         {"enabled": True, "buy_probability": 0.7, "sell_probability": 0.7, "order_percent": 5},
         {"enabled": True, "buy_probability": 0.7, "sell_probability": 0.3, "order_percent": 26},
         {"buy_probability": 0.7, "sell_probability": 0.3, "order_percent": 5},
+        # 0.2.47 (RA-01): regression не має імовірності; невідомі імені — ні.
+        {"enabled": True, "signal_strategy": "regression",
+         "buy_probability": 0.7, "sell_probability": 0.3, "order_percent": 5},
+        {"enabled": True, "signal_strategy": "momentum",
+         "buy_probability": 0.7, "sell_probability": 0.3, "order_percent": 5},
+        {"enabled": True, "signal_strategy": 123,
+         "buy_probability": 0.7, "sell_probability": 0.3, "order_percent": 5},
     ):
         with pytest.raises(PaperCycleError):
             validate_settings(bad)
@@ -256,3 +264,64 @@ def test_cycle_skips_stale_signal_from_long_ago(monkeypatch, tmp_path):
     assert summary["decisions"] == 0
     assert summary["skipped_stale"] == 1
     assert not wallet.snapshot().positions
+
+
+def test_latest_predictions_by_strategy_ignores_newer_other_models(tmp_path):
+    # 0.2.47 (RA-01): новіший запис knn не повинен перебивати сигнал
+    # закріпленої стратегії logistic; legacy-виклик без стратегії лишається.
+    log = PredictionLogStore(tmp_path)
+    log.append_many([
+        _prediction(bar_index=1, predicted_probability_up=0.9, strategy="logistic"),
+        _prediction(bar_index=2, predicted_probability_up=0.51, strategy="knn"),
+    ])
+    legacy = log.latest_predictions()
+    assert legacy[("BTCUSDT", "1m", 5)]["probability_up"] == 0.51
+    logistic = log.latest_predictions("logistic")
+    assert logistic[("BTCUSDT", "1m", 5)]["probability_up"] == 0.9
+    assert logistic[("BTCUSDT", "1m", 5)]["strategy"] == "logistic"
+    assert log.latest_predictions("forest") == {}
+    reopened = PredictionLogStore(tmp_path)
+    assert reopened.latest_predictions("knn")[("BTCUSDT", "1m", 5)]["probability_up"] == 0.51
+
+
+def test_store_old_settings_file_defaults_signal_strategy(tmp_path):
+    # Старий paper_cycle.json без signal_strategy: logistic за замовчуванням,
+    # увімкнення користувача зберігається; невідома стратегія — fail-closed.
+    (tmp_path / "paper_cycle.json").write_text(
+        '{"settings": {"enabled": true, "buy_probability": 0.7,'
+        ' "sell_probability": 0.3, "order_percent": 5}}', encoding="utf-8")
+    settings, _state = PaperCycleStore(tmp_path).get()
+    assert settings["enabled"] is True
+    assert settings["signal_strategy"] == "logistic"
+
+    (tmp_path / "paper_cycle.json").write_text(
+        '{"settings": {"enabled": true, "signal_strategy": "regression",'
+        ' "buy_probability": 0.7, "sell_probability": 0.3, "order_percent": 5}}',
+        encoding="utf-8")
+    settings, _state = PaperCycleStore(tmp_path).get()
+    assert settings["enabled"] is False
+
+
+def test_cycle_trades_only_on_configured_strategy(monkeypatch, tmp_path):
+    # RA-01-сценарій: knn щойно дав 0.95, logistic лишився на 0.5 —
+    # цикл (сигнал logistic) не купує; наступний logistic 0.9 — купує.
+    wallet, predictions, cycle_store = _cycle_env(monkeypatch, tmp_path)
+    predictions.append_many([
+        _prediction(predicted_probability_up=0.5),
+        _prediction(strategy="knn", predicted_probability_up=0.95,
+                    bar_index=11, bar_open_time_ms=660_000),
+    ])
+    summary = asyncio.run(main_module._paper_cycle_once())
+    assert summary["decisions"] == 0
+    assert not wallet.snapshot().positions
+    assert cycle_store.get()[1]["buys"] == 0
+
+    predictions.append_many([_prediction(
+        predicted_probability_up=0.9, bar_index=12, bar_open_time_ms=720_000)])
+    summary = asyncio.run(main_module._paper_cycle_once())
+    assert summary["decisions"] == 1
+    assert [p.symbol for p in wallet.snapshot().positions] == ["BTCUSDT"]
+    decision = cycle_store.get()[1]["decisions"][-1]
+    assert decision["action"] == "BUY"
+    assert decision["strategy"] == "logistic"
+    assert "logistic" in decision["detail"]

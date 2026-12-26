@@ -26,8 +26,15 @@ from typing import Any
 PAPER_CYCLE_VERSION = "paper-cycle-v1"
 MAX_DECISIONS = 50
 
+# 0.2.47 (RA-01): стратегії арени з імовірністю вгору — саме вони можуть
+# бути сигналом paper-циклу. "regression" сюди не входить: імовірності
+# не має (лише очікуваний рух у %), тож торгувати за нею нічим.
+SIGNAL_STRATEGIES: tuple[str, ...] = ("logistic", "forest", "knn", "multi_1m5m")
+DEFAULT_SIGNAL_STRATEGY = "logistic"
+
 DEFAULT_SETTINGS: dict[str, Any] = {
     "enabled": False,
+    "signal_strategy": DEFAULT_SIGNAL_STRATEGY,
     "buy_probability": 0.65,
     "sell_probability": 0.35,
     "order_percent": 5.0,
@@ -74,8 +81,16 @@ def validate_settings(raw: Any) -> dict[str, Any]:
     percent = _probability(raw, "order_percent", 0.5, 25.0, "Розмір ордера, % від вільних коштів")
     if sell >= buy:
         raise PaperCycleError("Поріг продажу має бути нижчим за поріг купівлі.")
+    # 0.2.47 (RA-01): відсутня стратегія у старому файлі = logistic за
+    # замовчуванням; присутня, але невідома — помилка (fail-closed через
+    # _load: цикл лишається вимкненим).
+    strategy = raw.get("signal_strategy", DEFAULT_SIGNAL_STRATEGY)
+    if not isinstance(strategy, str) or strategy not in SIGNAL_STRATEGIES:
+        raise PaperCycleError(
+            f"Стратегія сигналу: потрібна одна з {', '.join(SIGNAL_STRATEGIES)}.")
     return {
         "enabled": enabled,
+        "signal_strategy": strategy,
         "buy_probability": buy,
         "sell_probability": sell,
         "order_percent": percent,

@@ -186,7 +186,7 @@ class PredictionLogStore:
     @staticmethod
     def _agg_empty_state(invalid: int = 0) -> dict:
         return {"invalid": invalid, "status_count": 0, "status_pending": 0,
-                "per_model": {}, "per_symbol": {}, "latest": {}, "pending_index": {}}
+                "per_model": {}, "per_symbol": {}, "latest": {}, "latest_by_strategy": {}, "pending_index": {}}
 
     @staticmethod
     def _agg_entry_model() -> dict:
@@ -267,13 +267,21 @@ class PredictionLogStore:
         if probability is not None:
             horizon = record.get("horizon_bars")
             key = (symbol, record.get("interval"), horizon if _is_int(horizon) else 5)
-            state["latest"][key] = {
+            latest_entry = {
                 "probability_up": probability,
                 "direction": record.get("predicted_direction"),
                 "bar_index": record.get("bar_index"),
                 "bar_open_time_ms": record.get("bar_open_time_ms"),
                 "recorded_at": record.get("recorded_at"),
+                "strategy": record.get("strategy") if isinstance(record.get("strategy"), str) else None,
             }
+            state["latest"][key] = latest_entry
+            # 0.2.47 (RA-01): newest per (series, strategy) — paper-цикл
+            # читає сигнал лише закріпленої стратегії, а не останнього
+            # доданого запису будь-якої моделі арени.
+            strategy_name = record.get("strategy")
+            if isinstance(strategy_name, str) and strategy_name:
+                state["latest_by_strategy"][(key[0], key[1], key[2], strategy_name)] = latest_entry
 
     def _agg_apply_resolution(self, state: dict, record: dict) -> bool:
         """Apply one resolution delta; False = state inconsistent, drop it."""
@@ -338,7 +346,7 @@ class PredictionLogStore:
 
     def _agg_state_to_payload(self, state: dict, stat_key: tuple[int, int]) -> dict:
         return {
-            "version": 1, "size": stat_key[0], "mtime_ns": stat_key[1],
+            "version": 2, "size": stat_key[0], "mtime_ns": stat_key[1],
             "invalid": state["invalid"],
             "status_count": state["status_count"], "status_pending": state["status_pending"],
             "per_model": {
@@ -347,10 +355,16 @@ class PredictionLogStore:
                 for name, e in state["per_model"].items()},
             "per_symbol": state["per_symbol"],
             "latest": [[k[0], k[1], k[2], v] for k, v in state["latest"].items()],
+            "latest_by_strategy": [[k[0], k[1], k[2], k[3], v] for k, v in state["latest_by_strategy"].items()],
             "pending_index": state["pending_index"],
         }
 
     def _agg_state_from_payload(self, payload: dict) -> dict | None:
+        # 0.2.47: формат сайдкара 2 (додано latest_by_strategy); старий
+        # формат не доганяється на око — _ensure_agg_state перебудує його
+        # з журналу при наступному читанні.
+        if payload.get("version") != 2:
+            return None
         try:
             state = self._agg_empty_state(int(payload["invalid"]))
             state["status_count"] = int(payload["status_count"])
@@ -375,6 +389,8 @@ class PredictionLogStore:
                 state["per_symbol"][str(symbol)] = entry
             for symbol, interval, horizon, latest_entry in payload["latest"]:
                 state["latest"][(symbol, interval, int(horizon))] = latest_entry
+            for symbol, interval, horizon, strategy_name, latest_entry in payload.get("latest_by_strategy") or []:
+                state["latest_by_strategy"][(symbol, interval, int(horizon), str(strategy_name))] = latest_entry
             state["pending_index"] = dict(payload["pending_index"])
         except (KeyError, TypeError, ValueError, AttributeError):
             return None
@@ -884,27 +900,43 @@ class PredictionLogStore:
             entry["coins"] = len(entry.pop("symbols"))
         return stats
 
-    def latest_predictions(self) -> dict[tuple[str, str, int], dict]:
+    def latest_predictions(self, strategy: str | None = None) -> dict[tuple[str, str, int], dict]:
+        """Newest prediction per series; with ``strategy`` — per that model only.
+
+        0.2.47 (RA-01): без стратегії — legacy «останній доданий запис
+        арени на серію»; paper-цикл передає закріплену в налаштуваннях
+        стратегію сигналу й тому ніколи не торгує за чужу ймовірність.
+        """
         with self._lock:
             if self._ensure_agg_state():
-                return copy.deepcopy(self._agg_state["latest"])
-        result = self._latest_predictions_from_records()
+                if strategy is None:
+                    return copy.deepcopy(self._agg_state["latest"])
+                return {
+                    (symbol, interval, horizon): copy.deepcopy(entry)
+                    for (symbol, interval, horizon, name), entry in self._agg_state["latest_by_strategy"].items()
+                    if name == strategy
+                }
+        result = self._latest_predictions_from_records(strategy)
         self._build_agg_state_from_records()
         return result
 
-    def _latest_predictions_from_records(self) -> dict[tuple[str, str, int], dict]:
+    def _latest_predictions_from_records(self, strategy: str | None = None) -> dict[tuple[str, str, int], dict]:
         """Newest prediction per (symbol, interval, horizon) — paper-cycle input (0.1.94).
 
         The background paper cycle (PAPER-001) trades only on these:
         the latest model probability the log holds for each series the
         user already watches. Chronological order means the last record
-        per key wins.
+        per key wins. With ``strategy`` (0.2.47, RA-01) only records of
+        that one model compete — a newer record of another model never
+        overwrites the configured signal strategy's latest bar.
         """
         with self._lock:
             records, _invalid = self._read_records()
         latest: dict[tuple[str, str, int], dict] = {}
         for record in records:
             if not self._is_prediction(record):
+                continue
+            if strategy is not None and record.get("strategy") != strategy:
                 continue
             symbol, interval = record.get("symbol"), record.get("interval")
             if not isinstance(symbol, str) or not isinstance(interval, str):
@@ -921,6 +953,7 @@ class PredictionLogStore:
                 "bar_index": record.get("bar_index"),
                 "bar_open_time_ms": record.get("bar_open_time_ms"),
                 "recorded_at": record.get("recorded_at"),
+                "strategy": record.get("strategy") if isinstance(record.get("strategy"), str) else None,
             }
         return latest
 

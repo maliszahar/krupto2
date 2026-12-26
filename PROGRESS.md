@@ -4,6 +4,14 @@
 
 
 
+## 0.2.47 — RA-01: сигнал paper-циклу лише від закріпленої стратегії
+
+- paper_cycle: `SIGNAL_STRATEGIES=(logistic, forest, knn, multi_1m5m)` (regression виключено — імовірності вгору не має), `DEFAULT_SETTINGS.signal_strategy=logistic`; `validate_settings`: відсутнє поле → default (сумісність старих файлів), невідоме значення → помилка → fail-closed вимкнення в `_load`.
+- prediction_log: `latest_by_strategy` в інкрементному агрегаті, сайдкар формат v2 (v1 чесно перебудовується з журналу, а не доганяється); `latest_predictions(strategy=None)` — None лишає legacy-семантику «останній запис на серію», зі стратегією фільтрує; payload останнього містить `strategy`.
+- main: `PaperCycleSettingsRequest.signal_strategy` (default logistic для старих клієнтів); цикл читає latest лише закріпленої стратегії; `series_key` дедупу та рішення містять стратегію; ідемпотентні ключі леджера без змін.
+- frontend: селектор «Стратегія сигналу» в секції paper-циклу гаманця; `PaperCycleSettings.signal_strategy`, `PaperCycleDecision.strategy?`.
+- Тести: Python 588 passed (3 нові), Vitest 127 passed, Node-security 35 passed, typecheck/build OK.
+
 ## 0.2.46 — фонове навантаження більше не глушить ціни, свічки й логи
 
 - market: кеш серверного часу 1 с → 30 с (екстраполяція збережена); `snapshot()` коалесусує паралельні виклики в один політ до Binance (послідовні — без змін, TTL-кешу снапшота немає).

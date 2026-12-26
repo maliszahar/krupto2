@@ -215,7 +215,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         await service.client.close()
 
 
-app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.2.46", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.2.47", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
 logger = logging.getLogger(__name__)
 
@@ -2066,6 +2066,8 @@ _PAPER_CYCLE_INTERVAL_SECONDS = 60
 
 class PaperCycleSettingsRequest(BaseModel):
     enabled: bool
+    # 0.2.47 (RA-01): без поля — logistic (старі клієнти/тести).
+    signal_strategy: str = "logistic"
     buy_probability: float
     sell_probability: float
     order_percent: float
@@ -2100,7 +2102,10 @@ async def _paper_cycle_once() -> dict:
         return summary
     decisions: list[dict] = []
     try:
-        latest = await asyncio.to_thread(_get_prediction_log().latest_predictions)
+        # 0.2.47 (RA-01): сигнал — лише закріплена стратегія; новіший
+        # запис іншої моделі арени цей цикл не чіпає.
+        latest = await asyncio.to_thread(
+            _get_prediction_log().latest_predictions, settings["signal_strategy"])
         wallet = _get_wallet()
         snapshot = await asyncio.to_thread(wallet.snapshot)
     except Exception as exc:
@@ -2137,7 +2142,7 @@ async def _paper_cycle_once() -> dict:
             summary["skipped_stale"] += 1
             continue
         bar_id = _paper_cycle_bar_id(prediction)
-        series_key = f"{symbol}|{interval}|{horizon}"
+        series_key = f"{symbol}|{interval}|{horizon}|{settings['signal_strategy']}"
         previous = last_by_series.get(series_key) or {}
         if previous.get("bar_id") == bar_id and \
                 previous.get("intended", previous.get("action")) == action:
@@ -2155,6 +2160,7 @@ async def _paper_cycle_once() -> dict:
             "bar_open_time_ms": prediction.get("bar_open_time_ms"),
             "bar_index": prediction.get("bar_index"),
             "bar_id": bar_id,
+            "strategy": settings["signal_strategy"],
             "detail": "",
         }
         try:
@@ -2173,13 +2179,13 @@ async def _paper_cycle_once() -> dict:
                     key = f"paper-cycle:{symbol}:{interval}:{horizon}:{bar_id}:buy"[:128]
                     await _execute_buy(symbol, amount, key)
                     decision["detail"] = (
-                        f"Куплено на {amount} USDT за сигналом моделі (p UP={probability:.2f}).")
+                        f"Куплено на {amount} USDT за сигналом {settings['signal_strategy']} (p UP={probability:.2f}).")
             else:  # SELL: продаємо всю позицію по монеті
                 position = next(item for item in snapshot.positions if item.symbol == symbol)
                 key = f"paper-cycle:{symbol}:{interval}:{horizon}:{bar_id}:sell"[:128]
                 await _execute_sell(symbol, position.quantity, key)
                 decision["detail"] = (
-                    f"Продано всю позицію ({position.quantity}) за сигналом моделі "
+                    f"Продано всю позицію ({position.quantity}) за сигналом {settings['signal_strategy']} "
                     f"(p UP={probability:.2f}).")
             if decision["action"] in ("BUY", "SELL"):
                 snapshot = await asyncio.to_thread(wallet.snapshot)
@@ -2219,6 +2225,7 @@ async def paper_cycle_status():
 async def paper_cycle_settings(payload: PaperCycleSettingsRequest):
     raw = {
         "enabled": payload.enabled,
+        "signal_strategy": payload.signal_strategy,
         "buy_probability": payload.buy_probability,
         "sell_probability": payload.sell_probability,
         "order_percent": payload.order_percent,

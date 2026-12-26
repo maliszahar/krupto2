@@ -937,8 +937,8 @@ describe('0.1.62 topbar cleanup, sidebar settings/logs, auto dataset rebuild', (
     await act(async () => { logsButton.click(); });
     const area = container.querySelector<HTMLTextAreaElement>('.logs-text')!;
     expect(area).toBeTruthy();
-    expect(area.value).toContain('Версія: 0.2.46');
-    expect(container.querySelector('footer.footer')?.textContent).toContain('0.2.46'); // футер без застарілої 0.1.47
+    expect(area.value).toContain('Версія: 0.2.47');
+    expect(container.querySelector('footer.footer')?.textContent).toContain('0.2.47'); // футер без застарілої 0.1.47
     expect(area.value).toContain('Самоперевірка:');
     const copyButton = [...container.querySelectorAll<HTMLButtonElement>('button')]
       .find(button => button.textContent?.includes('Копіювати діагностику'))!;
@@ -2175,7 +2175,7 @@ describe('0.1.94 autonomous paper cycle section (PAPER-001)', () => {
     } as never);
     mockedApi.protectiveStatus.mockResolvedValue({ initialized: true, mode: 'PAPER_ONLY', orders: [] } as never);
     mockedApi.paperCycleStatus.mockResolvedValue({
-      settings: { enabled: false, buy_probability: 0.65, sell_probability: 0.35, order_percent: 5 },
+      settings: { enabled: false, signal_strategy: 'logistic', buy_probability: 0.65, sell_probability: 0.35, order_percent: 5 },
       state: {
         cycles: 0, buys: 0, sells: 0, blocked: 0, last_cycle_at: null,
         last_error: null, decisions: [], last_by_series: {},

@@ -201,6 +201,7 @@ function PaperCycleSection() {
   const [buyProb, setBuyProb] = useState('0.65');
   const [sellProb, setSellProb] = useState('0.35');
   const [percent, setPercent] = useState('5');
+  const [signalStrategy, setSignalStrategy] = useState('logistic');
   const load = useCallback(async () => {
     try {
       const current = await api.paperCycleStatus();
@@ -209,6 +210,7 @@ function PaperCycleSection() {
       setBuyProb(String(current.settings.buy_probability));
       setSellProb(String(current.settings.sell_probability));
       setPercent(String(current.settings.order_percent));
+      setSignalStrategy(current.settings.signal_strategy ?? 'logistic');
     } catch (cause) {
       setError(errorText(cause, 'Не вдалося прочитати стан paper-циклу.'));
     }
@@ -223,6 +225,7 @@ function PaperCycleSection() {
     try {
       const result = await api.paperCycleSettings({
         enabled,
+        signal_strategy: signalStrategy,
         buy_probability: parseNumber(buyProb),
         sell_probability: parseNumber(sellProb),
         order_percent: parseNumber(percent),
@@ -255,7 +258,7 @@ function PaperCycleSection() {
     <div className="wallet-backups">
       <h3>Автономний paper-цикл</h3>
       <p className="wallet-price-hint">
-        За сильним сигналом моделі цикл САМ купує або продає у ВАШОМУ паперовому гаманці — лише
+        За сильним сигналом обраної стратегії цикл САМ купує або продає у ВАШОМУ паперовому гаманці — лише
         для серій, де ви вже запускали live-прогнози, лише за свіжими цінами Binance і лише якщо
         модуль ризиків дозволяє вхід. Реальних коштів і реальних угод немає. За замовчуванням
         цикл ВИМКНЕНО і нічого не робить.
@@ -278,6 +281,15 @@ function PaperCycleSection() {
         <label>
           <span>Ордер, % вільних коштів</span>
           <input type="text" inputMode="decimal" value={percent} onChange={event => setPercent(event.target.value)} aria-label="Розмір ордера paper-циклу у відсотках вільних коштів, від 0.5 до 25" />
+        </label>
+        <label>
+          <span>Стратегія сигналу</span>
+          <select value={signalStrategy} onChange={event => setSignalStrategy(event.target.value)} aria-label="Стратегія сигналу paper-циклу">
+            <option value="logistic">AI1 · logistic</option>
+            <option value="forest">AI2 · forest</option>
+            <option value="knn">AI3 · knn</option>
+            <option value="multi_1m5m">AI5 · multi 1m+5m</option>
+          </select>
         </label>
         <button type="button" disabled={busy || !status} onClick={() => void save(!(settings?.enabled ?? false))}>
           {settings?.enabled ? 'Вимкнути цикл' : 'Увімкнути цикл'}
