@@ -57,9 +57,14 @@ from .history import INTERVALS_MS
 from .logreg import predict as _logreg_predict
 from .logreg import predict_proba as _logreg_proba
 from .logreg import train_logistic
+from .forest import MODEL_VERSION as FOREST_MODEL_VERSION
 from .forest import train_forest
 from .forest import predict as _forest_predict
 from .forest import predict_proba as _forest_proba
+from .knn import MODEL_VERSION as KNN_MODEL_VERSION
+from .knn import predict_proba as _knn_proba
+from .knn import train_knn
+from .prediction_log import MODEL_VERSION as LOGISTIC_MODEL_VERSION
 from .labels import (
     DEFAULT_SL_MULT,
     DEFAULT_TP_MULT,
@@ -596,7 +601,11 @@ def evaluate_columns_horizons(columns: dict, *, horizons=HORIZON_COMPARISON_HORI
 
 def evaluate_columns_per_bar(columns: dict, *, horizon: int = 5, test_fraction: float = 0.3,
                            step_ms: int | None = None) -> dict:
-    """PRED-002 core: one logistic prediction per held-out bar, with outcome.
+    """PRED-002 core: one prediction per held-out bar per arena model, with outcome.
+
+    AI-арена (0.1.110): the same train/test bars are judged by AI1
+    logistic, AI2 forest and AI3 k-NN; the report summary stays AI1's,
+    but every model gets its own log records (strategy-tagged).
 
     Same chronological discipline as the single-split evaluator: the
     model trains only on the train part (embargo ``horizon`` before the
@@ -619,43 +628,59 @@ def evaluate_columns_per_bar(columns: dict, *, horizon: int = 5, test_fraction: 
     if not train or not test:
         raise BaselineError("Не вдалося сформувати навчальну/тестову частини без перетину в часі.")
 
-    model = train_logistic([(feats, actual) for _i, feats, actual in train])
+    train_rows = [(feats, actual) for _i, feats, actual in train]
+    specs = (
+        ("logistic", LOGISTIC_MODEL_VERSION, _logreg_proba, train_logistic(train_rows)),
+        ("forest", FOREST_MODEL_VERSION, _forest_proba, train_forest(train_rows)),
+        ("knn", KNN_MODEL_VERSION, _knn_proba, train_knn(train_rows)),
+    )
     open_times = columns.get("open_time_ms") or []
     predictions: list[dict] = []
     correct = 0
     brier_terms: list[float] = []
     prob_pairs: list[tuple[float, int]] = []
     skipped = 0
+    recorded_by_model: dict[str, int] = {name: 0 for name, _v, _f, _m in specs}
     for index, feats, actual in test:
-        prob = _logreg_proba(model, feats)
-        if prob is None:
-            skipped += 1
-            continue
-        predicted_up = prob >= 0.5
-        is_correct = predicted_up == (actual == 1)
-        if is_correct:
-            correct += 1
-        brier_terms.append((prob - (1.0 if actual == 1 else 0.0)) ** 2)
-        prob_pairs.append((prob, actual))
         open_time = None
         if 0 <= index < len(open_times):
             try:
                 open_time = int(open_times[index])
             except (TypeError, ValueError):
                 open_time = None
-        predictions.append({
-            "bar_index": index,
-            "bar_open_time_ms": open_time,
-            "predicted_probability_up": round(prob, 6),
-            "predicted_direction": "UP" if predicted_up else "DOWN",
-            "actual_direction": "UP" if actual == 1 else "DOWN",
-            "correct": is_correct,
-        })
+        for strategy, version, prob_fn, model in specs:
+            prob = prob_fn(model, feats)
+            if prob is None:
+                if strategy == "logistic":
+                    skipped += 1
+                continue
+            predicted_up = prob >= 0.5
+            is_correct = predicted_up == (actual == 1)
+            if strategy == "logistic":
+                # Підсумок звіту — як і раніше, за AI1.
+                if is_correct:
+                    correct += 1
+                brier_terms.append((prob - (1.0 if actual == 1 else 0.0)) ** 2)
+                prob_pairs.append((prob, actual))
+            recorded_by_model[strategy] += 1
+            predictions.append({
+                "strategy": strategy,
+                "model_version": version,
+                "bar_index": index,
+                "bar_open_time_ms": open_time,
+                "predicted_probability_up": round(prob, 6),
+                "predicted_direction": "UP" if predicted_up else "DOWN",
+                "actual_direction": "UP" if actual == 1 else "DOWN",
+                "correct": is_correct,
+            })
     calibration = _calibration(prob_pairs)
-    scored = len(predictions)
+    # Підсумок звіту — за AI1 (logistic); predictions арени ширші втричі.
+    scored = len(prob_pairs)
     return {
         "mode": "per_bar_predictions",
         "strategy": "logistic",
+        "models": [name for name, _v, _f, _m in specs],
+        "recorded_by_model": recorded_by_model,
         "horizon_bars": horizon,
         "rows_total": n,
         "labeled_rows": len(labeled),

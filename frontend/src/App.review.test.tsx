@@ -15,6 +15,7 @@ vi.mock('./lib/api', async importOriginal => {
       marketScanner: vi.fn(),
       coinStatistics: vi.fn(),
       predictionsList: vi.fn(),
+      predictionsArena: vi.fn(),
       paperCycleStatus: vi.fn(),
       paperCycleSettings: vi.fn(),
       paperCycleRunOnce: vi.fn(),
@@ -850,8 +851,8 @@ describe('0.1.62 topbar cleanup, sidebar settings/logs, auto dataset rebuild', (
     await act(async () => { logsButton.click(); });
     const area = container.querySelector<HTMLTextAreaElement>('.logs-text')!;
     expect(area).toBeTruthy();
-    expect(area.value).toContain('Версія: 0.1.109');
-    expect(container.querySelector('footer.footer')?.textContent).toContain('0.1.109'); // футер без застарілої 0.1.47
+    expect(area.value).toContain('Версія: 0.1.110');
+    expect(container.querySelector('footer.footer')?.textContent).toContain('0.1.110'); // футер без застарілої 0.1.47
     expect(area.value).toContain('Самоперевірка:');
     const copyButton = [...container.querySelectorAll<HTMLButtonElement>('button')]
       .find(button => button.textContent?.includes('Копіювати діагностику'))!;
@@ -1464,7 +1465,7 @@ describe('0.1.83 per-bar predictions (PRED-002 core)', () => {
     await act(async () => { button.click(); });
     expect(mockedApi.historyPerBarPredictions).toHaveBeenCalledWith('BTCUSDT', '1m', 5);
     expect(container.textContent).toContain('записано 463 прогнозів у журнал по свічках');
-    expect(container.textContent).toContain('влучень 231 з 463 (49.89%)');
+    expect(container.textContent).toContain('влучень AI1 231 з 463 (49.89%)');
     expect(container.textContent).toContain('Запис у журнал прогнозів: №3');
   });
 });
@@ -1849,6 +1850,34 @@ describe('0.1.106 forecasts page (PRED-002 list)', () => {
     expect(container.textContent).toContain('○ очікує');
     expect(container.textContent).not.toContain('✓ влучив');
     expect(container.textContent).not.toContain('✗ промах');
+  });
+
+  it('shows the model arena with leader verdict (0.1.110)', async () => {
+    localStorage.setItem('crypto-ai-scalper.workspace.v1', JSON.stringify({
+      symbol: 'BTCUSDT', interval: '1m', sidebarOpen: true, page: 'Прогнози',
+    }));
+    mockedApi.predictionsList.mockResolvedValue(listReport as never);
+    mockedApi.predictionsArena.mockResolvedValue({
+      models: [
+        {strategy: 'forest', model_version: 'forest-stdlib-v1', predictions: 258,
+         resolved: 258, scored: 258, correct: 220, pending: 0, coins: 1,
+         accuracy_pct: 85.27, accuracy_ci95: [80.4, 89.2], brier: 0.12, log_loss: 0.35},
+        {strategy: 'logistic', model_version: 'logistic-stdlib-v1', predictions: 811,
+         resolved: 801, scored: 796, correct: 640, pending: 10, coins: 2,
+         accuracy_pct: 80.4, accuracy_ci95: [77.5, 83.0], brier: 0.144, log_loss: 0.5123},
+        {strategy: 'knn', model_version: 'knn-stdlib-v1', predictions: 258,
+         resolved: 258, scored: 258, correct: 140, pending: 0, coins: 1,
+         accuracy_pct: 54.26, accuracy_ci95: [48.1, 60.2], brier: 0.26, log_loss: 0.71},
+      ],
+    } as never);
+    await renderApp();
+    expect(mockedApi.predictionsArena).toHaveBeenCalled();
+    expect(container.textContent).toContain('Арена моделей — хто краще вгадує');
+    expect(container.textContent).toContain('AI2 · Forest (дерева)');
+    expect(container.textContent).toContain('AI3 · k-NN (сусіди)');
+    expect(container.textContent).toContain('★ найточніша');
+    expect(container.textContent).toContain('Попереду AI2 · Forest (дерева)');
+    expect(container.textContent).toContain('85.27% (80.4–89.2%)');
   });
 
   it('shows an honest empty state pointing at the training page', async () => {

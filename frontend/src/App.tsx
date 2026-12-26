@@ -3,11 +3,11 @@ import { Activity, AlertCircle, BookOpen, Check, CircleHelp, Cpu, Crosshair, Ext
 import { MarketChart } from './components/MarketChart';
 import { WalletPanel } from './components/WalletPanel';
 import { TradeHistoryPanel } from './components/TradeHistoryPanel';
-import { api, candleSelectionMatches, fmt, type CandleSnapshot, type CoinStatistics, type HistoryDatasetStatus, type HistoryParquetStatus, type HistoryStatus, type Price, type PredictionJournalStatus, type PredictionListReport, type ProtectiveOrderInfo, type ScannerPeriod, type ScannerReport, type UniverseTicker, type WalletStatus, type SelfCheckItem, type SelfCheckReport, type SystemStatus, type Universe } from './lib/api';
+import { api, candleSelectionMatches, fmt, type CandleSnapshot, type CoinStatistics, type HistoryDatasetStatus, type HistoryParquetStatus, type HistoryStatus, type Price, type PredictionJournalStatus, type ModelArenaReport, type PredictionListReport, type ProtectiveOrderInfo, type ScannerPeriod, type ScannerReport, type UniverseTicker, type WalletStatus, type SelfCheckItem, type SelfCheckReport, type SystemStatus, type Universe } from './lib/api';
 import { fmtPrice, formatReceivedTime, freshnessLabel, freshnessTitle, loadWorkspaceSettings, saveWorkspaceSettings, type WorkspaceSettings } from './lib/presentation';
 
 // Єдина версія інтерфейсу: футер колись лишився на 0.1.47, бо магія чисел не оновлювалася разом із бампами.
-const APP_VERSION = '0.1.109';
+const APP_VERSION = '0.1.110';
 const coins = [
   {symbol:'BTCUSDT', name:'Bitcoin', ticker:'BTC', color:'#f7931a', icon:'₿'},
   {symbol:'ETHUSDT', name:'Ethereum', ticker:'ETH', color:'#8b9eff', icon:'◆'},
@@ -133,6 +133,12 @@ export default function App() {
     catch(cause){setPredError(cause instanceof Error&&cause.message?cause.message:'Не вдалося завантажити прогнози.');}
     finally{setPredLoading(false)}
   },[predLimit]);
+  // AI-арена (0.1.110): аналітика кожної моделі за записаними прогнозами.
+  const [arenaReport,setArenaReport]=useState<ModelArenaReport|null>(null);
+  const loadArena=useCallback(async()=>{
+    try{const report=await api.predictionsArena();if(report)setArenaReport(report);}
+    catch{/* арена необов'язкова: список прогнозів показуємо й без неї */}
+  },[]);
   const [tickersFetchedAt,setTickersFetchedAt]=useState<string|null>(null);
   const tableSentinelRef=useRef<HTMLDivElement|null>(null);
   const [walletPositions,setWalletPositions]=useState<WalletStatus['positions']>([]);
@@ -146,7 +152,7 @@ export default function App() {
   const [sidebarOpen,setSidebarOpen]=useState(savedSettings?.sidebarOpen ?? true);
   useEffect(()=>{saveWorkspaceSettings({symbol:activeSymbol,interval,sidebarOpen,page:activePage})},[activeSymbol,interval,sidebarOpen,activePage]);
   useEffect(()=>{if(activePage==='Статистика монет')void loadStatistics();},[activePage,loadStatistics]);
-  useEffect(()=>{if(activePage==='Прогнози')void loadPredictions();},[activePage,loadPredictions]);
+  useEffect(()=>{if(activePage==='Прогнози'){void loadPredictions();void loadArena();}},[activePage,loadPredictions,loadArena]);
   // Клік по назві монети на будь-якій сторінці: обираємо монету всюди (графік,
   // гаманець), переходимо на головну панель і прокручуємо до графіка.
   const openCoin=(symbol:string)=>{
@@ -295,7 +301,7 @@ export default function App() {
     try{
       const histInterval=HISTORY_INTERVALS.includes(interval)?interval:'1m';
       const data=await api.historyPerBarPredictions(activeSymbol,histInterval,5);
-      setHistoryNote(`Прогнози по свічках ${data.symbol} (${histInterval}, ${data.strategy}, горизонт ${data.horizon_bars} барів): записано ${data.predictions_recorded??0} прогнозів у журнал по свічках, влучень ${data.correct} з ${data.scored}${data.accuracy_pct!=null?` (${data.accuracy_pct}%)`:''}${data.brier_score!=null?`, Brier ${data.brier_score}`:''}. Це перевірка на закритих свічках із відомим результатом, не сигнал.${data.prediction_log_error?` ${data.prediction_log_error}`:''}${journalNote(data)}`);
+      setHistoryNote(`Прогнози по свічках ${data.symbol} (${histInterval}, ${data.strategy}, горизонт ${data.horizon_bars} барів): записано ${data.predictions_recorded??0} прогнозів у журнал по свічках (AI1 logistic, AI2 forest, AI3 k-NN — окремі записи кожної моделі), влучень AI1 ${data.correct} з ${data.scored}${data.accuracy_pct!=null?` (${data.accuracy_pct}%)`:''}${data.brier_score!=null?`, Brier ${data.brier_score}`:''}. Це перевірка на закритих свічках із відомим результатом, не сигнал.${data.prediction_log_error?` ${data.prediction_log_error}`:''}${journalNote(data)}`);
       void loadPredictionJournal();
     }catch(cause){
       setHistoryNote(cause instanceof Error&&cause.message?cause.message:'Не вдалося записати прогнози по свічках. Спершу експортуйте історію в Parquet і зберіть датасет.');
@@ -640,13 +646,21 @@ export default function App() {
       <div className="table-more-row"><span>Показано {statsRows.length} монет · клік по монеті відкриває графік</span></div>
     </section>
   );
+  const arenaModelName=(strategy:string)=>strategy==='logistic'?'AI1 · Logistic':strategy==='forest'?'AI2 · Forest (дерева)':strategy==='knn'?'AI3 · k-NN (сусіди)':strategy;
+  const arenaLeader=(arenaReport?.models??[]).find(row=>row.scored>0);
+  const arenaVerdict=arenaLeader
+    ?(arenaLeader.accuracy_ci95&&arenaLeader.accuracy_ci95[0]>50
+      ?`Попереду ${arenaModelName(arenaLeader.strategy)}: її 95% довірчий інтервал (${arenaLeader.accuracy_ci95[0].toFixed(1)}–${arenaLeader.accuracy_ci95[1].toFixed(1)}%) не накриває 50% — на записаних даних вона статистично краща за монетку.`
+      :`Формальний лідер — ${arenaModelName(arenaLeader.strategy)}, але її 95% довірчий інтервал накриває 50%: статистично від монетки ще не відрізняється, треба більше прогнозів.`)
+    :null;
   const predQuery=predSearch.trim().toUpperCase();
   const predRows=(predReport?.predictions??[])
     .filter(row=>!predQuery||row.symbol.includes(predQuery))
     .filter(row=>predFilter==='all'||(predFilter==='pending'?!row.resolved:predFilter==='correct'?row.correct===true:row.resolved&&row.correct===false));
   const predictionsPanel=(
     <section className="panel table-panel">
-      <div className="panel-head compact"><div><h2>Прогнози</h2><p>Кожен прогноз моделі по свічках: куди, на її думку, піде ціна за горизонт, і що сталося насправді. «Очікує» — горизонт ще не настав, результат підтягнеться сам, коли свічки доростуть. FLAT (ціна за горизонт не зрушилася) — ні влучання, ні промах. Це записи моделі для перевірки її якості, не торгові сигнали.</p></div><input className="coin-search" type="search" value={predSearch} onChange={event=>setPredSearch(event.target.value)} placeholder="Пошук монети, напр. PEPE…" aria-label="Пошук монети в прогнозах"/><button type="button" className="text-button" disabled={predLoading} title="Перезавантажити список прогнозів" onClick={()=>void loadPredictions()}>Оновити</button></div>
+      <div className="panel-head compact"><div><h2>Прогнози</h2><p>Кожен прогноз моделі по свічках: куди, на її думку, піде ціна за горизонт, і що сталося насправді. «Очікує» — горизонт ще не настав, результат підтягнеться сам, коли свічки доростуть. FLAT (ціна за горизонт не зрушилася) — ні влучання, ні промах. Це записи моделі для перевірки її якості, не торгові сигнали.</p></div><input className="coin-search" type="search" value={predSearch} onChange={event=>setPredSearch(event.target.value)} placeholder="Пошук монети, напр. PEPE…" aria-label="Пошук монети в прогнозах"/><button type="button" className="text-button" disabled={predLoading} title="Перезавантажити список прогнозів" onClick={()=>{void loadPredictions();void loadArena();}}>Оновити</button></div>
+      {arenaReport&&arenaReport.models.length>0&&(<div><h3>Арена моделей — хто краще вгадує</h3><p className="table-filter-note">AI1 (logistic), AI2 (forest) і AI3 (k-NN) на одних і тих самих свічках, по всіх записаних монетах разом. Щоб у AI2 та AI3 була своя статистика на ваших даних — натисніть «Прогнози по свічках» на сторінці «Навчання ШІ»: записи допишуться для всіх трьох моделей (повторно натискати безпечно, дублів не буде).</p><div className="table-wrap"><table><thead><tr><th>МОДЕЛЬ</th><th>ПРОГНОЗІВ</th><th>МОНЕТ</th><th>ТОЧНІСТЬ (95% ДІ)</th><th>BRIER ↓</th><th>LOG-LOSS ↓</th></tr></thead><tbody>{arenaReport.models.map((row,index)=><tr key={row.strategy}><td><b>{arenaModelName(row.strategy)}</b>{index===0&&row.scored>0&&<span> ★ найточніша</span>}</td><td>{fmt(row.predictions,0)}</td><td>{fmt(row.coins,0)}</td><td title={row.accuracy_ci95?`95% довірчий інтервал: ${row.accuracy_ci95[0].toFixed(1)}–${row.accuracy_ci95[1].toFixed(1)}%`:undefined}>{row.accuracy_pct==null?'—':row.accuracy_pct.toFixed(2)+'%'} {row.accuracy_ci95?`(${row.accuracy_ci95[0].toFixed(1)}–${row.accuracy_ci95[1].toFixed(1)}%)`:''}</td><td>{row.brier==null?'—':row.brier.toFixed(4)}</td><td>{row.log_loss==null?'—':row.log_loss.toFixed(4)}</td></tr>)}</tbody></table></div>{arenaVerdict&&<p className="table-filter-note">{arenaVerdict}</p>}</div>)}
       <div className="table-filters" role="group" aria-label="Фільтр прогнозів за результатом">{([['all','Всі'],['pending','Очікують'],['correct','Влучили'],['wrong','Промахнулися']] as const).map(([value,label])=><button type="button" key={value} className={predFilter===value?'active':''} onClick={()=>setPredFilter(value)}>{label}</button>)}</div>
       <p className="table-filter-note">{predReport?`Прогнозів у журналі: ${fmt(predReport.totals.count,0)} · очікує результату: ${fmt(predReport.totals.pending,0)} · вирішено: ${fmt(predReport.totals.resolved,0)} · влучень: ${fmt(predReport.totals.correct,0)} з ${fmt(predReport.totals.scored,0)} оцінених (${predReport.totals.accuracy_pct==null?'—':predReport.totals.accuracy_pct.toFixed(2)+'%'}${predReport.totals.accuracy_ci95?` · 95% ДІ ${predReport.totals.accuracy_ci95[0].toFixed(1)}–${predReport.totals.accuracy_ci95[1].toFixed(1)}%`:''}${predReport.totals.brier!=null?` · Brier ${predReport.totals.brier.toFixed(4)}`:''}${predReport.totals.log_loss!=null?` · log-loss ${predReport.totals.log_loss.toFixed(4)}`:''})`:'Завантажуємо прогнози…'}</p>
       {predError&&<p className="table-filter-note" role="alert">{predError}</p>}

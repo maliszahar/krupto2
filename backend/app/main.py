@@ -164,7 +164,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         await service.client.close()
 
 
-app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.1.109", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.1.110", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
 logger = logging.getLogger(__name__)
 
@@ -2306,20 +2306,30 @@ async def history_baselines(payload: HistoryBaselinesRequest):
         # їде в prediction_log_error, а журнал прогонів фіксує 0 записаних.
         bar_records = report.pop("predictions", [])
         for bar_record in bar_records:
+            # AI-арена (0.1.110): кожен запис несе власну стратегію/версію
+            # моделі (AI1/AI2/AI3); фолбек — як раніше, logistic звіту.
             bar_record.update({
                 "prediction_version": PREDICTION_LOG_VERSION,
                 "symbol": symbol,
                 "interval": interval,
                 "horizon_bars": report.get("horizon_bars"),
-                "strategy": report.get("strategy"),
-                "model_version": PREDICTION_MODEL_VERSION,
+                "strategy": bar_record.get("strategy") or report.get("strategy"),
+                "model_version": bar_record.get("model_version") or PREDICTION_MODEL_VERSION,
                 "data_sha256": report.get("data_sha256"),
                 "source_sha256": report.get("source_sha256"),
                 "app_version": app.version,
             })
+        # Дедуплікація як у live-шляху (0.1.110): повторне натискання
+        # «Прогнози по свічках» більше не дублює записи в журналі.
+        log = _get_prediction_log()
+        existing_keys = await asyncio.to_thread(log.prediction_keys, symbol, interval)
+        new_records = [
+            r for r in bar_records
+            if (r.get("bar_index"), r.get("horizon_bars"), r.get("strategy")) not in existing_keys
+        ]
         try:
             report["predictions_recorded"] = await asyncio.to_thread(
-                _get_prediction_log().append_many, bar_records)
+                log.append_many, new_records)
         except (PredictionLogError, OSError, TypeError, ValueError) as exc:
             report["predictions_recorded"] = 0
             report["prediction_log_error"] = f"Запис прогнозів по свічках не вдався: {exc}"
@@ -2354,6 +2364,25 @@ async def predictions_list(limit: int = Query(100, ge=1, le=500)):
     it was right. Totals cover the whole log, not just this page.
     """
     return await asyncio.to_thread(_get_prediction_log().recent_predictions, limit)
+
+
+@app.get("/api/predictions/arena")
+async def predictions_arena():
+    """PRED-002 (0.1.110): arena of recorded models — who guesses better.
+
+    Per-strategy accounting over the whole per-bar log (all recorded
+    coins), best accuracy first; models without scored predictions sink
+    to the bottom honestly instead of hiding.
+    """
+    models = await asyncio.to_thread(_get_prediction_log().per_model_stats)
+    rows = [{"strategy": name, **entry} for name, entry in models.items()]
+    rows.sort(key=lambda row: (
+        row["accuracy_pct"] is None,
+        -(row["accuracy_pct"] or 0.0),
+        -row["scored"],
+        row["strategy"],
+    ))
+    return {"models": rows, "generated_at": datetime.now(timezone.utc).isoformat()}
 
 
 @app.get("/api/statistics/coins")

@@ -330,6 +330,62 @@ class PredictionLogStore:
             entry["accuracy_ci95"] = wilson_ci95_pct(entry["correct"], scored)
         return stats
 
+    def per_model_stats(self) -> dict[str, dict]:
+        """Per-strategy prediction accounting for the model arena (0.1.110).
+
+        Same honesty rules as ``per_symbol_stats`` (FLAT resolves but does
+        not score), grouped by the model that made the forecast across
+        ALL recorded coins — «хто краще вгадує» among AI1/AI2/AI3.
+        """
+        with self._lock:
+            records, _invalid = self._read_records()
+        resolutions: dict[str, dict] = {}
+        for record in records:
+            if record.get("kind") == "resolution":
+                resolutions[record["prediction_record_id"]] = record
+        stats: dict[str, dict] = {}
+        for record in records:
+            if not self._is_prediction(record):
+                continue
+            strategy = record.get("strategy")
+            if not (isinstance(strategy, str) and strategy):
+                strategy = "unknown"
+            entry = stats.setdefault(strategy, {
+                "predictions": 0, "resolved": 0, "scored": 0,
+                "correct": 0, "pending": 0, "brier_sum": 0.0,
+                "log_loss_sum": 0.0, "symbols": set(), "model_version": None,
+            })
+            entry["predictions"] += 1
+            entry["model_version"] = record.get("model_version")
+            symbol = record.get("symbol")
+            if isinstance(symbol, str) and symbol:
+                entry["symbols"].add(symbol)
+            resolution = resolutions.get(record["record_id"])
+            source = resolution if resolution is not None else record
+            actual = source.get("actual_direction")
+            if actual is None:
+                entry["pending"] += 1
+                continue
+            entry["resolved"] += 1
+            if actual not in ("UP", "DOWN"):
+                continue  # FLAT: закрито, але не оцінено
+            entry["scored"] += 1
+            if source.get("correct") is True:
+                entry["correct"] += 1
+            probability = float(record.get("predicted_probability_up") or 0.0)
+            entry["brier_sum"] += (probability - (1.0 if actual == "UP" else 0.0)) ** 2
+            clipped = min(max(probability, 1e-15), 1.0 - 1e-15)
+            entry["log_loss_sum"] += -(
+                math.log(clipped) if actual == "UP" else math.log(1.0 - clipped))
+        for entry in stats.values():
+            scored = entry["scored"]
+            entry["accuracy_pct"] = round(100.0 * entry["correct"] / scored, 2) if scored else None
+            entry["accuracy_ci95"] = wilson_ci95_pct(entry["correct"], scored)
+            entry["brier"] = round(entry.pop("brier_sum") / scored, 4) if scored else None
+            entry["log_loss"] = round(entry.pop("log_loss_sum") / scored, 4) if scored else None
+            entry["coins"] = len(entry.pop("symbols"))
+        return stats
+
     def latest_predictions(self) -> dict[tuple[str, str, int], dict]:
         """Newest prediction per (symbol, interval, horizon) — paper-cycle input (0.1.94).
 

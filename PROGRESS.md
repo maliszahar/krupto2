@@ -23,6 +23,11 @@
 - `npm run typecheck`, `npm run build`, syntax checks; живий backend у sandbox: health 200, без токена 401, ціни без доступу до Binance — чесний DISCONNECTED/UNAVAILABLE.
 - Binance live, Electron binary/runtime, Windows GUI та installer не перевірені.
 
+## 0.1.110 — AI-арена (AI1/AI2/AI3) на записаних прогнозах
+
+- AI3 `knn.py`: k=15 найближчих сусідів у стандартизованому просторі (train-only mean/std), імовірність = частка UP; constant-контракт як у logistic/forest; страйд-cap 4000. Погорові записи (`evaluate_columns_per_bar`) тепер генерують AI1+AI2+AI3 на одних test-барах зі своїми strategy/model_version; підсумок звіту лишається за AI1 (`scored` = logistic). Дедуплікація погорового шляху в main.py — за `(bar_index, horizon, strategy)` через `prediction_keys`.
+- `GET /api/predictions/arena` (`per_model_stats`): агресія за стратегією по всьому журналу (accuracy/CI/Brier/log-loss/coins), сортування за точністю; блок арени на сторінці «Прогнози» з лідером ★ і вердиктом проти 50%.
+
 ## 0.1.109 — CAL-001: калібрування ймовірностей записаних прогнозів
 
 - `recent_predictions()` рахує reliability-біни (10 десяткових діапазонів `predicted_probability_up`: count / predicted_pct / actual_pct лише за scored UP/DOWN) і log-loss із кліпом 1e-15 по всьому журналу; сторінка «Прогнози» показує таблицю калібрування (непорожні біни) і log-loss у підсумку. Walk-forward calibration (ECE) уже була в нотах з 0.1.4x — тепер є й пряме вимірювання на записаних live/reтро-прогнозах.

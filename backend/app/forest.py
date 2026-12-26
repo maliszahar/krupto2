@@ -19,6 +19,8 @@ import random
 from .features import FEATURE_NAMES
 from .logreg import _usable
 
+MODEL_VERSION = "forest-stdlib-v1"
+
 _TREES = 25
 _MAX_DEPTH = 6
 _MIN_LEAF = 15

@@ -163,6 +163,9 @@ test('only documented read-only market API routes pass the Electron allowlist', 
   assert.equal(isAllowedApiRoute('/api/predictions/list'), false);
   assert.equal(isAllowedApiRoute('/api/predictions/list?limit=1000'), false);
   assert.equal(isAllowedApiRoute('/api/predictions/list?limit=100', 'POST'), false);
+  // PRED-002 (0.1.110): арена моделей — GET без параметрів.
+  assert.equal(isAllowedApiRoute('/api/predictions/arena'), true);
+  assert.equal(isAllowedApiRoute('/api/predictions/arena', 'POST'), false);
   assert.equal(isAllowedPostApiRoute('/api/system/selfcheck'), false);
   assert.equal(isAllowedApiRoute('/api/wallet/status'), true);
 });

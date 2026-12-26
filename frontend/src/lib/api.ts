@@ -539,9 +539,25 @@ export type PerBarPredictionsReport = {
   brier_score: number | null;
   expected_calibration_error: number | null;
   predictions_recorded?: number;
+  models?: string[];
+  recorded_by_model?: Record<string, number>;
   prediction_log_error?: string;
   journal?: {seq: number; record_id: string};
   journal_error?: string;
+};
+export type ModelArenaRow = {
+  strategy: string;
+  model_version?: string | null;
+  predictions: number; resolved: number; scored: number; correct: number;
+  pending: number; coins: number;
+  accuracy_pct: number | null;
+  accuracy_ci95?: [number, number] | null;
+  brier: number | null;
+  log_loss?: number | null;
+};
+export type ModelArenaReport = {
+  models: ModelArenaRow[];
+  generated_at?: string;
 };
 export type LivePredictionsReport = {
   symbol: string;
@@ -763,6 +779,7 @@ export const api = {
   predictionJournalStatus: () => get<PredictionJournalStatus>('/api/predictions/status'),
   coinStatistics: () => get<CoinStatistics>('/api/statistics/coins'),
   predictionsList: (limit=100) => get<PredictionListReport>(`/api/predictions/list?limit=${limit}`),
+  predictionsArena: () => get<ModelArenaReport>('/api/predictions/arena'),
   paperCycleStatus: () => get<PaperCycleStatus>('/api/paper-cycle/status'),
   paperCycleSettings: (settings: PaperCycleSettings) =>
     post<{ settings: PaperCycleSettings; mode: string }>('/api/paper-cycle/settings', settings),

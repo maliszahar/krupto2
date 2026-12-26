@@ -226,17 +226,36 @@ def test_per_bar_predictions_are_recorded_and_journaled(baselines_client):
     assert body["mode"] == "per_bar_predictions"
     assert body["strategy"] == "logistic"
     assert body["scored"] > 0
-    assert body["predictions_recorded"] == body["scored"]
-    assert body["accuracy_pct"] == 100.0  # суцільний висхідний ряд
+    # AI-арена (0.1.110): записується кожна з трьох моделей на тих самих барах.
+    assert body["models"] == ["logistic", "forest", "knn"]
+    assert body["recorded_by_model"] == {
+        "logistic": body["scored"], "forest": body["scored"], "knn": body["scored"]}
+    assert body["predictions_recorded"] == 3 * body["scored"]
+    assert body["accuracy_pct"] == 100.0  # суцільний висхідний ряд (підсумок AI1)
     assert "predictions" not in body  # погорові записи не їдуть у відповідь
     assert body["journal"]["seq"] == 1
 
     journal = status.json()
     record = journal["records"][0]
     assert record["kind"] == "per_bar_predictions"
-    assert record["predictions_recorded"] == body["scored"]
+    assert record["predictions_recorded"] == 3 * body["scored"]
+    assert record["recorded_by_model"]["knn"] == body["scored"]
     assert record["correct"] == body["correct"]
-    assert journal["prediction_log"] == {"count": body["scored"], "pending": 0, "invalid_lines": 0}
+    assert journal["prediction_log"] == {"count": 3 * body["scored"], "pending": 0, "invalid_lines": 0}
+
+
+def test_per_bar_predictions_rerun_is_deduped(baselines_client):
+    # 0.1.110: повторний прогін не дублює записи (дедуплікація за трійкою).
+    _seed_and_export(n=300)
+    (first, second, status) = baselines_client([
+        _post({"symbol": "BTCUSDT", "interval": "1m", "horizon": 5, "per_bar_predictions": True}),
+        _post({"symbol": "BTCUSDT", "interval": "1m", "horizon": 5, "per_bar_predictions": True}),
+        ("GET", "/api/predictions/status", {"headers": AUTH}),
+    ])
+    assert first.json()["predictions_recorded"] > 0
+    assert second.status_code == 200, second.text
+    assert second.json()["predictions_recorded"] == 0
+    assert status.json()["prediction_log"]["count"] == first.json()["predictions_recorded"]
 
 
 def test_per_bar_predictions_must_be_bool(baselines_client):

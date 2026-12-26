@@ -124,6 +124,8 @@ def build_per_bar_record(report: dict, *, app_version=None) -> dict:
     record.update({
         "mode": report.get("mode", "per_bar_predictions"),
         "strategy": report.get("strategy"),
+        "models": report.get("models"),
+        "recorded_by_model": report.get("recorded_by_model"),
         "horizon_bars": report.get("horizon_bars"),
         "rows_total": report.get("rows_total"),
         "labeled_rows": report.get("labeled_rows"),

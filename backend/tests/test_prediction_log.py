@@ -218,6 +218,77 @@ def test_reliability_bins_edge_probabilities_and_log_loss_clip(tmp_path):
     assert report["totals"]["log_loss"] == 9.1348
 
 
+def test_per_model_stats_groups_by_strategy_across_coins(tmp_path):
+    store = PredictionLogStore(tmp_path)
+    store.append_many([
+        _record(bar_index=1, strategy="logistic", predicted_probability_up=0.7,
+                actual_direction="UP", correct=True),
+        _record(bar_index=2, strategy="logistic", predicted_probability_up=0.6,
+                actual_direction="DOWN", correct=False),
+        _record(bar_index=3, strategy="forest", model_version="forest-stdlib-v1",
+                predicted_probability_up=0.9, actual_direction="UP", correct=True),
+        _record(bar_index=4, symbol="ETHUSDT", strategy="forest",
+                model_version="forest-stdlib-v1", predicted_probability_up=0.2,
+                predicted_direction="DOWN", actual_direction="DOWN", correct=True),
+        _pending_record(bar_index=5, strategy="knn", model_version="knn-stdlib-v1"),
+    ])
+    stats = store.per_model_stats()
+    logistic = stats["logistic"]
+    assert logistic["predictions"] == 2
+    assert logistic["scored"] == 2
+    assert logistic["correct"] == 1
+    assert logistic["accuracy_pct"] == 50.0
+    assert logistic["coins"] == 1
+    assert logistic["log_loss"] == 0.6365
+    forest = stats["forest"]
+    assert forest["accuracy_pct"] == 100.0
+    assert forest["correct"] == 2
+    assert forest["coins"] == 2
+    assert forest["model_version"] == "forest-stdlib-v1"
+    knn = stats["knn"]
+    assert knn["predictions"] == 1
+    assert knn["pending"] == 1
+    assert knn["scored"] == 0
+    assert knn["accuracy_pct"] is None
+    assert knn["accuracy_ci95"] is None
+
+
+def test_arena_route_sorts_best_first_and_requires_auth(tmp_path, monkeypatch):
+    import asyncio
+
+    from httpx import ASGITransport, AsyncClient
+
+    from backend.app import main as main_module
+    from backend.app.main import app
+
+    store = PredictionLogStore(tmp_path)
+    store.append_many([
+        _record(bar_index=1, strategy="logistic", predicted_probability_up=0.7,
+                actual_direction="UP", correct=True),
+        _record(bar_index=2, strategy="logistic", predicted_probability_up=0.6,
+                actual_direction="DOWN", correct=False),
+        _record(bar_index=3, strategy="forest", model_version="forest-stdlib-v1",
+                predicted_probability_up=0.9, actual_direction="UP", correct=True),
+    ])
+    monkeypatch.setenv("SESSION_TOKEN", "test-secret")
+    monkeypatch.setattr(main_module, "_get_prediction_log", lambda: store)
+
+    async def run():
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            ok = await client.get("/api/predictions/arena",
+                                  headers={"x-session-token": "test-secret"})
+            anon = await client.get("/api/predictions/arena")
+            return ok, anon
+
+    ok, anon = asyncio.run(run())
+    assert ok.status_code == 200, ok.text
+    names = [row["strategy"] for row in ok.json()["models"]]
+    assert names == ["forest", "logistic"]  # 100% попереду 50%
+    assert ok.json()["models"][0]["accuracy_ci95"] is not None
+    assert ok.json()["generated_at"]
+    assert anon.status_code == 401
+
+
 def test_predictions_list_route_and_validation(tmp_path, monkeypatch):
     import asyncio
 
