@@ -164,7 +164,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         await service.client.close()
 
 
-app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.2.11", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.2.12", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
 logger = logging.getLogger(__name__)
 
@@ -2391,6 +2391,18 @@ async def predictions_arena():
         row["strategy"],
     ))
     return {"models": rows, "generated_at": datetime.now(timezone.utc).isoformat()}
+
+
+@app.get("/api/predictions/experiments")
+async def predictions_experiments():
+    """STAT-002 (0.2.12): experiment registry over the whole run journal.
+
+    Every recorded experiment grouped with its runs, best/worst result
+    and negative-run count — negative results are stored and shown on
+    equal footing, so selective reporting cannot hide them.
+    """
+    registry = await asyncio.to_thread(_get_prediction_journal().experiment_registry)
+    return {**registry, "generated_at": datetime.now(timezone.utc).isoformat()}
 
 
 @app.get("/api/statistics/coins")

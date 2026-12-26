@@ -367,3 +367,115 @@ class PredictionJournalStore:
             "invalid_lines": invalid,
             "records": records[-limit:] if limit > 0 else [],
         }
+
+    def experiment_registry(self) -> dict:
+        """STAT-002 (0.2.12): every experiment ever run, negatives included.
+
+        The journal already refuses to forget; this registry makes the
+        full history browsable per experiment (kind × symbol × strategy):
+        how many runs, the best and worst result, and how many runs were
+        NEGATIVE by that run's own honest criterion (advantage verdict
+        NOT_CONFIRMED / accuracy below the majority or 50% line /
+        negative backtest return). Cherry-picking becomes visible: an
+        experiment with 30 runs and 29 negatives cannot pose as a win.
+        """
+        with self._lock:
+            records, invalid = self._read_records()
+        grouped: dict[tuple, dict] = {}
+        for record in records:
+            for key, metric_label, metric, negative in _experiment_entries(record):
+                row = grouped.get(key)
+                if row is None:
+                    row = {
+                        "kind": key[0], "symbol": key[1], "interval": key[2],
+                        "strategy": key[3], "variant": key[4],
+                        "runs": 0, "negative_runs": 0,
+                        "metric_label": metric_label,
+                        "best_pct": None, "worst_pct": None,
+                        "first_seq": record.get("seq"), "last_seq": record.get("seq"),
+                    }
+                    grouped[key] = row
+                row["runs"] += 1
+                if negative:
+                    row["negative_runs"] += 1
+                if isinstance(metric, (int, float)) and not isinstance(metric, bool):
+                    value = float(metric)
+                    row["best_pct"] = value if row["best_pct"] is None else max(row["best_pct"], value)
+                    row["worst_pct"] = value if row["worst_pct"] is None else min(row["worst_pct"], value)
+                row["last_seq"] = record.get("seq")
+        experiments = sorted(
+            grouped.values(),
+            key=lambda r: (-r["runs"], r["kind"], r["symbol"], r["strategy"], r["variant"]))
+        return {
+            "experiments": experiments,
+            "totals": {
+                "experiments": len(experiments),
+                "journal_records": len(records),
+                "experiment_runs": sum(row["runs"] for row in experiments),
+                "negative_runs": sum(row["negative_runs"] for row in experiments),
+                "experiments_with_negatives": sum(
+                    1 for row in experiments if row["negative_runs"] > 0),
+                "invalid_lines": invalid,
+            },
+            "invalid_lines": invalid,
+        }
+
+
+def _experiment_entries(record: dict):
+    """Yield (key, metric_label, metric_pct|None, negative|None) per record.
+
+    ``negative`` is judged by the run's OWN criterion, never invented:
+    ML-004 verdict for probabilistic strategies, the 50%/majority line
+    for rules and per-bar summaries, negative return for backtests.
+    Run kinds without a comparable metric still register their runs.
+    """
+    kind = record.get("kind")
+    symbol = record.get("symbol") or ""
+    interval = record.get("interval") or ""
+
+    def _num(value):
+        return float(value) if isinstance(value, (int, float)) \
+            and not isinstance(value, bool) else None
+
+    if kind == "baseline_run":
+        variant = f"{record.get('mode') or 'split'} · горизонт {record.get('horizon_bars')}"
+        for name, metrics in (record.get("strategies") or {}).items():
+            if not isinstance(metrics, dict):
+                continue
+            accuracy = _num(metrics.get("accuracy_pct"))
+            verdict = metrics.get("advantage_verdict")
+            if verdict == "ADVANTAGE_NOT_CONFIRMED":
+                negative = True
+            elif verdict == "ADVANTAGE_CONFIRMED":
+                negative = False
+            else:  # rules carry no verdict: below coin-flip is negative
+                negative = accuracy is not None and accuracy < 50.0
+            yield (kind, symbol, interval, str(name), variant), \
+                "точність, %", accuracy, negative
+    elif kind == "backtest_run":
+        strategy = str(record.get("strategy") or "")
+        variant = f"{record.get('model') or 'правило'} · горизонт {record.get('horizon_bars')}"
+        total = _num(record.get("total_return_pct"))
+        yield (kind, symbol, interval, strategy, variant), \
+            "дохідність, %", total, (total is not None and total < 0.0)
+    elif kind == "per_bar_predictions":
+        variant = f"горизонт {record.get('horizon_bars')}"
+        accuracy = _num(record.get("accuracy_pct"))
+        yield (kind, symbol, interval, str(record.get("strategy") or "logistic"), variant), \
+            "точність, %", accuracy, (accuracy is not None and accuracy < 50.0)
+    elif kind == "triple_barrier_model":
+        variant = f"вертикаль {record.get('vertical_bars')}"
+        majority = _num(record.get("majority_accuracy_pct"))
+        accuracy = _num(record.get("accuracy_pct"))
+        strategy = str(record.get("strategy") or "logistic")
+        yield (kind, symbol, interval, strategy, variant), "точність, %", accuracy, (
+            accuracy is not None and majority is not None and accuracy <= majority)
+        forest_accuracy = _num(record.get("forest_accuracy_pct"))
+        if forest_accuracy is not None:
+            yield (kind, symbol, interval, f"{strategy} (forest)", variant), \
+                "точність, %", forest_accuracy, (
+                    majority is not None and forest_accuracy <= majority)
+    else:
+        variant = str(record.get("mode") or "")
+        yield (kind, symbol, interval, str(record.get("strategy") or ""), variant), \
+            "—", None, None

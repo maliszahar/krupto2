@@ -23,6 +23,12 @@
 - `npm run typecheck`, `npm run build`, syntax checks; живий backend у sandbox: health 200, без токена 401, ціни без доступу до Binance — чесний DISCONNECTED/UNAVAILABLE.
 - Binance live, Electron binary/runtime, Windows GUI та installer не перевірені.
 
+## 0.2.12 — STAT-002: реєстр експериментів із негативними результатами
+
+- `PredictionJournalStore.experiment_registry()`: агрегує ВЕСЬ журнал прогонів (не лише останні 50) за ключем (вид прогону × монета × стратегія × варіант); per-kind чесні критерії негативності (ML-004 verdict / <50% / ≤ majority / return<0); best/worst метрики, лічильники прогонів і негативних, first/last seq. Ендпоінт `GET /api/predictions/experiments` + Electron allowlist.
+- UI: блок «Реєстр експериментів» унизу сторінки «Прогнози» (підсумок + таблиця; метки точності/дохідності; ✗N негативних).
+- STAT-002 → TESTED. Тести: Python 482, Vitest 122, Node 35, build OK (sandbox).
+
 ## 0.2.11 — STAT-003 + CAL-001 завершено (нова схема версій без «сотні»)
 
 - **STAT-003 → TESTED:** multiple-testing облік — сімейство = монети зі scored-прогнозами; `stats_math.bonferroni_z`/`adjusted_ci95_pct` (stdlib `NormalDist`); `coin_stats` додає per-coin `accuracy_ci95_adjusted` + прапорці `significant`/`significant_adjusted` та totals `coins_scored`/`expected_false_positives`/`significant_coins`/`significant_adjusted_coins`; `prediction_log.recent_predictions` totals — `accuracy_ci95_adjusted` + `symbols_scored`. UI: сегмент поправки у підсумках сторінок «Статистика монет» і «Прогнози», скоригований ДІ в підказці комірки монети. Контрольні: z(529)≈3.896; LAZIO 213/258 проходить поправку, ZIL 243/458 — ні.

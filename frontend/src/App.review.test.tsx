@@ -16,6 +16,7 @@ vi.mock('./lib/api', async importOriginal => {
       coinStatistics: vi.fn(),
       predictionsList: vi.fn(),
       predictionsArena: vi.fn(),
+      predictionsExperiments: vi.fn(),
       paperCycleStatus: vi.fn(),
       paperCycleSettings: vi.fn(),
       paperCycleRunOnce: vi.fn(),
@@ -851,8 +852,8 @@ describe('0.1.62 topbar cleanup, sidebar settings/logs, auto dataset rebuild', (
     await act(async () => { logsButton.click(); });
     const area = container.querySelector<HTMLTextAreaElement>('.logs-text')!;
     expect(area).toBeTruthy();
-    expect(area.value).toContain('Версія: 0.2.11');
-    expect(container.querySelector('footer.footer')?.textContent).toContain('0.2.11'); // футер без застарілої 0.1.47
+    expect(area.value).toContain('Версія: 0.2.12');
+    expect(container.querySelector('footer.footer')?.textContent).toContain('0.2.12'); // футер без застарілої 0.1.47
     expect(area.value).toContain('Самоперевірка:');
     const copyButton = [...container.querySelectorAll<HTMLButtonElement>('button')]
       .find(button => button.textContent?.includes('Копіювати діагностику'))!;
@@ -1913,6 +1914,36 @@ describe('0.1.106 forecasts page (PRED-002 list)', () => {
     expect(container.textContent).toContain('Калібрувальне виправлення (Platt');
     expect(container.textContent).toContain('log-loss 0.5123 → 0.4981');
     expect(container.textContent).toContain('a=0.7, b=-0.1');
+  });
+
+  it('shows the experiment registry with negative runs kept (0.2.12)', async () => {
+    localStorage.setItem('crypto-ai-scalper.workspace.v1', JSON.stringify({
+      symbol: 'BTCUSDT', interval: '1m', sidebarOpen: true, page: 'Прогнози',
+    }));
+    mockedApi.predictionsList.mockResolvedValue(listReport as never);
+    mockedApi.predictionsExperiments.mockResolvedValue({
+      experiments: [
+        {kind: 'baseline_run', symbol: 'ZILUSDT', interval: '1m', strategy: 'logistic',
+         variant: 'walk_forward · горизонт 5', runs: 3, negative_runs: 2,
+         metric_label: 'точність, %', best_pct: 53.7, worst_pct: 49.1,
+         first_seq: 13, last_seq: 21},
+        {kind: 'backtest_run', symbol: 'ZILUSDT', interval: '1m', strategy: 'logistic_walkforward',
+         variant: 'logistic · горизонт 5', runs: 1, negative_runs: 1,
+         metric_label: 'дохідність, %', best_pct: -9.6, worst_pct: -9.6,
+         first_seq: 16, last_seq: 16},
+      ],
+      totals: {experiments: 2, journal_records: 24, experiment_runs: 4,
+               negative_runs: 3, experiments_with_negatives: 2, invalid_lines: 0},
+      invalid_lines: 0,
+    } as never);
+    await renderApp();
+    expect(mockedApi.predictionsExperiments).toHaveBeenCalled();
+    expect(container.textContent).toContain('Реєстр експериментів');
+    expect(container.textContent).toContain('негативних прогонів: 3 у 2 експеримент(ах)');
+    expect(container.textContent).toContain('Оцінка моделі · ZILUSDT');
+    expect(container.textContent).toContain('точність, % 53.7');
+    expect(container.textContent).toContain('дохідність, % -9.6');
+    expect(container.textContent).toContain('✗ 2');
   });
 
   it('shows the model arena with leader verdict (0.1.110)', async () => {

@@ -65,3 +65,100 @@ def test_malformed_record_rejected(tmp_path):
     with pytest.raises(PredictionJournalError, match="серіалізується"):
         store.append({"kind": "baseline_run", "symbol": "BTCUSDT",
                       "interval": "1m", "payload": object()})
+
+
+def test_experiment_registry_groups_runs_and_counts_negatives(tmp_path):
+    # STAT-002 (0.2.12): same experiment twice — one confirmed, one honest
+    # negative; a rule below 50% and a losing backtest are negative too.
+    from backend.app.prediction_journal import build_backtest_record
+
+    store = PredictionJournalStore(tmp_path)
+
+    def baseline(accuracy, verdict):
+        report = {
+            "symbol": "BTCUSDT", "interval": "1m", "mode": "walk_forward",
+            "horizon_bars": 5, "folds_count": 5, "rows_total": 1000,
+            "labeled_rows": 995, "test_rows": 497, "train_majority": "UP",
+            "strategies": {
+                "logistic": {"scored": 497, "correct": 300,
+                             "accuracy_pct": accuracy,
+                             "balanced_accuracy_pct": 55.0, "brier_score": 0.24,
+                             "advantage_verdict": verdict,
+                             "advantage_margin_pct": 2.0},
+                "momentum": {"scored": 497, "correct": 240,
+                             "accuracy_pct": 48.3, "balanced_accuracy_pct": 47.0},
+            },
+        }
+        return build_baseline_record(report, app_version="0.2.12")
+
+    store.append(baseline(60.0, "ADVANTAGE_CONFIRMED"))
+    store.append(baseline(51.0, "ADVANTAGE_NOT_CONFIRMED"))
+    store.append(build_backtest_record({
+        "symbol": "BTCUSDT", "interval": "1m", "strategy": "momentum_walkforward",
+        "model": "logistic", "horizon_bars": 5, "total_return_pct": -9.6,
+        "final_equity": 9039.82, "trades": 61, "wins": 24,
+    }, app_version="0.2.12"))
+    store.append(build_backtest_record({
+        "symbol": "BTCUSDT", "interval": "1m", "strategy": "momentum_walkforward",
+        "model": "logistic", "horizon_bars": 5, "total_return_pct": 11.3,
+        "final_equity": 11130.15, "trades": 63, "wins": 38,
+    }, app_version="0.2.12"))
+
+    registry = store.experiment_registry()
+    by_key = {(r["kind"], r["strategy"]): r for r in registry["experiments"]}
+    logistic = by_key[("baseline_run", "logistic")]
+    assert logistic["runs"] == 2
+    assert logistic["negative_runs"] == 1  # тільки NOT_CONFIRMED
+    assert logistic["best_pct"] == 60.0 and logistic["worst_pct"] == 51.0
+    assert logistic["metric_label"] == "точність, %"
+    momentum = by_key[("baseline_run", "momentum")]
+    assert momentum["runs"] == 2 and momentum["negative_runs"] == 2  # 48.3% < 50%
+    backtest = by_key[("backtest_run", "momentum_walkforward")]
+    assert backtest["runs"] == 2 and backtest["negative_runs"] == 1
+    assert backtest["best_pct"] == 11.3 and backtest["worst_pct"] == -9.6
+    assert backtest["metric_label"] == "дохідність, %"
+
+    totals = registry["totals"]
+    assert totals["experiments"] == 3
+    assert totals["journal_records"] == 4
+    assert totals["experiment_runs"] == 6  # baseline expands per strategy
+    assert totals["negative_runs"] == 4
+    assert totals["experiments_with_negatives"] == 3
+    assert totals["invalid_lines"] == 0
+    # sorted by runs desc, then kind/symbol/strategy
+    assert registry["experiments"][0]["runs"] == 2
+
+
+def test_experiment_registry_empty_journal(tmp_path):
+    registry = PredictionJournalStore(tmp_path).experiment_registry()
+    assert registry["experiments"] == []
+    assert registry["totals"]["experiments"] == 0
+    assert registry["totals"]["journal_records"] == 0
+
+
+def test_experiments_endpoint_via_api(tmp_path, monkeypatch):
+    import asyncio
+
+    from httpx import ASGITransport, AsyncClient
+
+    import backend.app.main as main_module
+    from backend.app.main import app
+
+    store = PredictionJournalStore(tmp_path)
+    store.append(_record())
+    monkeypatch.setenv("SESSION_TOKEN", "test-secret")
+    monkeypatch.setattr(main_module, "_get_prediction_journal", lambda: store)
+
+    async def run():
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            ok = await client.get("/api/predictions/experiments",
+                                  headers={"x-session-token": "test-secret"})
+            anon = await client.get("/api/predictions/experiments")
+            return ok, anon
+
+    ok, anon = asyncio.run(run())
+    assert ok.status_code == 200, ok.text
+    body = ok.json()
+    assert body["totals"]["journal_records"] == 1
+    assert body["totals"]["experiments"] >= 1
+    assert anon.status_code == 401

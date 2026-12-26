@@ -580,6 +580,25 @@ export type ModelArenaReport = {
   models: ModelArenaRow[];
   generated_at?: string;
 };
+// STAT-002 (0.2.12): experiment registry over the whole run journal.
+export type ExperimentRow = {
+  kind: string; symbol: string; interval: string;
+  strategy: string; variant: string;
+  runs: number; negative_runs: number;
+  metric_label: string;
+  best_pct: number | null; worst_pct: number | null;
+  first_seq: number | null; last_seq: number | null;
+};
+export type ExperimentRegistryReport = {
+  experiments: ExperimentRow[];
+  totals: {
+    experiments: number; journal_records: number; experiment_runs: number;
+    negative_runs: number; experiments_with_negatives: number;
+    invalid_lines: number;
+  };
+  invalid_lines: number;
+  generated_at?: string;
+};
 export type LivePredictionsReport = {
   symbol: string;
   interval: string;
@@ -806,6 +825,7 @@ export const api = {
   coinStatistics: () => get<CoinStatistics>('/api/statistics/coins'),
   predictionsList: (limit=100) => get<PredictionListReport>(`/api/predictions/list?limit=${limit}`),
   predictionsArena: () => get<ModelArenaReport>('/api/predictions/arena'),
+  predictionsExperiments: () => get<ExperimentRegistryReport>('/api/predictions/experiments'),
   paperCycleStatus: () => get<PaperCycleStatus>('/api/paper-cycle/status'),
   paperCycleSettings: (settings: PaperCycleSettings) =>
     post<{ settings: PaperCycleSettings; mode: string }>('/api/paper-cycle/settings', settings),

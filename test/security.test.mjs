@@ -166,6 +166,10 @@ test('only documented read-only market API routes pass the Electron allowlist', 
   // PRED-002 (0.1.110): арена моделей — GET без параметрів.
   assert.equal(isAllowedApiRoute('/api/predictions/arena'), true);
   assert.equal(isAllowedApiRoute('/api/predictions/arena', 'POST'), false);
+  // STAT-002 (0.2.12): реєстр експериментів — GET без параметрів, лише цей шлях.
+  assert.equal(isAllowedApiRoute('/api/predictions/experiments'), true);
+  assert.equal(isAllowedApiRoute('/api/predictions/experiments', 'POST'), false);
+  assert.equal(isAllowedApiRoute('/api/predictions/experiments/extra'), false);
   assert.equal(isAllowedPostApiRoute('/api/system/selfcheck'), false);
   assert.equal(isAllowedApiRoute('/api/wallet/status'), true);
 });
