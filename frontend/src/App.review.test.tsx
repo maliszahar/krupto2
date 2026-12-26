@@ -48,6 +48,10 @@ vi.mock('./lib/api', async importOriginal => {
       historyBacktestModel: vi.fn(),
       walletStatus: vi.fn(),
       walletSell: vi.fn(),
+      walletLimitOrders: vi.fn(),
+      walletLimitOrderCreate: vi.fn(),
+      walletLimitOrderCancel: vi.fn(),
+      walletLimitOrdersEvaluate: vi.fn(),
       protectiveStatus: vi.fn(),
     },
   };
@@ -172,6 +176,8 @@ beforeEach(() => {
     symbol: 'PEPEUSDT', price: '0.00001', bid: '0.000009', ask: '0.000011',
     change_24h_pct: '1.5', quote_volume_24h: '1234', status: 'TIME_UNVERIFIED',
   });
+  mockedApi.walletLimitOrders.mockResolvedValue({ orders: [], mode: 'PAPER_ONLY' } as never);
+  mockedApi.walletLimitOrdersEvaluate.mockResolvedValue({ executed: [], failed: [], rejected: [], mode: 'PAPER_ONLY' } as never);
   mockedApi.systemStorage.mockResolvedValue({
     budget_bytes: 8589934592, used_bytes: 2097152, budget_used_pct: 0.0,
     free_bytes: 100000000000, min_free_bytes: 1073741824, reserve_ok: true,
@@ -960,8 +966,8 @@ describe('0.1.62 topbar cleanup, sidebar settings/logs, auto dataset rebuild', (
     await act(async () => { logsButton.click(); });
     const area = container.querySelector<HTMLTextAreaElement>('.logs-text')!;
     expect(area).toBeTruthy();
-    expect(area.value).toContain('Версія: 0.4.0');
-    expect(container.querySelector('footer.footer')?.textContent).toContain('0.4.0'); // футер без застарілої 0.1.47
+    expect(area.value).toContain('Версія: 0.5.0');
+    expect(container.querySelector('footer.footer')?.textContent).toContain('0.5.0'); // футер без застарілої 0.1.47
     expect(area.value).toContain('Самоперевірка:');
     const copyButton = [...container.querySelectorAll<HTMLButtonElement>('button')]
       .find(button => button.textContent?.includes('Копіювати діагностику'))!;

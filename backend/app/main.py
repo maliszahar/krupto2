@@ -114,6 +114,10 @@ from .dataset import DatasetError, DatasetStore
 from .parquet_store import ParquetError, ParquetStore
 from .selfcheck import build_selfcheck
 from .storage import perform_cleanup, storage_report
+from .limit_orders import (CANCELLED as LIMIT_CANCELLED, FILLED as LIMIT_FILLED,
+                           PLACED as LIMIT_PLACED, REJECTED as LIMIT_REJECTED,
+                           LimitOrderError, LimitOrderStore, limit_order_payload,
+                           new_limit_order)
 from .protective import ProtectiveError, ProtectiveOrder, ProtectiveStore, new_order, position_risk_usdt
 from .risk import (RiskConfig, RiskError, RiskStore, daily_loss_fraction, drawdown_fraction,
                    evaluate_entry, pearson_correlation)
@@ -162,6 +166,9 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     # AUD-01: SL/TP оцінюються backend-циклом незалежно від відкритої
     # сторінки інтерфейсу (раніше — лише на сторінці гаманця).
     protective_task = asyncio.create_task(_protective_background_loop())
+    # 0.5.0: лімітні ордери оцінюються тим самим фоновим ритмом (30 с),
+    # лише коли активні ордери стоять (як AUD-01 захисні).
+    limit_task = asyncio.create_task(_limit_background_loop())
     # PRED-002 (0.1.88): фоновий live-цикл для серій, де користувач уже
     # запускав live-прогнози (nested: один прохід на хвилину, без спаму журналу).
     live_task = asyncio.create_task(_live_prediction_loop())
@@ -205,6 +212,11 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
             await protective_task
         except asyncio.CancelledError:
             pass
+        limit_task.cancel()
+        try:
+            await limit_task
+        except asyncio.CancelledError:
+            pass
         parquet_task.cancel()
         try:
             await parquet_task
@@ -219,7 +231,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         await service.client.close()
 
 
-app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.4.0", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.5.0", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
 logger = logging.getLogger(__name__)
 
@@ -290,6 +302,19 @@ def _get_protective_store() -> ProtectiveStore:
             if _protective_store is None:
                 _protective_store = ProtectiveStore(default_data_dir() / "protective.json")
     return _protective_store
+
+
+_limit_store: LimitOrderStore | None = None
+_limit_store_lock = threading.Lock()
+
+
+def _get_limit_store() -> LimitOrderStore:
+    global _limit_store
+    if _limit_store is None:
+        with _limit_store_lock:
+            if _limit_store is None:
+                _limit_store = LimitOrderStore(default_data_dir() / "limit_orders.json")
+    return _limit_store
 
 
 # --- Історія свічок (Stage 07, крок 1) ---
@@ -386,6 +411,14 @@ class WalletSellRequest(BaseModel):
     symbol: str
     quantity: str
     idempotency_key: str
+
+
+class WalletLimitOrderRequest(BaseModel):
+    symbol: str
+    side: str  # BUY | SELL
+    limit_price: str
+    amount_usdt: str | None = None  # BUY spend (fee included)
+    quantity: str | None = None  # SELL base quantity
 
 
 def _simulation_fee_policy() -> FeePolicy:
@@ -2904,6 +2937,7 @@ async def protective_cancel(payload: ProtectiveCancelRequest):
 
 
 _protective_eval_lock = asyncio.Lock()
+_limit_eval_lock = asyncio.Lock()
 
 
 async def _evaluate_protective_now() -> dict:
@@ -3001,6 +3035,219 @@ async def _protective_background_tick() -> None:
 async def _protective_background_loop() -> None:
     while True:
         await _protective_background_tick()
+        await asyncio.sleep(30)
+
+
+# --- Лімітні ордери (0.5.0): стояння, оцінка за свіжими цінами, maker-fill ---
+
+def _limit_venue_kwargs(venue: dict | None) -> dict:
+    if venue is None:
+        return {}
+    return {"quantity_step": venue.get("step_size"),
+            "min_qty": venue.get("min_qty"),
+            "min_notional": venue.get("min_notional")}
+
+
+async def _evaluate_limit_orders_now() -> dict:
+    """One limit-order evaluation pass (route, placement and loop share it).
+
+    Serialized by _limit_eval_lock. A crossed BUY fills at exactly its
+    limit price with the MAKER rate under the buy lock + recovery gate +
+    Stage 06 risk gate (same entry rules as market buys); a crossed SELL
+    fills at its limit price with the MAKER rate, never risk-gated.
+    Transient failures (>=500, fresh-price outages) leave the order
+    PLACED for the next pass; firm blocks (403 risk gate, 409 wallet)
+    reject it honestly with the reason stored on the order.
+    """
+    async with _limit_eval_lock:
+        return await _evaluate_limit_orders_locked()
+
+
+async def _evaluate_limit_orders_locked() -> dict:
+    store = _get_limit_store()
+    try:
+        orders = [order for order in store.list_orders() if order.status == LIMIT_PLACED]
+    except (LimitOrderError, OSError) as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    wallet = _get_wallet()
+    executed: list[dict] = []
+    failed: list[dict] = []
+    rejected: list[dict] = []
+    for order in orders:
+        try:
+            _price, bid, ask = await _fresh_execution_prices(order.symbol, order.side)
+        except HTTPException as exc:
+            failed.append({"id": order.id, "symbol": order.symbol, "detail": str(exc.detail)})
+            continue
+        if not order.crossed(bid, ask):
+            continue
+        key = f"limit-{order.id}"
+        registered = _register_order(
+            key, order.symbol, order.side,
+            amount=str(order.amount_usdt if order.side == "BUY" else order.quantity))
+        registered.execution_mode = "limit-maker"
+        try:
+            venue_kwargs = _limit_venue_kwargs(await _venue_filters(order.symbol))
+            if order.side == "BUY":
+                async with _buy_lock:
+                    _enforce_recovery_gate()
+                    await _enforce_risk_gate(
+                        order.symbol, order.amount_usdt, key, proposed_risk_usdt=None)
+                    _order_transition(registered, OrderState.RISK_CHECKED)
+                    trade_payload = _run_wallet_trade(lambda: wallet.buy_market(
+                        order.symbol, order.amount_usdt, order.limit_price,
+                        _simulation_fee_policy(), key,
+                        request_amount_usdt=order.amount_usdt,
+                        liquidity=Liquidity.MAKER, **venue_kwargs))
+            else:
+                trade_payload = _run_wallet_trade(lambda: wallet.sell_market(
+                    order.symbol, order.quantity, order.limit_price,
+                    _simulation_fee_policy(), key,
+                    liquidity=Liquidity.MAKER, **venue_kwargs))
+        except HTTPException as exc:
+            _order_transition(registered, OrderState.REJECTED, str(exc.detail))
+            if exc.status_code >= 500:
+                failed.append({"id": order.id, "symbol": order.symbol, "detail": str(exc.detail)})
+            else:
+                updated = order.transitioned(LIMIT_REJECTED, reason=str(exc.detail))
+                try:
+                    store.save(updated)
+                except (LimitOrderError, OSError):
+                    failed.append({"id": order.id, "symbol": order.symbol,
+                                   "detail": "Виконання відхилено, але стан ордера не збережено."})
+                    continue
+                rejected.append({"order": limit_order_payload(updated), "detail": str(exc.detail)})
+            continue
+        except (WalletError, OSError) as exc:
+            _order_transition(registered, OrderState.REJECTED, str(exc) or "Помилка гаманця.")
+            failed.append({"id": order.id, "symbol": order.symbol, "detail": str(exc)})
+            continue
+        _order_transition(registered, OrderState.FILLED, "limit-maker")
+        updated = order.transitioned(
+            LIMIT_FILLED, reason="Лімітну ціну досягнуто свіжими котируваннями Binance.",
+            fill_price=order.limit_price,
+            fill_quantity=Decimal(str(trade_payload["quantity"])),
+            fill_key=key)
+        try:
+            store.save(updated)
+        except (LimitOrderError, OSError):
+            # Угода в журналі є (ідемпотентний ключ limit-<id>): наступний
+            # прохід replay-поверне її саму і стан збережеться тоді.
+            failed.append({"id": order.id, "symbol": order.symbol,
+                           "detail": "Угоду виконано, але стан ордера не збережено; повторить наступна оцінка."})
+            continue
+        executed.append({"order": limit_order_payload(updated), "trade": trade_payload})
+    return {"executed": executed, "failed": failed, "rejected": rejected, "mode": "PAPER_ONLY"}
+
+
+@app.post("/api/wallet/limit-orders", status_code=201)
+async def wallet_limit_order_create(payload: WalletLimitOrderRequest):
+    """Place a paper limit order; funds are validated now and again at fill."""
+    symbol = payload.symbol.strip().upper()
+    if not is_usdt_pair(symbol):
+        raise HTTPException(
+            status_code=400,
+            detail=f"Непідтримуваний символ: {payload.symbol!r}. Потрібна USDT-пара у форматі BTCUSDT.")
+    side = payload.side.strip().upper()
+    if side not in ("BUY", "SELL"):
+        raise HTTPException(status_code=422, detail='Сторона має бути "BUY" або "SELL".')
+    limit_price = _parse_trade_amount(payload.limit_price, "Лімітна ціна")
+    wallet = _get_wallet()
+    try:
+        snapshot = wallet.snapshot()
+    except (WalletError, OSError) as exc:
+        raise HTTPException(status_code=503, detail=f"Віртуальний гаманець недоступний: {exc}") from exc
+    if not snapshot.initialized:
+        raise HTTPException(
+            status_code=409,
+            detail="Віртуальний рахунок ще не створено; спочатку задайте початковий баланс.")
+    amount = quantity = None
+    if side == "BUY":
+        if payload.quantity is not None:
+            raise HTTPException(
+                status_code=422, detail="Для купівлі вказуйте amount_usdt, а не quantity.")
+        amount = _parse_trade_amount(payload.amount_usdt, "Сума купівлі")
+        if amount > snapshot.cash:
+            raise HTTPException(
+                status_code=422,
+                detail=f"Недостатньо віртуальних USDT: вільно {format(snapshot.cash, 'f')}, "
+                       f"потрібно {format(amount, 'f')}.")
+    else:
+        if payload.amount_usdt is not None:
+            raise HTTPException(
+                status_code=422, detail="Для продажу вказуйте quantity, а не amount_usdt.")
+        quantity = _parse_trade_amount(payload.quantity, "Кількість для продажу")
+        position = next((p for p in snapshot.positions if p.symbol == symbol), None)
+        if position is None or quantity > position.quantity:
+            raise HTTPException(
+                status_code=422,
+                detail=f"Недостатньо {symbol} на рахунку для цього продажу.")
+    order = new_limit_order(symbol, side, limit_price, amount_usdt=amount, quantity=quantity)
+    try:
+        _get_limit_store().create(order)
+    except (LimitOrderError, OSError) as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    # Ринковий ліміт виконується без очікування фонового циклу; помилка
+    # оцінки ордер не скасовує — він чесно лишається PLACED.
+    try:
+        await _evaluate_limit_orders_now()
+    except Exception:
+        pass
+    try:
+        current = _get_limit_store().get(order.id)
+    except (LimitOrderError, OSError):
+        current = None
+    return limit_order_payload(current or order)
+
+
+@app.get("/api/wallet/limit-orders")
+async def wallet_limit_orders_list():
+    try:
+        orders = _get_limit_store().list_orders()
+    except (LimitOrderError, OSError) as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    return {"orders": [limit_order_payload(order) for order in orders], "mode": "PAPER_ONLY"}
+
+
+# POST, а не DELETE: Electron-міст (window.marketApi) має лише GET/POST.
+@app.post("/api/wallet/limit-orders/{order_id}/cancel")
+async def wallet_limit_order_cancel(order_id: str):
+    store = _get_limit_store()
+    try:
+        order = store.get(order_id)
+    except (LimitOrderError, OSError) as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    if order is None:
+        raise HTTPException(status_code=404, detail=f"Лімітний ордер {order_id!r} не знайдено.")
+    if order.status != LIMIT_PLACED:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Ордер уже не активний (статус {order.status}); скасовувати нічого.")
+    updated = order.transitioned(LIMIT_CANCELLED, reason="Скасовано користувачем.")
+    try:
+        store.save(updated)
+    except (LimitOrderError, OSError) as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    return limit_order_payload(updated)
+
+
+@app.post("/api/wallet/limit-orders/evaluate")
+async def wallet_limit_orders_evaluate():
+    return await _evaluate_limit_orders_now()
+
+
+async def _limit_background_tick() -> None:
+    """One background pass: evaluate only when limit orders stand (0.5.0)."""
+    try:
+        if any(order.status == LIMIT_PLACED for order in _get_limit_store().list_orders()):
+            await _evaluate_limit_orders_now()
+    except Exception:
+        pass
+
+
+async def _limit_background_loop() -> None:
+    while True:
+        await _limit_background_tick()
         await asyncio.sleep(30)
 
 

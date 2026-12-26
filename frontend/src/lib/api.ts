@@ -962,6 +962,21 @@ async function post<T>(path: string, body: unknown): Promise<T> {
   if (!contentType.includes('application/json')) throw new Error('Локальний сервер даних недоступний. Запустіть програму через START.bat.');
   return await response.json() as T;
 }
+// 0.5.0: лімітні ордери гаманця (стояння → maker-виконання за лімітною ціною).
+export type LimitOrder = {
+  id: string; symbol: string; side: string; limit_price: string;
+  amount_usdt: string | null; quantity: string | null;
+  status: string; created_at: string; updated_at: string;
+  fill_price: string | null; fill_quantity: string | null;
+  fill_key: string | null; reason: string; mode: string;
+};
+export type LimitOrdersReport = { orders: LimitOrder[]; mode: string };
+export type LimitOrderEvaluation = {
+  executed: { order: LimitOrder; trade: PaperTradeResult }[];
+  failed: { id: string; symbol: string; detail: string }[];
+  rejected: { order: LimitOrder; detail: string }[];
+  mode: string;
+};
 export const api = {
   health: () => get<{status:string;version:string;trading_mode:string}>('/api/health'),
   systemSelfcheck: () => get<SelfCheckReport>('/api/system/selfcheck'),
@@ -999,6 +1014,12 @@ export const api = {
     }),
   walletSell: (symbol:string, quantity:string, idempotencyKey:string) =>
     post<PaperTradeResult>('/api/wallet/trades/sell', {symbol, quantity, idempotency_key: idempotencyKey}),
+  walletLimitOrders: () => get<LimitOrdersReport>('/api/wallet/limit-orders'),
+  walletLimitOrderCreate: (body: {symbol: string; side: string; limit_price: string; amount_usdt?: string; quantity?: string}) =>
+    post<LimitOrder>('/api/wallet/limit-orders', body),
+  walletLimitOrderCancel: (orderId: string) =>
+    post<LimitOrder>(`/api/wallet/limit-orders/${orderId}/cancel`, {}),
+  walletLimitOrdersEvaluate: () => post<LimitOrderEvaluation>('/api/wallet/limit-orders/evaluate', {}),
   riskStatus: () => get<RiskStatus>('/api/risk/status'),
   riskSettings: (riskPerTradePct:string, dailyLossLimitPct:string, maxDrawdownPct:string, maxPositions:number, minQuoteVolume24h:string, correlationThreshold:string, maxCorrelatedPositions:number) =>
     post<RiskStatus>('/api/risk/settings', {risk_per_trade_pct: riskPerTradePct, daily_loss_limit_pct: dailyLossLimitPct, max_drawdown_pct: maxDrawdownPct, max_positions: maxPositions, min_quote_volume_24h: minQuoteVolume24h, correlation_threshold: correlationThreshold, max_correlated_positions: maxCorrelatedPositions}),

@@ -606,7 +606,8 @@ class SpotPaperWallet:
                    request_amount_usdt: Decimal | None = None,
                    quantity_step: Decimal | None = None,
                    min_qty: Decimal | None = None,
-                   min_notional: Decimal | None = None) -> PaperTradeResult:
+                   min_notional: Decimal | None = None,
+                   liquidity: Liquidity = Liquidity.TAKER) -> PaperTradeResult:
         """Spend up to ``amount_usdt`` (fee included) at an explicit ask price.
 
         ``request_amount_usdt`` (RA-07): the caller-level amount the
@@ -634,7 +635,7 @@ class SpotPaperWallet:
             cash = self._ledger.balance(_CASH_ACCOUNT, "USDT")
             if amount_usdt > cash:
                 raise WalletError("Недостатньо віртуальних USDT на рахунку для цієї купівлі.")
-            rate = fee_policy.rate_for(Liquidity.TAKER)
+            rate = fee_policy.rate_for(liquidity)
             with localcontext() as context:
                 context.prec = 50
                 target_notional = amount_usdt / (Decimal("1") + rate)
@@ -646,7 +647,7 @@ class SpotPaperWallet:
             if quantity <= 0:
                 raise WalletError("Сума купівлі надто мала для цієї ціни.")
             self._check_venue_minimums(symbol, quantity, price, min_qty, min_notional)
-            fill = Fill(quantity, price, Liquidity.TAKER, fee_asset=FeeAsset.QUOTE)
+            fill = Fill(quantity, price, liquidity, fee_asset=FeeAsset.QUOTE)
             fee = calculate_fill_fee(fill, fee_policy)
             notional = fee.quote_notional
             total = notional + fee.fee_quote_equivalent
@@ -674,7 +675,8 @@ class SpotPaperWallet:
                     fee_policy: FeePolicy, idempotency_key: str,
                     quantity_step: Decimal | None = None,
                     min_qty: Decimal | None = None,
-                    min_notional: Decimal | None = None) -> PaperTradeResult:
+                    min_notional: Decimal | None = None,
+                    liquidity: Liquidity = Liquidity.TAKER) -> PaperTradeResult:
         """Sell an exact held ``quantity`` at an explicit bid price."""
         symbol, price, idempotency_key = self._validate_trade_inputs(symbol, price, idempotency_key)
         quantity = self._require_positive_decimal(quantity, "Кількість для продажу")
@@ -704,7 +706,7 @@ class SpotPaperWallet:
             if quantity > holdings:
                 raise WalletError("Недостатньо криптовалюти цієї монети на рахунку для продажу.")
             cost_total = self._ledger.balance(f"ASSET:COST:{symbol}", "USDT")
-            fill = Fill(quantity, price, Liquidity.TAKER, fee_asset=FeeAsset.QUOTE)
+            fill = Fill(quantity, price, liquidity, fee_asset=FeeAsset.QUOTE)
             fee = calculate_fill_fee(fill, fee_policy)
             gross = fee.quote_notional
             fee_usdt = fee.fee_quote_equivalent

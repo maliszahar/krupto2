@@ -32,9 +32,10 @@ _PARQUET_SUFFIX = ".parquet"
 _TMP_MIN_AGE_SECONDS = 600  # 10 хв: свіжі .tmp може писати живий запис
 _SCAN_SUBDIRS = ("", "history", "history_parquet", "datasets")
 PROTECTED_SUBDIRS = ("prediction_journal", "snapshots")
-PROTECTED_FILES = ("paper-ledger.sqlite3", "paper_cycle.json", "order_states.json")
+PROTECTED_FILES = ("paper-ledger.sqlite3", "paper_cycle.json", "order_states.json",
+                   "limit_orders.json")
 PROTECTED_NOTE = (
-    "Гаманець, журнали прогнозів, стан циклу, реєстр ордерів і JSONL-історія "
+    "Гаманець, журнали прогнозів, стан циклу, лімітні ордери, реєстр ордерів і JSONL-історія "
     "очисткою не видаляються ніколи — видаляються лише похідні дані, "
     "які програма перебудує сама."
 )

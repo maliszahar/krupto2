@@ -22,6 +22,10 @@ vi.mock('../lib/api', async importOriginal => {
       protectivePlace: vi.fn(),
       protectiveCancel: vi.fn(),
       protectiveEvaluate: vi.fn(),
+      walletLimitOrders: vi.fn(),
+      walletLimitOrderCreate: vi.fn(),
+      walletLimitOrderCancel: vi.fn(),
+      walletLimitOrdersEvaluate: vi.fn(),
       price: vi.fn(),
     },
   };
@@ -78,6 +82,8 @@ beforeEach(() => {
     }],
   } as never);
   mockedApi.protectiveEvaluate.mockResolvedValue({ executed: [], failed: [], cleaned: [], mode: 'PAPER_ONLY' } as never);
+  mockedApi.walletLimitOrders.mockResolvedValue({ orders: [], mode: 'PAPER_ONLY' } as never);
+  mockedApi.walletLimitOrdersEvaluate.mockResolvedValue({ executed: [], failed: [], rejected: [], mode: 'PAPER_ONLY' } as never);
   mockedApi.protectiveCancel.mockResolvedValue({ symbol: 'BNBUSDT', removed: true, mode: 'PAPER_ONLY' } as never);
   mockedApi.riskStatus.mockResolvedValue(riskFixture as never);
   mockedApi.riskEmergency.mockImplementation(async (action: string) =>
@@ -412,5 +418,54 @@ describe('WalletPanel open positions on top + tiny prices (0.1.49)', () => {
     expect(symbolButton).toBeTruthy();
     await act(async () => { symbolButton.click(); });
     expect(onOpenCoin).toHaveBeenCalledWith('PEPEUSDT');
+  });
+});
+
+
+describe('WalletPanel limit orders (0.5.0)', () => {
+  const placedLimitOrder = {
+    id: 'lim1', symbol: 'BTCUSDT', side: 'BUY', limit_price: '99000',
+    amount_usdt: '100', quantity: null, status: 'PLACED',
+    created_at: '2026-12-24T10:00:00+00:00', updated_at: '2026-12-24T10:00:00+00:00',
+    fill_price: null, fill_quantity: null, fill_key: null, reason: '', mode: 'PAPER_ONLY',
+  };
+  const typeInto = async (selector: string, value: string) => {
+    const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')!.set!;
+    const input = container.querySelector<HTMLInputElement>(selector);
+    expect(input).not.toBeNull();
+    await act(async () => {
+      setter.call(input, value);
+      input!.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+  };
+
+  it('places a limit buy, renders the standing order and cancels it', async () => {
+    mockedApi.walletLimitOrderCreate.mockResolvedValue(placedLimitOrder as never);
+    mockedApi.walletLimitOrders.mockResolvedValue({ orders: [placedLimitOrder], mode: 'PAPER_ONLY' } as never);
+    mockedApi.walletLimitOrderCancel.mockResolvedValue({ ...placedLimitOrder, status: 'CANCELLED', reason: 'Скасовано користувачем.' } as never);
+    await act(async () => { root.render(<WalletPanel />); });
+
+    const kindButton = [...container.querySelectorAll<HTMLButtonElement>('button')]
+      .find(button => button.textContent === 'Лімітний')!;
+    await act(async () => { kindButton.click(); });
+    await typeInto('input[aria-label="Лімітна ціна ордера"]', '99000');
+
+    const submit = [...container.querySelectorAll<HTMLButtonElement>('button')]
+      .find(button => button.textContent === 'Поставити лімітний')!;
+    await act(async () => { submit.click(); });
+
+    expect(mockedApi.walletLimitOrderCreate).toHaveBeenCalledWith({
+      symbol: 'BTCUSDT', side: 'BUY', limit_price: '99000', amount_usdt: '100',
+    });
+    expect(mockedApi.walletBuy).not.toHaveBeenCalled();
+    expect(container.textContent).toContain('Лімітний ордер стоїть');
+    expect(container.textContent).toContain('Лімітні ордери (віртуально)');
+    expect(container.textContent).toContain('PLACED');
+
+    const cancelButton = [...container.querySelectorAll<HTMLButtonElement>('button')]
+      .find(button => button.textContent === 'Скасувати')!;
+    await act(async () => { cancelButton.click(); });
+    expect(mockedApi.walletLimitOrderCancel).toHaveBeenCalledWith('lim1');
+    expect(container.textContent).toContain('Лімітний ордер скасовано.');
   });
 });

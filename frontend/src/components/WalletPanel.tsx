@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertCircle, CheckCircle2, RefreshCw, ShieldCheck, Wallet } from 'lucide-react';
-import { api, fmt, type EnvironmentsReport, type WalletOrdersReport, type PaperCycleStatus, type Price, type ProtectiveOrderInfo, type RecoveryStatus, type RiskCloseAllResult, type RiskStatus, type WalletSnapshotItem, type WalletStatus } from '../lib/api';
+import { api, fmt, type EnvironmentsReport, type WalletOrdersReport, type PaperCycleStatus, type Price, type LimitOrder, type ProtectiveOrderInfo, type RecoveryStatus, type RiskCloseAllResult, type RiskStatus, type WalletSnapshotItem, type WalletStatus } from '../lib/api';
 import { fmtPrice, freshnessLabel } from '../lib/presentation';
 
 const AMOUNT_PATTERN = /^\d+(\.\d+)?$/;
@@ -373,6 +373,11 @@ export function WalletPanel({symbols, activeSymbol, onTradeSymbolChange, onOpenC
     if (isTradeSymbol(next)) onTradeSymbolChange?.(next);
   };
   const [tradeAmount, setTradeAmount] = useState('100');
+  const [orderKind, setOrderKind] = useState<'market' | 'limit'>('market');
+  const [limitPrice, setLimitPrice] = useState('');
+  const [limitOrders, setLimitOrders] = useState<LimitOrder[]>([]);
+  const [limitBusy, setLimitBusy] = useState(false);
+  const [limitNote, setLimitNote] = useState<string | null>(null);
   const [prices, setPrices] = useState<Record<string, Price>>({});
   const [tradeBusy, setTradeBusy] = useState(false);
   const [tradeError, setTradeError] = useState<string | null>(null);
@@ -456,6 +461,36 @@ export function WalletPanel({symbols, activeSymbol, onTradeSymbolChange, onOpenC
     }
   }, []);
 
+  const loadLimitOrders = useCallback(async () => {
+    try { setLimitOrders((await api.walletLimitOrders()).orders); }
+    catch { /* список лишається попереднім; backend-цикл повторить */ }
+  }, []);
+
+  const evaluateLimitOrders = async () => {
+    setLimitBusy(true);
+    try {
+      const report = await api.walletLimitOrdersEvaluate();
+      setLimitNote(report.executed.length > 0
+        ? `Виконано лімітних ордерів: ${report.executed.length} (за лімітною ціною, комісія maker).`
+        : 'Жоден лімітний ордер не перетнув межу зараз.');
+      setStatus(await api.walletStatus());
+      void loadPrices(); void loadRisk(); void loadLimitOrders();
+    } catch (cause) {
+      setLimitNote(errorText(cause, 'Не вдалося перевірити лімітні ордери.'));
+    } finally { setLimitBusy(false); }
+  };
+
+  const cancelLimitOrder = async (orderId: string) => {
+    setLimitBusy(true);
+    try {
+      await api.walletLimitOrderCancel(orderId);
+      setLimitNote('Лімітний ордер скасовано.');
+      void loadLimitOrders();
+    } catch (cause) {
+      setLimitNote(errorText(cause, 'Не вдалося скасувати лімітний ордер.'));
+    } finally { setLimitBusy(false); }
+  };
+
   // SL/TP спрацювання: перевірка при відкритті сторінки гаманця та кожні 30 с,
   // доки ця сторінка відкрита. Виконання — тільки на backend за свіжим Bid.
   const evaluateProtective = useCallback(async () => {
@@ -486,7 +521,9 @@ export function WalletPanel({symbols, activeSymbol, onTradeSymbolChange, onOpenC
   useEffect(() => {
     void loadProtective();
     void evaluateProtective();
+    void loadLimitOrders();
     const timer = window.setInterval(() => {
+      void loadLimitOrders();
       if (ordersRef.current.length > 0) void evaluateProtective();
     }, 30000);
     return () => window.clearInterval(timer);
@@ -574,6 +611,36 @@ export function WalletPanel({symbols, activeSymbol, onTradeSymbolChange, onOpenC
     return () => { cancelled = true; };
   }, [status?.positions, prices]);
 
+  const executeLimitOrder = async (symbol: string, value: string) => {
+    const price = normalizeAmount(limitPrice);
+    if (!AMOUNT_PATTERN.test(price) || !(Number(price) > 0)) {
+      setTradeError('Лімітна ціна має бути додатним числом, наприклад 99000.');
+      return;
+    }
+    setTradeBusy(true);
+    setTradeError(null);
+    setTradeResult(null);
+    try {
+      const order = await api.walletLimitOrderCreate({
+        symbol, side, limit_price: price,
+        ...(side === 'BUY' ? {amount_usdt: value} : {quantity: value}),
+      });
+      setLimitPrice('');
+      setTradeResult(order.status === 'FILLED'
+        ? `Лімітний ордер виконано одразу за ${fmtPrice(order.limit_price)}: ${order.side === 'BUY' ? 'куплено' : 'продано'} ${order.fill_quantity ?? '—'} ${order.symbol}.`
+        : `Лімітний ордер стоїть: ${order.side === 'BUY' ? 'купівля' : 'продаж'} ${order.symbol} за ${fmtPrice(order.limit_price)}; виконається, коли ринок перетне межу (фонова перевірка кожні ~30 с і кнопка «Перевірити виконання» нижче).`);
+      setStatus(await api.walletStatus());
+      void loadPrices();
+      void loadRisk();
+      void loadProtective();
+      void loadLimitOrders();
+    } catch (cause) {
+      setTradeError(errorText(cause, 'Не вдалося поставити лімітний ордер.'));
+    } finally {
+      setTradeBusy(false);
+    }
+  };
+
   const executeTrade = async () => {
     const value = normalizeAmount(tradeAmount);
     if (!AMOUNT_PATTERN.test(value) || !(Number(value) > 0)) {
@@ -603,6 +670,10 @@ export function WalletPanel({symbols, activeSymbol, onTradeSymbolChange, onOpenC
         setTradeError('Стоп-лос і тейк-профіт мають бути додатними числами, наприклад 99500 і 102000, або порожніми.');
         return;
       }
+    }
+    if (orderKind === 'limit') {
+      await executeLimitOrder(symbol, value);
+      return;
     }
     if (side === 'SELL') {
       await executeSellAll(symbol, value);
@@ -987,6 +1058,10 @@ export function WalletPanel({symbols, activeSymbol, onTradeSymbolChange, onOpenC
                 <button type="button" className={side === 'BUY' ? 'active buy' : ''} onClick={() => setSide('BUY')}>Купити</button>
                 <button type="button" className={side === 'SELL' ? 'active sell' : ''} onClick={() => setSide('SELL')}>Продати</button>
               </div>
+              <div className="wallet-side-toggle" role="group" aria-label="Тип ордера">
+                <button type="button" className={orderKind === 'market' ? 'active' : ''} onClick={() => setOrderKind('market')}>Ринковий</button>
+                <button type="button" className={orderKind === 'limit' ? 'active' : ''} onClick={() => setOrderKind('limit')}>Лімітний</button>
+              </div>
               <label className="wallet-trade-field">
                 <span>Монета</span>
                 <input type="text" list="wallet-trade-symbols" value={tradeSymbol} onChange={event => setTradeSymbol(event.target.value.toUpperCase())}
@@ -1011,7 +1086,21 @@ export function WalletPanel({symbols, activeSymbol, onTradeSymbolChange, onOpenC
                 />
               </label>
             </div>
-            {side === 'BUY' && (
+            {orderKind === 'limit' && (
+              <div className="wallet-trade-row">
+                <label className="wallet-trade-field">
+                  <span>Лімітна ціна (за 1 монету, USDT)</span>
+                  <input type="text" inputMode="decimal" value={limitPrice} onChange={event => setLimitPrice(event.target.value)} aria-label="Лімітна ціна ордера" placeholder="напр. 99000"/>
+                </label>
+                <p className="wallet-price-hint">
+                  Купівля виконається, коли свіжий Ask ≤ вашої ціни; продаж — коли свіжий Bid ≥ ціни.
+                  Виконання — саме за вашою ціною, комісія maker. Перевірка — одразу при постановці,
+                  далі у фоні кожні ~30 с і кнопкою «Перевірити виконання» у списку ордерів нижче.
+                  SL/TP привʼязуються лише до ринкової купівлі.
+                </p>
+              </div>
+            )}
+            {side === 'BUY' && orderKind === 'market' && (
               <>
                 <div className="wallet-trade-row">
                   <label className="wallet-trade-field">
@@ -1073,9 +1162,11 @@ export function WalletPanel({symbols, activeSymbol, onTradeSymbolChange, onOpenC
               </p>
             )}
             <button type="button" className="wallet-create-btn" onClick={() => void executeTrade()} disabled={tradeBusy}>
-              {tradeBusy ? 'Виконуємо…' : side === 'BUY' ? 'Купити віртуально' : 'Продати віртуально'}
+              {tradeBusy ? (orderKind === 'limit' ? 'Ставимо…' : 'Виконуємо…')
+                : orderKind === 'limit' ? 'Поставити лімітний'
+                : side === 'BUY' ? 'Купити віртуально' : 'Продати віртуально'}
             </button>
-            {side === 'SELL' && selectedPosition && (
+            {side === 'SELL' && orderKind === 'market' && selectedPosition && (
               <button
                 type="button"
                 className="wallet-sell-all-btn"
@@ -1094,6 +1185,33 @@ export function WalletPanel({symbols, activeSymbol, onTradeSymbolChange, onOpenC
             {tradeError && (
               <p className="wallet-trade-error">{tradeError}</p>
             )}
+          </div>
+
+          <div className="wallet-trade">
+            <h3>Лімітні ордери (віртуально)</h3>
+            <p className="wallet-note">
+              Ордери стоять до перетину ринку з лімітною ціною; виконання — за свіжими котируваннями
+              Binance, саме за вашою ціною, комісія maker. Активний ордер можна скасувати.
+            </p>
+            <div className="wallet-trade-row">
+              <button type="button" disabled={limitBusy} onClick={() => void evaluateLimitOrders()}>Перевірити виконання</button>
+              <button type="button" disabled={limitBusy} onClick={() => void loadLimitOrders()}>Оновити список</button>
+            </div>
+            {limitOrders.length === 0 && <p className="wallet-note">Лімітних ордерів ще немає.</p>}
+            {limitOrders.map(order => (
+              <p key={order.id} className="wallet-note">
+                {order.side === 'BUY' ? 'Купівля' : 'Продаж'} {order.symbol} за {fmtPrice(order.limit_price)}
+                {order.amount_usdt ? ` · ${fmt(order.amount_usdt, 2)} USDT` : ''}
+                {order.quantity ? ` · ${fmt(order.quantity, 8)} ${order.symbol.replace('USDT', '')}` : ''}
+                {' · '}<b>{order.status}</b>
+                {order.status === 'FILLED' && order.fill_quantity ? ` · виконано ${fmt(order.fill_quantity, 8)}` : ''}
+                {order.reason ? ` · ${order.reason}` : ''}
+                {order.status === 'PLACED' && (
+                  <> <button type="button" disabled={limitBusy} onClick={() => void cancelLimitOrder(order.id)}>Скасувати</button></>
+                )}
+              </p>
+            ))}
+            {limitNote && <p className="wallet-result">{limitNote}</p>}
           </div>
 
           {riskError && (
