@@ -70,7 +70,7 @@
 | ML-004 | P0 / 11–12 | Модель навчена і статус «перевагу не підтверджено» можливий | IN_PROGRESS | | 0.1.96: advantage_verdict у logistic/forest (split+walk-forward): CONFIRMED лише при accuracy строго > majority І Brier < 0.25; margin у п.п.; поля в журналі PRED-001 та нотах UI |
 | CAL-001 | P0 / 12 | Brier/log-loss/reliability та калібрування тільки поза train | NOT_STARTED | — |
 | STAT-002 | P0 / 12 | Експериментальний реєстр з негативними результатами | NOT_STARTED | — |
-| STAT-003 | P0 / 12 | Вибірковість/multiple testing/CI/незалежний тест враховані | NOT_STARTED | — |
+| STAT-003 | P0 / 12 | Вибірковість/multiple testing/CI/незалежний тест враховані | IN_PROGRESS | 0.1.108: Wilson 95% довірчий інтервал точності (`backend/app/stats_math.py`) у per-symbol статистиці PRED-002, підсумках списку «Прогнози» та STAT-001 (монети + загалом), показ в UI; облік вибірковості/multiple testing — попереду |
 | SCAN-001 | P0 / 14–15 | Scanner не створює сигналів із випадкових/макетних цін | IN_PROGRESS | 0.1.92: ядро сканера — зміна ціни за ЗАКРИТИМИ свічками (1h/7d/30d) по всьому універсу Binance (`/api/market/scanner`), кнопки періодів в огляді та сторінка «Сканер монет»; сигналу сканер не створює |
 | SCAN-002 | P1 / 15 | Opportunity Score окремий від ймовірності та hard gates | DEFERRED | — |
 | AI-001 | P0 / 14 | Пояснення сигналу лише з реальних ознак/правил | IN_PROGRESS | | 0.1.96: latest_explanation у live-звітах — top-3 внески ознак у logit навченої logistic-моделі (weight×standardized); константна модель → null; сегмент у live-нотах UI |
@@ -118,5 +118,5 @@
 Підсумок нижче генерується та перевіряється `scripts/check_requirements.py`; не редагуйте його вручну.
 
 <!-- generated-requirements-summary:start -->
-**Згенеровано перевіркою:** 101 унікальних ID. IMPLEMENTED 16; TESTED 31; IN_PROGRESS 18; NOT_STARTED 12; DEFERRED 20; BLOCKED 2; VERIFIED 2.
+**Згенеровано перевіркою:** 101 унікальних ID. IMPLEMENTED 16; TESTED 31; IN_PROGRESS 19; NOT_STARTED 11; DEFERRED 20; BLOCKED 2; VERIFIED 2.
 <!-- generated-requirements-summary:end -->

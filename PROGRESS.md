@@ -23,6 +23,10 @@
 - `npm run typecheck`, `npm run build`, syntax checks; живий backend у sandbox: health 200, без токена 401, ціни без доступу до Binance — чесний DISCONNECTED/UNAVAILABLE.
 - Binance live, Electron binary/runtime, Windows GUI та installer не перевірені.
 
+## 0.1.108 — STAT-003: довірчий інтервал точності (Wilson 95%)
+
+- `backend/app/stats_math.py::wilson_ci95_pct(correct, scored)` — інтервал у відсотках (1 десяткова), None без оцінених прогнозів. Підключено в `prediction_log.per_symbol_stats` / `recent_predictions` totals і в `coin_stats` (по монетах + загальний підсумок); інтерфейс показує «95% ДІ x–y%» у підсумках «Прогнозів» і «Статистики монет» та в підказці комірки точності монети.
+
 ## 0.1.107 — BACKTEST-002: відтворювані бектести
 
 - Журнал прогонів бектестів зберігає `data_sha256`/`source_sha256` (маніфест Parquet); ноти бектестів показують короткий відбиток даних (# + 8 символів); підсумок «Останній бектест» у статистиці монет містить відбиток у підказці. Event-clock не змінився (сигнал на закритті → угода за відкриттям наступної; свічки лише закриті). Детермінізм зафіксовано rerun-тестами (правило + forest).

@@ -35,6 +35,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .prediction_journal import _canonical, _fingerprint
+from .stats_math import wilson_ci95_pct
 
 PREDICTION_LOG_VERSION = "per-bar-predictions-v2"
 MODEL_VERSION = "logistic-stdlib-v1"
@@ -324,6 +325,8 @@ class PredictionLogStore:
             scored = entry["scored"]
             entry["accuracy_pct"] = round(100.0 * entry["correct"] / scored, 2) if scored else None
             entry["brier"] = round(entry.pop("brier_sum") / scored, 4) if scored else None
+            # STAT-003 (0.1.108): точність без довірчого інтервалу — неповна цифра.
+            entry["accuracy_ci95"] = wilson_ci95_pct(entry["correct"], scored)
         return stats
 
     def latest_predictions(self) -> dict[tuple[str, str, int], dict]:
@@ -430,6 +433,7 @@ class PredictionLogStore:
                 "correct": totals["correct"],
                 "accuracy_pct": (round(100.0 * totals["correct"] / scored, 2)
                                  if scored else None),
+                "accuracy_ci95": wilson_ci95_pct(totals["correct"], scored),
                 "brier": round(totals["brier_sum"] / scored, 4) if scored else None,
             },
             "invalid_lines": invalid,

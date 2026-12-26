@@ -54,6 +54,7 @@ export type CoinStatRow = {
   scored: number;
   correct: number;
   accuracy_pct: number | null;
+  accuracy_ci95?: [number, number] | null;
   brier: number | null;
   pending: number;
   journal_runs: number;
@@ -86,7 +87,8 @@ export type PredictionListReport = {
   predictions: PredictionListItem[];
   totals: {
     count: number; pending: number; resolved: number; scored: number;
-    correct: number; accuracy_pct: number | null; brier: number | null;
+    correct: number; accuracy_pct: number | null;
+    accuracy_ci95?: [number, number] | null; brier: number | null;
   };
   invalid_lines: number;
 };
@@ -95,7 +97,8 @@ export type CoinStatistics = {
   totals: {
     coins_with_data: number; candles: number; parquet_rows: number;
     predictions: number; resolved: number; scored: number; correct: number;
-    accuracy_pct: number | null; pending: number; journal_runs: number;
+    accuracy_pct: number | null; accuracy_ci95?: [number, number] | null;
+    pending: number; journal_runs: number;
   };
   invalid_lines: { predictions?: number; journal?: number };
   generated_at: string;

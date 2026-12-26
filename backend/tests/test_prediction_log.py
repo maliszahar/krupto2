@@ -173,6 +173,7 @@ def test_recent_predictions_merges_resolutions_and_totals(tmp_path):
     assert totals["scored"] == 2
     assert totals["correct"] == 1
     assert totals["accuracy_pct"] == 50.0
+    assert totals["accuracy_ci95"] == [9.5, 90.5]
     # ((0.7-1)^2 + (0.6-0)^2) / 2 = 0.225
     assert totals["brier"] == 0.225
     assert report["invalid_lines"] == 0

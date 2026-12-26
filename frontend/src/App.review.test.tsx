@@ -850,8 +850,8 @@ describe('0.1.62 topbar cleanup, sidebar settings/logs, auto dataset rebuild', (
     await act(async () => { logsButton.click(); });
     const area = container.querySelector<HTMLTextAreaElement>('.logs-text')!;
     expect(area).toBeTruthy();
-    expect(area.value).toContain('Версія: 0.1.107');
-    expect(container.querySelector('footer.footer')?.textContent).toContain('0.1.107'); // футер без застарілої 0.1.47
+    expect(area.value).toContain('Версія: 0.1.108');
+    expect(container.querySelector('footer.footer')?.textContent).toContain('0.1.108'); // футер без застарілої 0.1.47
     expect(area.value).toContain('Самоперевірка:');
     const copyButton = [...container.querySelectorAll<HTMLButtonElement>('button')]
       .find(button => button.textContent?.includes('Копіювати діагностику'))!;
@@ -1745,7 +1745,7 @@ describe('0.1.93 coin statistics page (STAT-001)', () => {
       coins: [{
         symbol: 'ZILUSDT', candles: 884431, parquet_rows: 883821,
         predictions: 463, resolved: 458, scored: 458, correct: 243,
-        accuracy_pct: 53.06, brier: 0.2515, pending: 5, journal_runs: 6,
+        accuracy_pct: 53.06, accuracy_ci95: [48.5, 57.6], brier: 0.2515, pending: 5, journal_runs: 6,
         last_backtest: {seq: 12, strategy: 'rsi_rule', total_return_pct: 3.5,
           buy_hold_return_pct: 5.0, fees_paid: 70.0, max_drawdown_pct: 12.0,
           exposure_pct: 40.0},
@@ -1753,7 +1753,7 @@ describe('0.1.93 coin statistics page (STAT-001)', () => {
       totals: {
         coins_with_data: 1, candles: 884431, parquet_rows: 883821,
         predictions: 463, resolved: 458, scored: 458, correct: 243,
-        accuracy_pct: 53.06, pending: 5, journal_runs: 6,
+        accuracy_pct: 53.06, accuracy_ci95: [48.5, 57.6], pending: 5, journal_runs: 6,
       },
       invalid_lines: { predictions: 0, journal: 0 },
       generated_at: new Date().toISOString(),
@@ -1761,6 +1761,8 @@ describe('0.1.93 coin statistics page (STAT-001)', () => {
     await renderApp();
     expect(mockedApi.coinStatistics).toHaveBeenCalled();
     expect(container.textContent).toContain('Монет із даними: 1');
+    // STAT-003 (0.1.108): загальний підсумок показує 95% ДІ точності.
+    expect(container.textContent).toContain('95% ДІ 48.5–57.6%');
     expect(container.textContent).toContain('53.06%');
     expect(container.textContent).toContain('0.2515');
     // 0.1.105: останній бектест монети з журналу видно в тій самій таблиці.
@@ -1814,7 +1816,7 @@ describe('0.1.106 forecasts page (PRED-002 list)', () => {
        actual_direction: 'UP', correct: false, resolved: true},
     ],
     totals: {count: 811, pending: 10, resolved: 801, scored: 796, correct: 640,
-      accuracy_pct: 80.4, brier: 0.144},
+      accuracy_pct: 80.4, accuracy_ci95: [77.5, 83.0], brier: 0.144},
     invalid_lines: 0,
   };
 
@@ -1826,6 +1828,8 @@ describe('0.1.106 forecasts page (PRED-002 list)', () => {
     await renderApp();
     expect(mockedApi.predictionsList).toHaveBeenCalledWith(100);
     expect(container.textContent).toContain('Прогнозів у журналі: 811');
+    // STAT-003 (0.1.108): підсумок показує 95% довірчий інтервал точності.
+    expect(container.textContent).toContain('95% ДІ 77.5–83.0%');
     expect(container.textContent).toContain('○ очікує');
     expect(container.textContent).toContain('✓ влучив');
     expect(container.textContent).toContain('✗ промах');

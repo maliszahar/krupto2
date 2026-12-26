@@ -13,6 +13,8 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any
 
+from .stats_math import wilson_ci95_pct
+
 
 def _positive_int(value: Any) -> int:
     if isinstance(value, bool):
@@ -61,14 +63,18 @@ def build_coin_statistics(*, history_status: dict, parquet_status: dict,
     coins = []
     for symbol in symbols:
         predicted = prediction_stats.get(symbol) or {}
+        scored_coin = _positive_int(predicted.get("scored"))
+        correct_coin = _positive_int(predicted.get("correct"))
         coins.append({
             "symbol": symbol,
             "candles": candles.get(symbol, 0),
             "parquet_rows": parquet_rows.get(symbol, 0),
             "predictions": _positive_int(predicted.get("predictions")),
             "resolved": _positive_int(predicted.get("resolved")),
-            "scored": _positive_int(predicted.get("scored")),
-            "correct": _positive_int(predicted.get("correct")),
+            "scored": scored_coin,
+            "correct": correct_coin,
+            # STAT-003 (0.1.108): 95% ДІ точності по монеті (None без оцінених).
+            "accuracy_ci95": wilson_ci95_pct(correct_coin, scored_coin),
             "accuracy_pct": predicted.get("accuracy_pct"),
             "brier": predicted.get("brier"),
             "pending": _positive_int(predicted.get("pending")),
@@ -88,6 +94,7 @@ def build_coin_statistics(*, history_status: dict, parquet_status: dict,
         "scored": scored,
         "correct": correct,
         "accuracy_pct": round(100.0 * correct / scored, 2) if scored else None,
+        "accuracy_ci95": wilson_ci95_pct(correct, scored),
         "pending": sum(coin["pending"] for coin in coins),
         "journal_runs": sum(coin["journal_runs"] for coin in coins),
     }

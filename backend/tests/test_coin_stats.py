@@ -10,6 +10,18 @@ import pytest
 from httpx import ASGITransport, AsyncClient
 
 from backend.app.coin_stats import build_coin_statistics
+from backend.app.stats_math import wilson_ci95_pct
+
+
+def test_wilson_ci95_known_values():
+    # STAT-003 (0.1.108): контрольні значення інтервалу Вілсона.
+    assert wilson_ci95_pct(213, 258) == [77.5, 86.7]  # LAZIO: 50% далеко поза
+    assert wilson_ci95_pct(243, 458) == [48.5, 57.6]  # ZIL: 50% усередині
+    assert wilson_ci95_pct(1, 2) == [9.5, 90.5]
+    assert wilson_ci95_pct(0, 10) == [0.0, 27.8]
+    assert wilson_ci95_pct(99, 99) == [96.3, 100.0]
+    assert wilson_ci95_pct(0, 0) is None
+    assert wilson_ci95_pct(5, -1) is None
 from backend.app.history import HistoryStore
 from backend.app.main import app
 from backend.app.parquet_store import ParquetStore
@@ -60,6 +72,7 @@ def test_per_symbol_stats_scores_only_real_outcomes(tmp_path):
     assert btc["correct"] == 1
     assert btc["pending"] == 1
     assert btc["accuracy_pct"] == 50.0
+    assert btc["accuracy_ci95"] == [9.5, 90.5]  # 1/2: майже ніякої впевненості
     # ((0.8-1)^2 + (0.6-0)^2) / 2 = 0.2
     assert btc["brier"] == 0.2
 
@@ -68,6 +81,7 @@ def test_per_symbol_stats_scores_only_real_outcomes(tmp_path):
     assert eth["pending"] == 1
     assert eth["accuracy_pct"] is None
     assert eth["brier"] is None
+    assert eth["accuracy_ci95"] is None
 
 
 def test_journal_per_symbol_runs_counts_whole_journal(tmp_path):
@@ -153,6 +167,10 @@ def test_build_coin_statistics_composes_and_sorts():
     assert btc["candles"] == 100
     assert btc["parquet_rows"] == 90
     assert btc["journal_runs"] == 3
+    # STAT-003: DOGE 99/99 — інтервал [96.3, 100.0]; загальний теж присутній.
+    assert report["coins"][0]["accuracy_ci95"] == [96.3, 100.0]
+    assert report["totals"]["accuracy_ci95"] is not None
+    assert len(report["totals"]["accuracy_ci95"]) == 2
     assert report["totals"]["coins_with_data"] == 3
     assert report["totals"]["candles"] == 150
     assert report["totals"]["predictions"] == 109
