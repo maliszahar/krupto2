@@ -83,13 +83,19 @@ export type PredictionListItem = {
   model_version?: string | null;
   recorded_at?: string;
 };
+export type ReliabilityBin = {
+  bin: number; low_pct: number; high_pct: number; count: number;
+  predicted_pct: number | null; actual_pct: number | null;
+};
 export type PredictionListReport = {
   predictions: PredictionListItem[];
   totals: {
     count: number; pending: number; resolved: number; scored: number;
     correct: number; accuracy_pct: number | null;
     accuracy_ci95?: [number, number] | null; brier: number | null;
+    log_loss?: number | null;
   };
+  reliability?: ReliabilityBin[];
   invalid_lines: number;
 };
 export type CoinStatistics = {

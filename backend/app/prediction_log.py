@@ -29,6 +29,7 @@ signal.
 from __future__ import annotations
 
 import json
+import math
 import os
 import threading
 from datetime import datetime, timezone
@@ -376,7 +377,10 @@ class PredictionLogStore:
             if record.get("kind") == "resolution":
                 resolutions[record["prediction_record_id"]] = record
         totals = {"count": 0, "pending": 0, "resolved": 0, "scored": 0,
-                  "correct": 0, "brier_sum": 0.0}
+                  "correct": 0, "brier_sum": 0.0, "log_loss_sum": 0.0}
+        # CAL-001 (0.1.109): reliability bins over SCORED predictions only —
+        # what the model said vs how often price really rose, out of sample.
+        bins = [{"count": 0, "predicted_sum": 0.0, "up_count": 0} for _ in range(10)]
         indexed_rows: list[tuple[int, dict]] = []
         for position, record in enumerate(records):
             if not self._is_prediction(record):
@@ -396,6 +400,15 @@ class PredictionLogStore:
                     probability = float(record.get("predicted_probability_up") or 0.0)
                     totals["brier_sum"] += (
                         probability - (1.0 if actual == "UP" else 0.0)) ** 2
+                    clipped = min(max(probability, 1e-15), 1.0 - 1e-15)
+                    totals["log_loss_sum"] += -(
+                        math.log(clipped) if actual == "UP"
+                        else math.log(1.0 - clipped))
+                    bin_index = min(9, max(0, int(probability * 10)))
+                    bins[bin_index]["count"] += 1
+                    bins[bin_index]["predicted_sum"] += probability
+                    if actual == "UP":
+                        bins[bin_index]["up_count"] += 1
             else:
                 totals["pending"] += 1
             indexed_rows.append((position, {
@@ -435,7 +448,22 @@ class PredictionLogStore:
                                  if scored else None),
                 "accuracy_ci95": wilson_ci95_pct(totals["correct"], scored),
                 "brier": round(totals["brier_sum"] / scored, 4) if scored else None,
+                "log_loss": (round(totals["log_loss_sum"] / scored, 4)
+                             if scored else None),
             },
+            "reliability": [
+                {
+                    "bin": index,
+                    "low_pct": index * 10,
+                    "high_pct": (index + 1) * 10,
+                    "count": bucket["count"],
+                    "predicted_pct": (round(100.0 * bucket["predicted_sum"] / bucket["count"], 1)
+                                      if bucket["count"] else None),
+                    "actual_pct": (round(100.0 * bucket["up_count"] / bucket["count"], 1)
+                                   if bucket["count"] else None),
+                }
+                for index, bucket in enumerate(bins)
+            ],
             "invalid_lines": invalid,
         }
 

@@ -68,7 +68,7 @@
 | ML-002 | P0 / 11–12 | Chronological Walk-Forward, purging/embargo, no leakage | TESTED | `backend/app/baselines.py::evaluate_columns(folds>=1)` (0.1.42): expanding window, ембарго=horizon перед кожним фолдом, пул і пофолдні метрики, більшість/модель перераховуються без тестових даних. Triple-barrier мітки як розмітка — LABEL-001 (0.1.77 core, 0.1.78 у маніфесті датасету, 0.1.81 журнал прогонів PRED-001 core, IN_PROGRESS) |
 | ML-003 | P0 / 11–12 | Baseline і прості моделі виміряні до складних ML | TESTED | `backend/app/baselines.py` (0.1.41): always_up/majority/momentum/mean_reversion/rsi_rule на причинних ознаках DATA-005, хронологічний спліт+ембарго, accuracy/balanced/confusion; API + кнопка «Бейзлайн». Event-backtester (BACKTEST-001) і walk-forward (ML-002) окремо попереду |
 | ML-004 | P0 / 11–12 | Модель навчена і статус «перевагу не підтверджено» можливий | IN_PROGRESS | | 0.1.96: advantage_verdict у logistic/forest (split+walk-forward): CONFIRMED лише при accuracy строго > majority І Brier < 0.25; margin у п.п.; поля в журналі PRED-001 та нотах UI |
-| CAL-001 | P0 / 12 | Brier/log-loss/reliability та калібрування тільки поза train | NOT_STARTED | — |
+| CAL-001 | P0 / 12 | Brier/log-loss/reliability та калібрування тільки поза train | IN_PROGRESS | 0.1.109: reliability-біни (10 діапазонів імовірності: predicted vs actual UP%) і log-loss (кліп 1e-15) за вирішеними записаними прогнозами PRED-002, таблиця на сторінці «Прогнози»; Brier/ECE у walk-forward — раніше (ML-002); застосування калібрувального виправлення — попереду |
 | STAT-002 | P0 / 12 | Експериментальний реєстр з негативними результатами | NOT_STARTED | — |
 | STAT-003 | P0 / 12 | Вибірковість/multiple testing/CI/незалежний тест враховані | IN_PROGRESS | 0.1.108: Wilson 95% довірчий інтервал точності (`backend/app/stats_math.py`) у per-symbol статистиці PRED-002, підсумках списку «Прогнози» та STAT-001 (монети + загалом), показ в UI; облік вибірковості/multiple testing — попереду |
 | SCAN-001 | P0 / 14–15 | Scanner не створює сигналів із випадкових/макетних цін | IN_PROGRESS | 0.1.92: ядро сканера — зміна ціни за ЗАКРИТИМИ свічками (1h/7d/30d) по всьому універсу Binance (`/api/market/scanner`), кнопки періодів в огляді та сторінка «Сканер монет»; сигналу сканер не створює |
@@ -118,5 +118,5 @@
 Підсумок нижче генерується та перевіряється `scripts/check_requirements.py`; не редагуйте його вручну.
 
 <!-- generated-requirements-summary:start -->
-**Згенеровано перевіркою:** 101 унікальних ID. IMPLEMENTED 16; TESTED 31; IN_PROGRESS 19; NOT_STARTED 11; DEFERRED 20; BLOCKED 2; VERIFIED 2.
+**Згенеровано перевіркою:** 101 унікальних ID. IMPLEMENTED 16; TESTED 31; IN_PROGRESS 20; NOT_STARTED 10; DEFERRED 20; BLOCKED 2; VERIFIED 2.
 <!-- generated-requirements-summary:end -->

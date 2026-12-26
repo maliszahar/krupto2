@@ -850,8 +850,8 @@ describe('0.1.62 topbar cleanup, sidebar settings/logs, auto dataset rebuild', (
     await act(async () => { logsButton.click(); });
     const area = container.querySelector<HTMLTextAreaElement>('.logs-text')!;
     expect(area).toBeTruthy();
-    expect(area.value).toContain('Версія: 0.1.108');
-    expect(container.querySelector('footer.footer')?.textContent).toContain('0.1.108'); // футер без застарілої 0.1.47
+    expect(area.value).toContain('Версія: 0.1.109');
+    expect(container.querySelector('footer.footer')?.textContent).toContain('0.1.109'); // футер без застарілої 0.1.47
     expect(area.value).toContain('Самоперевірка:');
     const copyButton = [...container.querySelectorAll<HTMLButtonElement>('button')]
       .find(button => button.textContent?.includes('Копіювати діагностику'))!;
@@ -1816,7 +1816,11 @@ describe('0.1.106 forecasts page (PRED-002 list)', () => {
        actual_direction: 'UP', correct: false, resolved: true},
     ],
     totals: {count: 811, pending: 10, resolved: 801, scored: 796, correct: 640,
-      accuracy_pct: 80.4, accuracy_ci95: [77.5, 83.0], brier: 0.144},
+      accuracy_pct: 80.4, accuracy_ci95: [77.5, 83.0], brier: 0.144, log_loss: 0.5123},
+    reliability: [
+      {bin: 6, low_pct: 60, high_pct: 70, count: 320, predicted_pct: 64.2, actual_pct: 58.0},
+      {bin: 7, low_pct: 70, high_pct: 80, count: 210, predicted_pct: 74.9, actual_pct: 78.4},
+    ],
     invalid_lines: 0,
   };
 
@@ -1830,6 +1834,11 @@ describe('0.1.106 forecasts page (PRED-002 list)', () => {
     expect(container.textContent).toContain('Прогнозів у журналі: 811');
     // STAT-003 (0.1.108): підсумок показує 95% довірчий інтервал точності.
     expect(container.textContent).toContain('95% ДІ 77.5–83.0%');
+    // CAL-001 (0.1.109): log-loss у підсумку та таблиця калібрування.
+    expect(container.textContent).toContain('log-loss 0.5123');
+    expect(container.textContent).toContain('Калібрування ймовірностей');
+    expect(container.textContent).toContain('70–80%');
+    expect(container.textContent).toContain('78.4%');
     expect(container.textContent).toContain('○ очікує');
     expect(container.textContent).toContain('✓ влучив');
     expect(container.textContent).toContain('✗ промах');

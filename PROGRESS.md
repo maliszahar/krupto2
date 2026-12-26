@@ -23,6 +23,10 @@
 - `npm run typecheck`, `npm run build`, syntax checks; живий backend у sandbox: health 200, без токена 401, ціни без доступу до Binance — чесний DISCONNECTED/UNAVAILABLE.
 - Binance live, Electron binary/runtime, Windows GUI та installer не перевірені.
 
+## 0.1.109 — CAL-001: калібрування ймовірностей записаних прогнозів
+
+- `recent_predictions()` рахує reliability-біни (10 десяткових діапазонів `predicted_probability_up`: count / predicted_pct / actual_pct лише за scored UP/DOWN) і log-loss із кліпом 1e-15 по всьому журналу; сторінка «Прогнози» показує таблицю калібрування (непорожні біни) і log-loss у підсумку. Walk-forward calibration (ECE) уже була в нотах з 0.1.4x — тепер є й пряме вимірювання на записаних live/reтро-прогнозах.
+
 ## 0.1.108 — STAT-003: довірчий інтервал точності (Wilson 95%)
 
 - `backend/app/stats_math.py::wilson_ci95_pct(correct, scored)` — інтервал у відсотках (1 десяткова), None без оцінених прогнозів. Підключено в `prediction_log.per_symbol_stats` / `recent_predictions` totals і в `coin_stats` (по монетах + загальний підсумок); інтерфейс показує «95% ДІ x–y%» у підсумках «Прогнозів» і «Статистики монет» та в підказці комірки точності монети.

@@ -176,11 +176,46 @@ def test_recent_predictions_merges_resolutions_and_totals(tmp_path):
     assert totals["accuracy_ci95"] == [9.5, 90.5]
     # ((0.7-1)^2 + (0.6-0)^2) / 2 = 0.225
     assert totals["brier"] == 0.225
+    # CAL-001 (0.1.109): log-loss і біни надійності по тих самих прогнозах.
+    assert totals["log_loss"] == 0.6365
+    bins = {b["bin"]: b for b in report["reliability"]}
+    assert bins[7]["count"] == 1
+    assert bins[7]["predicted_pct"] == 70.0
+    assert bins[7]["actual_pct"] == 100.0
+    assert bins[6]["count"] == 1
+    assert bins[6]["actual_pct"] == 0.0
+    assert bins[0]["count"] == 0
+    assert bins[0]["actual_pct"] is None
     assert report["invalid_lines"] == 0
 
     full = store.recent_predictions(limit=100)
     assert [row["bar_index"] for row in full["predictions"]] == [12, 11, 10]
     assert full["predictions"][2]["correct"] is True
+
+
+def test_reliability_bins_edge_probabilities_and_log_loss_clip(tmp_path):
+    # CAL-001: p=1.0 потрапляє в останній бін; log-loss кліпиться (не inf).
+    store = PredictionLogStore(tmp_path)
+    store.append_many([
+        _record(bar_index=1, predicted_probability_up=0.05,
+                predicted_direction="DOWN", actual_direction="DOWN", correct=True),
+        _record(bar_index=2, predicted_probability_up=0.15,
+                predicted_direction="DOWN", actual_direction="UP", correct=False),
+        _record(bar_index=3, predicted_probability_up=0.95,
+                actual_direction="UP", correct=True),
+        _record(bar_index=4, predicted_probability_up=1.0,
+                actual_direction="DOWN", correct=False),
+    ])
+    report = store.recent_predictions(limit=10)
+    bins = {b["bin"]: b for b in report["reliability"]}
+    assert bins[0]["count"] == 1 and bins[0]["actual_pct"] == 0.0
+    assert bins[1]["actual_pct"] == 100.0
+    assert bins[9]["count"] == 2
+    assert bins[9]["predicted_pct"] == 97.5
+    assert bins[9]["actual_pct"] == 50.0
+    assert bins[5]["count"] == 0 and bins[5]["predicted_pct"] is None
+    # (-ln(0.95) + -ln(0.15) + -ln(0.95) + -ln(1e-15)) / 4 = 9.1348
+    assert report["totals"]["log_loss"] == 9.1348
 
 
 def test_predictions_list_route_and_validation(tmp_path, monkeypatch):
