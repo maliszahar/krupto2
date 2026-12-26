@@ -767,13 +767,17 @@ describe('App automatic data pipeline (0.1.56)', () => {
     await renderApp();
 
     const autoButton = container.querySelector<HTMLButtonElement>('.data-guide-auto')!;
-    expect(autoButton.textContent).toContain('Зробити все автоматично (1m)');
+    expect(autoButton.textContent).toContain('Зробити все автоматично (усі інтервали)'); // 0.2.25
     await act(async () => { autoButton.click(); });
 
-    expect(mockedApi.historyBackfill).toHaveBeenCalledTimes(11);
     expect(mockedApi.historyBackfill).toHaveBeenCalledWith('PEPEUSDT', '1m');
-    expect(mockedApi.historyParquetExport).toHaveBeenCalledWith('ALL', '1m');
-    expect(mockedApi.historyDatasetBuild).toHaveBeenCalledWith('ALL', '1m');
+    // 0.2.25: автоматика готує всі інтервали історії, а не лише обраний на графіку
+    for(const iv of ['1m','3m','5m','15m','1h']){
+      expect(mockedApi.historyBackfill).toHaveBeenCalledWith('BTCUSDT', iv);
+      expect(mockedApi.historyParquetExport).toHaveBeenCalledWith('ALL', iv);
+      expect(mockedApi.historyDatasetBuild).toHaveBeenCalledWith('ALL', iv);
+    }
+    expect(mockedApi.historyBackfill.mock.calls.length).toBeGreaterThan(11);
     expect(mockedApi.historyBaselines).toHaveBeenCalledWith('BTCUSDT', '1m', 5);
     expect(mockedApi.historyBaselines).toHaveBeenCalledWith('BTCUSDT', '1m', 5, 5);
     expect(container.textContent).toContain('Автоматика завершила всі кроки');
@@ -863,8 +867,8 @@ describe('0.1.62 topbar cleanup, sidebar settings/logs, auto dataset rebuild', (
     await act(async () => { logsButton.click(); });
     const area = container.querySelector<HTMLTextAreaElement>('.logs-text')!;
     expect(area).toBeTruthy();
-    expect(area.value).toContain('Версія: 0.2.24');
-    expect(container.querySelector('footer.footer')?.textContent).toContain('0.2.24'); // футер без застарілої 0.1.47
+    expect(area.value).toContain('Версія: 0.2.25');
+    expect(container.querySelector('footer.footer')?.textContent).toContain('0.2.25'); // футер без застарілої 0.1.47
     expect(area.value).toContain('Самоперевірка:');
     const copyButton = [...container.querySelectorAll<HTMLButtonElement>('button')]
       .find(button => button.textContent?.includes('Копіювати діагностику'))!;
