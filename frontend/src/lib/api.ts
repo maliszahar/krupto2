@@ -650,6 +650,22 @@ export type PerBarPredictionsReport = {
   journal?: {seq: number; record_id: string};
   journal_error?: string;
 };
+export type PerBarBulkStatus = {
+  running: boolean;
+  interval: string | null;
+  horizon: number;
+  total: number;
+  done: number;
+  recorded: number;
+  skipped_done: number;
+  failed: string[];
+  current: string | null;
+  started_at: string | null;
+  finished_at: string | null;
+  cancelled: boolean;
+  cancel_requested: boolean;
+  error: string | null;
+};
 export type ModelArenaRow = {
   strategy: string;
   model_version?: string | null;
@@ -945,6 +961,10 @@ export const api = {
   historyPerBarPredictions: (symbol:string, interval:string, horizon=5) =>
     post<PerBarPredictionsReport>('/api/history/baselines',
       {symbol, interval, horizon, per_bar_predictions: true}),
+  historyPerBarAll: (interval:string, horizon=5) =>
+    post<PerBarBulkStatus>('/api/history/per-bar-all', {interval, horizon}),
+  historyPerBarAllStatus: () => get<PerBarBulkStatus>('/api/history/per-bar-all/status'),
+  historyPerBarAllCancel: () => post<PerBarBulkStatus>('/api/history/per-bar-all/cancel', {}),
   historyLivePredictions: (symbol:string, interval:string, horizon=5) =>
     post<LivePredictionsReport>('/api/history/baselines',
       {symbol, interval, horizon, live_predictions: true}),

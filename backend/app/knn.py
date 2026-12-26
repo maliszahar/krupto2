@@ -84,13 +84,12 @@ def predict_proba(model: KnnModel, features: dict) -> float | None:
     if not model.rows:
         return None
     query = _standardize(values, model.means, model.stds)
-    scored: list[tuple[float, int]] = []
-    for train_values, label in model.rows:
-        distance = 0.0
-        for a, b in zip(query, train_values):
-            diff = a - b
-            distance += diff * diff
-        scored.append((distance, label))
+    # math.dist (C loop) замість ручного квадратичного циклу: на повному
+    # універсу це різниця між секундами й хвилинами (0.2.35). Порядок
+    # сусідів той самий — відстань монотонна від квадратичної.
+    scored: list[tuple[float, int]] = [
+        (math.dist(query, train_values), label) for train_values, label in model.rows
+    ]
     neighbours = heapq.nsmallest(model.k, scored, key=lambda item: item[0])
     if not neighbours:
         return None

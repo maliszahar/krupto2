@@ -270,6 +270,69 @@ def test_per_bar_predictions_rerun_is_deduped(baselines_client):
     assert status.json()["prediction_log"]["count"] == first.json()["predictions_recorded"]
 
 
+def _wait_per_bar_bulk_done(baselines_client):
+    for _ in range(200):
+        (status,) = baselines_client([
+            ("GET", "/api/history/per-bar-all/status", {"headers": AUTH})])
+        assert status.status_code == 200, status.text
+        body = status.json()
+        if not body["running"]:
+            return body
+        time.sleep(0.05)
+    raise AssertionError("bulk per-bar job did not finish in time")
+
+
+def test_per_bar_bulk_all_completes_and_rerun_skips_done(baselines_client):
+    # 0.2.35: фоновий прогін по всіх монетах (>=300 свічок) пише всі моделі,
+    # повторний прогін готову монету пропускає без тренування.
+    _seed_and_export(n=300)
+    (start,) = baselines_client([
+        ("POST", "/api/history/per-bar-all",
+         {"headers": AUTH, "json": {"interval": "1m", "horizon": 5}})])
+    assert start.status_code == 200, start.text
+    assert start.json()["total"] == 1
+    done = _wait_per_bar_bulk_done(baselines_client)
+    assert done["done"] == 1
+    assert done["recorded"] > 0
+    assert done["skipped_done"] == 0
+    assert done["failed"] == []
+    assert done["error"] is None
+    (arena,) = baselines_client([
+        ("GET", "/api/predictions/arena", {"headers": AUTH})])
+    assert arena.status_code == 200, arena.text
+    by_strategy = {row["strategy"]: row for row in arena.json()["models"]}
+    assert set(by_strategy) == {"logistic", "forest", "knn", "regression"}
+    assert by_strategy["regression"]["coins"] == 1
+    assert by_strategy["regression"]["mae_return_pct"] is not None
+
+    (rerun,) = baselines_client([
+        ("POST", "/api/history/per-bar-all",
+         {"headers": AUTH, "json": {"interval": "1m", "horizon": 5}})])
+    assert rerun.status_code == 200, rerun.text
+    done2 = _wait_per_bar_bulk_done(baselines_client)
+    assert done2["skipped_done"] == 1
+    assert done2["recorded"] == 0
+    assert done2["failed"] == []
+
+
+def test_per_bar_bulk_validation_and_idle_cancel(baselines_client):
+    _seed_and_export(n=300)
+    bad_interval, bad_horizon, cancel_idle, no_token = baselines_client([
+        ("POST", "/api/history/per-bar-all",
+         {"headers": AUTH, "json": {"interval": "30m", "horizon": 5}}),
+        ("POST", "/api/history/per-bar-all",
+         {"headers": AUTH, "json": {"interval": "1m", "horizon": 0}}),
+        ("POST", "/api/history/per-bar-all/cancel", {"headers": AUTH, "json": {}}),
+        ("POST", "/api/history/per-bar-all",
+         {"json": {"interval": "1m", "horizon": 5}}),
+    ])
+    assert bad_interval.status_code == 422
+    assert bad_horizon.status_code == 422
+    assert cancel_idle.status_code == 200
+    assert cancel_idle.json()["running"] is False
+    assert no_token.status_code == 401
+
+
 def test_per_bar_predictions_must_be_bool(baselines_client):
     _seed_and_export(n=300)
     (report,) = baselines_client([

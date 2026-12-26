@@ -215,7 +215,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         await service.client.close()
 
 
-app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.2.34", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.2.35", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
 logger = logging.getLogger(__name__)
 
@@ -2945,6 +2945,53 @@ class HistoryBaselinesRequest(BaseModel):
     backtest_take_profit_pct: float | None = None
 
 
+class PerBarBulkRequest(BaseModel):
+    # 0.2.35: масовий прогін по свічках — лише інтервал і горизонт.
+    model_config = ConfigDict(strict=True)
+
+    interval: str
+    horizon: int = 5
+
+
+def _append_bar_records(report: dict, symbol: str, interval: str) -> int:
+    """Append per-bar records from a report to the prediction log (sync).
+
+    Shared by the single-coin route and the background bulk job (0.2.35).
+    Dedup by (bar, horizon, strategy): reruns never duplicate records.
+    Sets ``predictions_recorded`` on the report; failures are reported
+    honestly in ``prediction_log_error`` instead of raising.
+    """
+    bar_records = report.pop("predictions", [])
+    for bar_record in bar_records:
+        # AI-арена (0.1.110 + AI4 у 0.2.34): кожен запис несе власну
+        # стратегію/версію моделі; фолбек — як раніше, logistic звіту.
+        bar_record.update({
+            "prediction_version": PREDICTION_LOG_VERSION,
+            "symbol": symbol,
+            "interval": interval,
+            "horizon_bars": report.get("horizon_bars"),
+            "strategy": bar_record.get("strategy") or report.get("strategy"),
+            "model_version": bar_record.get("model_version") or PREDICTION_MODEL_VERSION,
+            "data_sha256": report.get("data_sha256"),
+            "source_sha256": report.get("source_sha256"),
+            "app_version": app.version,
+        })
+    log = _get_prediction_log()
+    existing_keys = log.prediction_keys(symbol, interval)
+    new_records = [
+        r for r in bar_records
+        if (r.get("bar_index"), r.get("horizon_bars"), r.get("strategy")) not in existing_keys
+    ]
+    try:
+        recorded = log.append_many(new_records)
+    except (PredictionLogError, OSError, TypeError, ValueError) as exc:
+        report["predictions_recorded"] = 0
+        report["prediction_log_error"] = f"Запис прогнозів по свічках не вдався: {exc}"
+        return 0
+    report["predictions_recorded"] = recorded
+    return recorded
+
+
 async def _apply_live_predictions(report: dict, symbol: str, interval: str) -> None:
     """PRED-002 live post-processing (0.1.84/0.1.86): resolve old pending
     predictions with resolution records, then append new pending ones for
@@ -3138,35 +3185,7 @@ async def history_baselines(payload: HistoryBaselinesRequest):
         # PRED-002: погорові записи з результатом — у журнал по свічках.
         # Збій запису не втрачає підсумок: звіт лишається, чесна помилка
         # їде в prediction_log_error, а журнал прогонів фіксує 0 записаних.
-        bar_records = report.pop("predictions", [])
-        for bar_record in bar_records:
-            # AI-арена (0.1.110): кожен запис несе власну стратегію/версію
-            # моделі (AI1/AI2/AI3); фолбек — як раніше, logistic звіту.
-            bar_record.update({
-                "prediction_version": PREDICTION_LOG_VERSION,
-                "symbol": symbol,
-                "interval": interval,
-                "horizon_bars": report.get("horizon_bars"),
-                "strategy": bar_record.get("strategy") or report.get("strategy"),
-                "model_version": bar_record.get("model_version") or PREDICTION_MODEL_VERSION,
-                "data_sha256": report.get("data_sha256"),
-                "source_sha256": report.get("source_sha256"),
-                "app_version": app.version,
-            })
-        # Дедуплікація як у live-шляху (0.1.110): повторне натискання
-        # «Прогнози по свічках» більше не дублює записи в журналі.
-        log = _get_prediction_log()
-        existing_keys = await asyncio.to_thread(log.prediction_keys, symbol, interval)
-        new_records = [
-            r for r in bar_records
-            if (r.get("bar_index"), r.get("horizon_bars"), r.get("strategy")) not in existing_keys
-        ]
-        try:
-            report["predictions_recorded"] = await asyncio.to_thread(
-                log.append_many, new_records)
-        except (PredictionLogError, OSError, TypeError, ValueError) as exc:
-            report["predictions_recorded"] = 0
-            report["prediction_log_error"] = f"Запис прогнозів по свічках не вдався: {exc}"
+        await asyncio.to_thread(_append_bar_records, report, symbol, interval)
     if payload.live_predictions or payload.live_history:
         await _apply_live_predictions(report, symbol, interval)
     # PRED-001 (0.1.81): append-only журнал — оцінку пораховано, тепер вона
@@ -3179,6 +3198,145 @@ async def history_baselines(payload: HistoryBaselinesRequest):
     except (PredictionJournalError, OSError, TypeError, ValueError) as exc:
         report["journal_error"] = f"Запис у журнал прогнозів не вдався: {exc}"
     return report
+
+
+# --- Масовий прогін прогнозів по свічках (0.2.35) ---
+# Раніше фронт гнав монети послідовними HTTP-викликами: на сотнях монет
+# прогін умирав/зупинявся вручну, а відновлення заново тренувало готові
+# монети. Тепер одна фонова задача в backend: прогрес і скасування через
+# статус, готові монети (усі 4 моделі в журналі) пропускаються без
+# тренування, журнал дописується інкрементно (кеші PredictionLogStore).
+_per_bar_bulk_lock = threading.Lock()
+_per_bar_bulk_state: dict = {
+    "running": False, "interval": None, "horizon": 5, "total": 0, "done": 0,
+    "recorded": 0, "skipped_done": 0, "failed": [], "current": None,
+    "started_at": None, "finished_at": None, "cancelled": False,
+    "cancel_requested": False, "error": None,
+}
+
+
+def _per_bar_bulk_snapshot() -> dict:
+    with _per_bar_bulk_lock:
+        snapshot = dict(_per_bar_bulk_state)
+        snapshot["failed"] = list(_per_bar_bulk_state["failed"])
+        return snapshot
+
+
+def _per_bar_bulk_symbols(interval: str) -> list[str]:
+    status = _get_history_store().status()
+    return sorted({
+        str(entry["symbol"]) for entry in status["entries"]
+        if entry.get("interval") == interval and int(entry.get("candles") or 0) >= 300
+    })
+
+
+def _run_per_bar_bulk(symbols: list[str], interval: str, horizon: int) -> None:
+    try:
+        for symbol in symbols:
+            with _per_bar_bulk_lock:
+                if _per_bar_bulk_state["cancel_requested"]:
+                    _per_bar_bulk_state["cancelled"] = True
+                    break
+                _per_bar_bulk_state["current"] = symbol
+            recorded = 0
+            skipped = False
+            failed = False
+            try:
+                existing = _get_prediction_log().prediction_keys(symbol, interval)
+                report = _run_heavy(
+                    evaluate_parquet_per_bar, _get_parquet_store(), symbol, interval,
+                    horizon=horizon, existing_keys=existing, skip_if_complete=True)
+                if report.pop("skipped_complete", False):
+                    skipped = True
+                else:
+                    recorded = _append_bar_records(report, symbol, interval)
+                    if report.get("prediction_log_error"):
+                        failed = True
+                    else:
+                        try:
+                            _get_prediction_journal().append(
+                                build_per_bar_record(report, app_version=app.version))
+                        except Exception:
+                            pass  # журнал прогонів — не єдина копія; арена живе в логу свічок
+            except HTTPException as exc:  # RAM-guard тощо: далі йти не можна
+                with _per_bar_bulk_lock:
+                    _per_bar_bulk_state["error"] = str(exc.detail)
+                break
+            except Exception:
+                failed = True
+            with _per_bar_bulk_lock:
+                _per_bar_bulk_state["done"] += 1
+                _per_bar_bulk_state["current"] = None
+                if skipped:
+                    _per_bar_bulk_state["skipped_done"] += 1
+                elif failed:
+                    _per_bar_bulk_state["failed"].append(symbol)
+                else:
+                    _per_bar_bulk_state["recorded"] += recorded
+    finally:
+        with _per_bar_bulk_lock:
+            _per_bar_bulk_state["running"] = False
+            _per_bar_bulk_state["current"] = None
+            _per_bar_bulk_state["finished_at"] = datetime.now(timezone.utc).isoformat()
+
+
+@app.post("/api/history/per-bar-all")
+async def history_per_bar_all(payload: PerBarBulkRequest):
+    """Старт/приєднання до фонового масового прогону прогнозів (0.2.35)."""
+    interval = payload.interval.strip()
+    if interval not in HISTORY_INTERVALS_MS:
+        raise HTTPException(status_code=422, detail=f"Непідтримуваний інтервал: {payload.interval!r}.")
+    if isinstance(payload.horizon, bool) or not 1 <= payload.horizon <= 60:
+        raise HTTPException(status_code=422, detail="Горизонт має бути цілим від 1 до 60 барів.")
+    with _per_bar_bulk_lock:
+        if _per_bar_bulk_state["running"]:
+            return _per_bar_bulk_snapshot_locked()
+    _enforce_ram_guard()
+    try:
+        symbols = await asyncio.to_thread(_per_bar_bulk_symbols, interval)
+    except (HistoryError, OSError) as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    if not symbols:
+        raise HTTPException(
+            status_code=422,
+            detail=(f"Немає монет із щонайменше 300 свічок на інтервалі {interval}: "
+                    "спершу зберіть історію в «Стан системи» та експортуйте в Parquet."))
+    with _per_bar_bulk_lock:
+        if _per_bar_bulk_state["running"]:
+            snapshot = dict(_per_bar_bulk_state)
+            snapshot["failed"] = list(_per_bar_bulk_state["failed"])
+            return snapshot
+        _per_bar_bulk_state.update({
+            "running": True, "interval": interval, "horizon": payload.horizon,
+            "total": len(symbols), "done": 0, "recorded": 0, "skipped_done": 0,
+            "failed": [], "current": None,
+            "started_at": datetime.now(timezone.utc).isoformat(),
+            "finished_at": None, "cancelled": False, "cancel_requested": False,
+            "error": None,
+        })
+    threading.Thread(
+        target=_run_per_bar_bulk, args=(symbols, interval, payload.horizon),
+        daemon=True).start()
+    return _per_bar_bulk_snapshot()
+
+
+def _per_bar_bulk_snapshot_locked() -> dict:
+    snapshot = dict(_per_bar_bulk_state)
+    snapshot["failed"] = list(_per_bar_bulk_state["failed"])
+    return snapshot
+
+
+@app.get("/api/history/per-bar-all/status")
+async def history_per_bar_all_status():
+    return _per_bar_bulk_snapshot()
+
+
+@app.post("/api/history/per-bar-all/cancel")
+async def history_per_bar_all_cancel():
+    with _per_bar_bulk_lock:
+        if _per_bar_bulk_state["running"]:
+            _per_bar_bulk_state["cancel_requested"] = True
+        return _per_bar_bulk_snapshot_locked()
 
 
 @app.get("/api/predictions/status")

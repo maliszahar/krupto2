@@ -47,6 +47,7 @@ const LONG_RUNNING_API_ROUTES = new Set([
   '/api/history/status',
   '/api/history/parquet/status',
   '/api/history/dataset/status',
+  '/api/history/per-bar-all/status', // 0.2.35
   '/api/system/selfcheck',
   '/api/statistics/coins',
 ]);

@@ -328,6 +328,16 @@ test('history routes (Stage 07) follow the same IPC allowlist pattern', () => {
   assert.equal(isAllowedHistoryPostBody('/api/history/baselines', { symbol: 'BTCUSDT', interval: '1m', horizon: 5, per_bar_predictions: true }), true);
   assert.equal(isAllowedHistoryPostBody('/api/history/baselines', { symbol: 'BTCUSDT', interval: '1m', horizon: 5, folds: 5, per_bar_predictions: true }), true);
   assert.equal(isAllowedHistoryPostBody('/api/history/baselines', { symbol: 'BTCUSDT', interval: '1m', horizon: 5, per_bar_predictions: 'yes' }), false);
+  // 0.2.35: фоновий масовий прогін — старт (інтервал+горизонт), статус, скасування ({}).
+  assert.equal(isAllowedApiRoute('/api/history/per-bar-all/status'), true);
+  assert.equal(isAllowedPostApiRoute('/api/history/per-bar-all'), true);
+  assert.equal(isAllowedPostApiRoute('/api/history/per-bar-all/cancel'), true);
+  assert.equal(isAllowedHistoryPostBody('/api/history/per-bar-all', { interval: '1m', horizon: 5 }), true);
+  assert.equal(isAllowedHistoryPostBody('/api/history/per-bar-all', { interval: '30m', horizon: 5 }), false);
+  assert.equal(isAllowedHistoryPostBody('/api/history/per-bar-all', { interval: '1m', horizon: 0 }), false);
+  assert.equal(isAllowedHistoryPostBody('/api/history/per-bar-all', { interval: '1m', horizon: 5, symbol: 'BTCUSDT' }), false);
+  assert.equal(isAllowedHistoryPostBody('/api/history/per-bar-all/cancel', {}), true);
+  assert.equal(isAllowedHistoryPostBody('/api/history/per-bar-all/cancel', { force: true }), false);
   assert.equal(isAllowedHistoryPostBody('/api/history/baselines', { symbol: 'BTCUSDT', interval: '1m', horizon: 5, live_predictions: true }), true);
   assert.equal(isAllowedHistoryPostBody('/api/history/baselines', { symbol: 'BTCUSDT', interval: '1m', horizon: 5, live_predictions: 'yes' }), false);
   assert.equal(isAllowedHistoryPostBody('/api/history/baselines', { symbol: 'BTCUSDT', interval: '1m', horizon: 5, triple_barrier_model: true }), true);

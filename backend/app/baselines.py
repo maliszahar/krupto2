@@ -57,6 +57,7 @@ from .features import FEATURE_NAMES, FeatureError, compute_features
 from .history import INTERVALS_MS
 from .logreg import predict as _logreg_predict
 from .logreg import predict_proba as _logreg_proba
+from .logreg import _usable as _usable_features
 from .logreg import train_logistic
 from .forest import MODEL_VERSION as FOREST_MODEL_VERSION
 from .forest import train_forest
@@ -640,7 +641,9 @@ def evaluate_columns_horizons(columns: dict, *, horizons=HORIZON_COMPARISON_HORI
 
 
 def evaluate_columns_per_bar(columns: dict, *, horizon: int = 5, test_fraction: float = 0.3,
-                           step_ms: int | None = None) -> dict:
+                           step_ms: int | None = None,
+                           existing_keys: set | None = None,
+                           skip_if_complete: bool = False) -> dict:
     """PRED-002 core: one prediction per held-out bar per arena model, with outcome.
 
     AI-арена (0.1.110): the same train/test bars are judged by AI1
@@ -670,6 +673,42 @@ def evaluate_columns_per_bar(columns: dict, *, horizon: int = 5, test_fraction: 
     test = labeled[split:]
     if not train or not test:
         raise BaselineError("Не вдалося сформувати навчальну/тестову частини без перетину в часі.")
+
+    if skip_if_complete and existing_keys:
+        # 0.2.35: масовий прогін по універсу. Якщо всі чотири моделі для
+        # цього набору тестових свічок уже записані в журнал — тренувати
+        # заново нічого і не треба (поновлення після зупинки на хвилини,
+        # а не години). Очікувані бари — ті самі, де ознаки придатні.
+        expected = [index for index, feats, _actual in test
+                    if _usable_features(feats) is not None]
+        strategies = ("logistic", "forest", "knn", "regression")
+        if expected and all((index, horizon, strategy) in existing_keys
+                            for index in expected for strategy in strategies):
+            return {
+                "mode": "per_bar_predictions",
+                "strategy": "logistic",
+                "models": list(strategies),
+                "recorded_by_model": {name: 0 for name in strategies},
+                "regression": _regression_summary([], 0),
+                "skipped_complete": True,
+                "horizon_bars": horizon,
+                "rows_total": n,
+                "labeled_rows": len(labeled),
+                "excluded_flat_rows": excluded_flat,
+                "train_rows": len(train),
+                "embargo_rows": split - len(train),
+                "test_rows": len(test),
+                "test_up_rows": sum(1 for _i, _f, a in test if a == 1),
+                "test_down_rows": sum(1 for _i, _f, a in test if a != 1),
+                "scored": len(expected),
+                "skipped_unusable": len(test) - len(expected),
+                "correct": 0,
+                "accuracy_pct": None,
+                "brier_score": None,
+                "expected_calibration_error": None,
+                "calibration_correction": None,
+                "predictions": [],
+            }
 
     train_rows = [(feats, actual) for _i, feats, actual in train]
     specs = (
@@ -1171,11 +1210,14 @@ def evaluate_parquet_triple_barrier(parquet_store: ParquetStore, symbol: str, in
 
 
 def evaluate_parquet_per_bar(parquet_store: ParquetStore, symbol: str, interval: str,
-                             *, horizon: int = 5) -> dict:
+                             *, horizon: int = 5,
+                             existing_keys: set | None = None,
+                             skip_if_complete: bool = False) -> dict:
     """Load one verified Parquet series and predict every held-out bar (PRED-002)."""
     columns = _load_parquet_columns(parquet_store, symbol, interval)
     report = evaluate_columns_per_bar(
-        columns, horizon=horizon, step_ms=INTERVALS_MS[interval])
+        columns, horizon=horizon, step_ms=INTERVALS_MS[interval],
+        existing_keys=existing_keys, skip_if_complete=skip_if_complete)
     return {
         "symbol": symbol,
         "interval": interval,

@@ -126,17 +126,37 @@ class PredictionLogStore:
     def __init__(self, data_dir: str | Path) -> None:
         self._path = Path(data_dir).expanduser() / "prediction_journal" / "predictions.jsonl"
         self._lock = threading.Lock()
+        # 0.2.35: повна перевірка журналу на кожен append/keys робила масовий
+        # прогін квадратичним. Кеш за (розмір, mtime_ns) файлу: валідність і
+        # ключі прогнозів; оновлюється інкрементно при наших же дописах.
+        self._cache_stat: tuple[int, int] | None = None
+        self._cache_invalid: int = 0
+        self._cache_valid: bool = False
+        self._keys_cache: dict[tuple[str, str], set[tuple]] | None = None
+
+    def _file_stat_key(self) -> tuple[int, int]:
+        try:
+            stat = self._path.stat()
+        except OSError:
+            return (-1, -1)
+        return (stat.st_size, stat.st_mtime_ns)
 
     @property
     def path(self) -> Path:
         return self._path
 
     def _read_records(self) -> tuple[list[dict], int]:
-        """Valid records in order + count of damaged lines."""
-        if not self._path.exists():
+        """Valid records in order + count of damaged lines (full read)."""
+        stat_key = self._file_stat_key()
+        if stat_key == (-1, -1):
+            self._cache_stat = stat_key
+            self._cache_invalid = 0
+            self._cache_valid = True
+            self._keys_cache = {}
             return [], 0
         records: list[dict] = []
         invalid = 0
+        keys_cache: dict[tuple[str, str], set[tuple]] = {}
         lines = self._path.read_text(encoding="utf-8").splitlines()
         for line in lines:
             if not line.strip():
@@ -163,21 +183,57 @@ class PredictionLogStore:
                 invalid += 1
                 continue
             records.append(record)
+            if record.get("kind") != "resolution":
+                keys_cache.setdefault(
+                    (record.get("symbol"), record.get("interval")), set()).add(
+                    (record.get("bar_index"), record.get("horizon_bars"),
+                     record.get("strategy")))
+        if self._file_stat_key() == stat_key:
+            self._cache_stat = stat_key
+            self._cache_invalid = invalid
+            self._cache_valid = True
+            self._keys_cache = keys_cache
         return records, invalid
+
+    def _invalid_count(self) -> int:
+        """Damaged-line count, from cache when the file is unchanged."""
+        if self._cache_valid and self._cache_stat == self._file_stat_key():
+            return self._cache_invalid
+        _records, invalid = self._read_records()
+        return invalid
 
     def _append_bodies(self, bodies: list[dict]) -> int:
         """Fingerprint and append already-validated bodies. Caller holds the lock."""
         recorded_at = datetime.now(timezone.utc).isoformat()
         lines = []
+        stored_records: list[dict] = []
         for body in bodies:
             body["recorded_at"] = recorded_at
             stored = {**body, "record_id": _fingerprint(body)}
+            stored_records.append(stored)
             lines.append(_canonical(stored))
+        was_valid = self._cache_valid
         self._path.parent.mkdir(parents=True, exist_ok=True)
         with self._path.open("a", encoding="utf-8") as handle:
             handle.write("\n".join(lines) + "\n")
             handle.flush()
             os.fsync(handle.fileno())
+        if was_valid:
+            # Інкрементно оновлюємо кеші: наступні append/keys не перечитують
+            # весь журнал (ключеве для масового прогону на сотні монет).
+            if self._keys_cache is not None:
+                for stored in stored_records:
+                    if stored.get("kind") == "resolution":
+                        continue
+                    self._keys_cache.setdefault(
+                        (stored.get("symbol"), stored.get("interval")), set()).add(
+                        (stored.get("bar_index"), stored.get("horizon_bars"),
+                         stored.get("strategy")))
+            self._cache_stat = self._file_stat_key()
+            self._cache_invalid = 0
+            self._cache_valid = True
+        else:
+            self._cache_valid = False
         return len(lines)
 
     def append_many(self, records: list[dict]) -> int:
@@ -202,7 +258,7 @@ class PredictionLogStore:
             raise PredictionLogError(
                 f"Прогноз по свічках не серіалізується в JSON: {exc}") from exc
         with self._lock:
-            _existing, invalid = self._read_records()
+            invalid = self._invalid_count()
             if invalid:
                 raise PredictionLogError(
                     f"Журнал прогнозів по свічках містить пошкоджені рядки ({invalid}) — "
@@ -228,13 +284,11 @@ class PredictionLogStore:
     def prediction_keys(self, symbol: str, interval: str) -> set[tuple]:
         """Existing (bar_index, horizon_bars, strategy) keys for one series — dedup for live runs."""
         with self._lock:
-            records, _invalid = self._read_records()
-        keys = set()
-        for record in records:
-            if self._is_prediction(record) and record.get("symbol") == symbol \
-                    and record.get("interval") == interval:
-                keys.add((record.get("bar_index"), record.get("horizon_bars"), record.get("strategy")))
-        return keys
+            if (self._keys_cache is None or not self._cache_valid
+                    or self._cache_stat != self._file_stat_key()):
+                self._read_records()
+            assert self._keys_cache is not None
+            return set(self._keys_cache.get((symbol, interval), set()))
 
     def resolve_pending(self, *, symbol: str, interval: str, outcomes: dict,
                         app_version=None) -> int:

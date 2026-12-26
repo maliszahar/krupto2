@@ -32,6 +32,7 @@ const ALLOWED_API_ROUTES = [
   /^\/api\/history\/status$/,
   /^\/api\/history\/parquet\/status$/,
   /^\/api\/history\/dataset\/status$/,
+  /^\/api\/history\/per-bar-all\/status$/, // 0.2.35: фоновий масовий прогін
   /^\/api\/predictions\/status$/, // PRED-001 (0.1.81): статус журналу прогнозів
   /^\/api\/predictions\/list\?limit=[1-9]\d{0,2}$/, // PRED-002 (0.1.106): список прогнозів по свічках
   /^\/api\/predictions\/arena$/, // PRED-002 (0.1.110): арена моделей за записаними прогнозами
@@ -60,6 +61,8 @@ const ALLOWED_POST_API_ROUTES = [
   /^\/api\/history\/parquet$/,
   /^\/api\/history\/dataset$/,
   /^\/api\/history\/baselines$/,
+  /^\/api\/history\/per-bar-all$/, // 0.2.35: старт фонового масового прогону
+  /^\/api\/history\/per-bar-all\/cancel$/, // 0.2.35: зупинка масового прогону (порожнє тіло)
   /^\/api\/paper-cycle\/settings$/, // PAPER-001 (0.1.94)
   /^\/api\/paper-cycle\/run-once$/,
   /^\/api\/recovery\/reconcile$/, // REC-001 (0.2.15): повторна звірка (порожнє тіло)
@@ -168,10 +171,18 @@ function isAllowedWalletPostBody(route, body) {
 // символ (будь-яка USDT-пара) або ALL + інтервал 1m/3m/5m/15m/1h.
 function isAllowedHistoryPostBody(route, body) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) return false;
-  if (route !== '/api/history/backfill' && route !== '/api/history/parquet' && route !== '/api/history/dataset' && route !== '/api/history/baselines') return false;
+  if (route !== '/api/history/backfill' && route !== '/api/history/parquet' && route !== '/api/history/dataset' && route !== '/api/history/baselines' && route !== '/api/history/per-bar-all' && route !== '/api/history/per-bar-all/cancel') return false;
   const keys = Object.keys(body).sort().join(',');
   const pairOk = body.symbol === 'ALL' || isUsdtPairSymbol(body.symbol);
   const intervalOk = /^(1m|3m|5m|15m|1h)$/.test(body.interval ?? '');
+  if (route === '/api/history/per-bar-all') {
+    // 0.2.35: лише інтервал + горизонт 1..60; монет обирає backend із історії.
+    return keys === 'horizon,interval' && intervalOk
+      && Number.isInteger(body.horizon) && body.horizon >= 1 && body.horizon <= 60;
+  }
+  if (route === '/api/history/per-bar-all/cancel') {
+    return keys === '';
+  }
   if (route === '/api/history/baselines') {
     // ML-002/003 (0.1.41–0.1.42): одна монета + інтервал + горизонт 1..60;
     // folds необовʼязковий (0=спліт, 1..12=walk-forward).

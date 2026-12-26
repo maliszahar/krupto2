@@ -36,6 +36,9 @@ vi.mock('./lib/api', async importOriginal => {
       historyHorizonComparison: vi.fn(),
       historyTripleBarrier: vi.fn(),
       historyPerBarPredictions: vi.fn(),
+      historyPerBarAll: vi.fn(),
+      historyPerBarAllStatus: vi.fn(),
+      historyPerBarAllCancel: vi.fn(),
       historyLivePredictions: vi.fn(),
       historyLiveFromHistory: vi.fn(),
       historyTripleBarrierModel: vi.fn(),
@@ -898,8 +901,8 @@ describe('0.1.62 topbar cleanup, sidebar settings/logs, auto dataset rebuild', (
     await act(async () => { logsButton.click(); });
     const area = container.querySelector<HTMLTextAreaElement>('.logs-text')!;
     expect(area).toBeTruthy();
-    expect(area.value).toContain('Версія: 0.2.34');
-    expect(container.querySelector('footer.footer')?.textContent).toContain('0.2.34'); // футер без застарілої 0.1.47
+    expect(area.value).toContain('Версія: 0.2.35');
+    expect(container.querySelector('footer.footer')?.textContent).toContain('0.2.35'); // футер без застарілої 0.1.47
     expect(area.value).toContain('Самоперевірка:');
     const copyButton = [...container.querySelectorAll<HTMLButtonElement>('button')]
       .find(button => button.textContent?.includes('Копіювати діагностику'))!;
@@ -1537,20 +1540,23 @@ describe('0.2.23 per-bar predictions for all coins (bulk)', () => {
       ],
       total_bytes: 0, last_error: null,
     } as never);
-    mockedApi.historyPerBarPredictions.mockImplementation(async (symbol: string) => ({
-      symbol, interval: '1m', mode: 'per_bar_predictions', strategy: 'logistic',
-      horizon_bars: 5, scored: 10, correct: 5, accuracy_pct: 50, brier_score: 0.25,
-      predictions_recorded: symbol === 'BTCUSDT' ? 30 : 12, journal: {seq: 9, record_id: 'x'},
-    } as never));
+    // 0.2.35: прогін їде у backend однією фоновою задачею; фронт лише
+    // стартує її та опитує статус. Монети обирає backend із історії.
+    mockedApi.historyPerBarAll.mockResolvedValue({
+      running: false, interval: '1m', horizon: 5, total: 2, done: 2,
+      recorded: 42, skipped_done: 0, failed: [], current: null,
+      started_at: '2026-12-26T10:00:00Z', finished_at: '2026-12-26T10:01:00Z',
+      cancelled: false, cancel_requested: false, error: null,
+    } as never);
     await renderApp();
     const button = [...container.querySelectorAll<HTMLButtonElement>('button')]
       .find(candidate => candidate.textContent?.includes('Прогнози по всіх монетах'))!;
     await act(async () => { button.click(); });
-    expect(mockedApi.historyPerBarPredictions).toHaveBeenCalledTimes(2);
-    expect(mockedApi.historyPerBarPredictions).toHaveBeenCalledWith('BTCUSDT', '1m', 5);
-    expect(mockedApi.historyPerBarPredictions).toHaveBeenCalledWith('ETHUSDT', '1m', 5);
+    expect(mockedApi.historyPerBarAll).toHaveBeenCalledTimes(1);
+    expect(mockedApi.historyPerBarAll).toHaveBeenCalledWith('1m', 5);
+    expect(mockedApi.historyPerBarPredictions).not.toHaveBeenCalled();
     expect(container.textContent).toContain('Масовий прогін завершено: 2 монет');
-    expect(container.textContent).toContain('записано 42 прогнозів по свічках'); // 30 (BTC) + 12 (ETH) нових записів
+    expect(container.textContent).toContain('записано 42 нових прогнозів по свічках');
   });
 });
 

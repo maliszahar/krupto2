@@ -144,6 +144,24 @@ def test_regression_stats_mae_and_brier_not_diluted(tmp_path):
     assert regression_rows[0]["actual_return_pct"] == 0.5
 
 
+def test_keys_cache_sees_external_append_and_tamper(tmp_path):
+    # 0.2.35: кеш журналу не ховає зовнішні зміни — stat файлу змінився,
+    # отже наступне читання повне, а сміттєвий рядок блокує дописування.
+    store = PredictionLogStore(tmp_path)
+    store.append_many([_record(bar_index=10)])
+    assert (10, 5, "logistic") in store.prediction_keys("BTCUSDT", "1m")
+    other = PredictionLogStore(tmp_path)
+    other.append_many([_record(bar_index=11)])
+    assert (11, 5, "logistic") in store.prediction_keys("BTCUSDT", "1m")
+    # Наш власний швидкий append після кешу працює і одразу видимий у ключах.
+    assert store.append_many([_record(bar_index=12)]) == 1
+    assert (12, 5, "logistic") in store.prediction_keys("BTCUSDT", "1m")
+    with store.path.open("a", encoding="utf-8") as handle:
+        handle.write("{сміття\n")
+    with pytest.raises(PredictionLogError):
+        store.append_many([_record(bar_index=13)])
+
+
 def test_tampered_line_is_detected_and_blocks_append(tmp_path):
     store = PredictionLogStore(tmp_path)
     store.append_many([_record()])
