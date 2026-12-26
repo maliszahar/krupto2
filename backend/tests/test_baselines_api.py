@@ -485,6 +485,12 @@ def test_triple_barrier_model_run_is_journaled(baselines_client):
     assert body["forest_brier_score"] is not None
     assert body["embargo_rows"] == body["vertical_bars"]
     assert body["excluded_timeout_rows"] + body["excluded_ambiguous_rows"] >= 0
+    # RA-22 (0.2.51): частка вирішальних барів поруч із точністю.
+    assert body["decisive_rows"] == body["model_rows"]
+    assert body["decisive_share_pct"] == round(
+        100.0 * body["decisive_rows"] / body["labeled_rows"], 2)
+    assert 0 < body["decisive_share_pct"] <= 100
+    assert "вирішальними" in body["accuracy_scope_note"]
     assert body["journal"]["seq"] == 1
     record = status.json()["records"][0]
     assert record["kind"] == "triple_barrier_model"
@@ -492,6 +498,8 @@ def test_triple_barrier_model_run_is_journaled(baselines_client):
     assert record["accuracy_pct"] == body["accuracy_pct"]
     assert record["forest_accuracy_pct"] == body["forest_accuracy_pct"]
     assert record["forest_scored"] == body["forest_scored"]
+    assert record["decisive_rows"] == body["decisive_rows"]
+    assert record["decisive_share_pct"] == body["decisive_share_pct"]
 
 
 def test_triple_barrier_model_must_be_bool(baselines_client):

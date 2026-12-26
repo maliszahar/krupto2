@@ -242,3 +242,30 @@ def test_backtest_result_changes_when_data_changes():
     changed_closes[-1] += 50.0
     changed = backtest_columns(_columns(changed_closes), step_ms=STEP_MS)
     assert changed["final_equity"] != base["final_equity"]
+
+
+def test_float64_simulation_matches_decimal_expectation_within_a_cent():
+    # RA-20 (0.2.51): float64-симуляція звіряється з Decimal-очікуванням —
+    # розбіжність у межах заявленого допуску (1 цент на цій довжині), а
+    # звіт бектесту несе явну примітку про межу float64.
+    from decimal import Decimal
+
+    from backend.app.backtest import _simulate
+
+    opens = [100.0 + i for i in range(200)]
+    closes = [101.0 + i for i in range(200)]
+    want_long = {i: True for i in range(200)}
+    result = _simulate(opens, closes, want_long, start_index=0,
+                       fee_rate=0.001, initial_cash=10_000.0)
+    # Decimal-еталон тієї самої угоди: сигнал i=0 → купівля за opens[1],
+    # ліквідація за closes[-1], комісія 0.1% з кожного боку.
+    fee = Decimal("0.001")
+    gross = Decimal("10000") / (Decimal(1) + fee)
+    qty = gross / Decimal("101")
+    expected = qty * Decimal("300") * (Decimal(1) - fee)
+    assert abs(Decimal(str(result["final_equity"])) - expected) <= Decimal("0.01")
+
+    report = backtest_columns(_columns([100.0 + i for i in range(200)]), step_ms=STEP_MS)
+    assert report["arithmetic"] == "float64"
+    assert "float64" in report["precision_note"]
+    assert "Decimal" in report["precision_note"]

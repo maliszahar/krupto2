@@ -48,6 +48,14 @@ MODEL_KINDS = ("logistic", "forest")
 MODEL_STRATEGY = "logistic_walkforward"
 FOREST_MODEL_STRATEGY = "forest_walkforward"
 DEFAULT_RETRAIN_EVERY = 100
+# RA-20 (0.2.51): симуляція рахує у float64 (Parquet-ціни — float64), тоді
+# як paper-гаманець веде Decimal-еталони. Всередині застосунку rerun
+# детермінований, але довгі симуляції можуть розходитися з Decimal-
+# еталонами на одиниці центів — межу називаємо чесно в кожному звіті.
+PRECISION_NOTE = (
+    "float64-арифметика (ціни Parquet — float64): відносна похибка ~1e-9 на бар; "
+    "довгі симуляції можуть розходитися з Decimal-еталонами paper-гаманця на одиниці "
+    "центів. Звірка з wallet-Decimal не виконується.")
 
 
 class BacktestError(ValueError):
@@ -276,6 +284,8 @@ def backtest_columns(columns: dict, *, strategy: str = "momentum",
         "mode": "backtest",
         "strategy": strategy,
         "backtest_version": BACKTEST_VERSION,
+        "arithmetic": "float64",
+        "precision_note": PRECISION_NOTE,
         "fee_rate_each_side": fee_rate,
         "stop_loss_pct": stop_loss_pct,
         "take_profit_pct": take_profit_pct,
@@ -368,6 +378,8 @@ def backtest_model_columns(columns: dict, *, horizon: int = 5,
         "mode": "backtest",
         "strategy": FOREST_MODEL_STRATEGY if model_kind == "forest" else MODEL_STRATEGY,
         "backtest_version": BACKTEST_VERSION,
+        "arithmetic": "float64",
+        "precision_note": PRECISION_NOTE,
         "fee_rate_each_side": fee_rate,
         "stop_loss_pct": stop_loss_pct,
         "take_profit_pct": take_profit_pct,

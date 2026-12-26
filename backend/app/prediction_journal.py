@@ -191,6 +191,10 @@ def build_triple_barrier_model_record(report: dict, *, app_version=None) -> dict
         "sl_mult": report.get("sl_mult"),
         "vertical_bars": report.get("vertical_bars"),
         "model_rows": report.get("model_rows"),
+        # RA-22 (0.2.51): точність моделі міток читається разом із часткою
+        # вирішальних барів, на яких вона порахована, — і в журналі PRED-001.
+        "decisive_rows": report.get("decisive_rows"),
+        "decisive_share_pct": report.get("decisive_share_pct"),
         "excluded_timeout_rows": report.get("excluded_timeout_rows"),
         "excluded_ambiguous_rows": report.get("excluded_ambiguous_rows"),
         "train_rows": report.get("train_rows"),
@@ -218,6 +222,9 @@ def build_backtest_record(report: dict, *, app_version=None) -> dict:
         "mode": report.get("mode", "backtest"),
         "strategy": report.get("strategy"),
         "backtest_version": report.get("backtest_version"),
+        # RA-20 (0.2.51): межа float64-точність фіксується разом із цифрами.
+        "arithmetic": report.get("arithmetic"),
+        "precision_note": report.get("precision_note"),
         "fee_rate_each_side": report.get("fee_rate_each_side"),
         "initial_cash": report.get("initial_cash"),
         "final_equity": report.get("final_equity"),

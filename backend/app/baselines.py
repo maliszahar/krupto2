@@ -1358,6 +1358,17 @@ def evaluate_columns_triple_barrier_model(columns: dict, *, tp_mult=DEFAULT_TP_M
         "counts": counts,
         "counts_pct": labeled_report["counts_pct"],
         "model_rows": len(model_rows),
+        # RA-22 (0.2.51): метрики нижче — лише за «вирішальними» барами
+        # (перший дотик TP/SL); частка поруч із точністю, щоб не порівнювати
+        # її з безумовною напряму (див. accuracy_scope_note).
+        "decisive_rows": len(model_rows),
+        "decisive_share_pct": (
+            round(100.0 * len(model_rows) / labeled_report["labeled_rows"], 2)
+            if labeled_report["labeled_rows"] else None),
+        "accuracy_scope_note": (
+            "accuracy/Brier рахуються лише за «вирішальними» барами (перший "
+            "дотик тейку/стопу до вертикалі); TIMEOUT і AMBIGUOUS виключені "
+            "з навчання й тесту — частка вирішальних подана поруч (decisive_share_pct)."),
         "excluded_timeout_rows": counts.get("TIMEOUT", 0),
         "excluded_ambiguous_rows": counts.get("AMBIGUOUS", 0),
         "train_rows": len(train),
