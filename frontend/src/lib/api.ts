@@ -63,7 +63,7 @@ export type CoinStatRow = {
     total_return_pct?: number | null; buy_hold_return_pct?: number | null;
     final_equity?: number | null; trades?: number | null; wins?: number | null;
     fees_paid?: number | null; max_drawdown_pct?: number | null;
-    exposure_pct?: number | null;
+    exposure_pct?: number | null; data_sha256?: string | null;
   } | null;
 };
 export type PredictionListItem = {
@@ -612,6 +612,8 @@ export type BacktestReport = {
   fees_paid: number;
   max_drawdown_pct: number;
   exposure_pct?: number;
+  data_sha256?: string | null;
+  source_sha256?: string | null;
   bars: number;
   model?: string;
   horizon_bars?: number;

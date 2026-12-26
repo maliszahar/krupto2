@@ -141,3 +141,26 @@ def test_unknown_model_kind_is_honest_error():
     with pytest.raises(BacktestError):
         backtest_model_columns(_columns([100.0 + i for i in range(300)]),
                                step_ms=STEP_MS, model_kind="neural")
+
+
+def test_backtest_rerun_on_same_columns_is_identical():
+    # BACKTEST-002 (0.1.107): детермінізм — ті самі колонки, ті самі цифри.
+    closes = [100.0 + (i % 17) + i * 0.3 for i in range(300)]
+    columns = _columns(closes)
+    first = backtest_columns(columns, strategy="rsi_rule", step_ms=STEP_MS)
+    second = backtest_columns(columns, strategy="rsi_rule", step_ms=STEP_MS)
+    assert first == second
+
+    from backend.app.backtest import backtest_model_columns
+    model_first = backtest_model_columns(columns, step_ms=STEP_MS, model_kind="forest")
+    model_second = backtest_model_columns(columns, step_ms=STEP_MS, model_kind="forest")
+    assert model_first == model_second
+
+
+def test_backtest_result_changes_when_data_changes():
+    # BACKTEST-002: інші дані — інші цифри (відбиток sha у API-шарі це покаже).
+    base = backtest_columns(_columns([100.0 + i for i in range(200)]), step_ms=STEP_MS)
+    changed_closes = [100.0 + i for i in range(200)]
+    changed_closes[-1] += 50.0
+    changed = backtest_columns(_columns(changed_closes), step_ms=STEP_MS)
+    assert changed["final_equity"] != base["final_equity"]

@@ -850,8 +850,8 @@ describe('0.1.62 topbar cleanup, sidebar settings/logs, auto dataset rebuild', (
     await act(async () => { logsButton.click(); });
     const area = container.querySelector<HTMLTextAreaElement>('.logs-text')!;
     expect(area).toBeTruthy();
-    expect(area.value).toContain('Версія: 0.1.106');
-    expect(container.querySelector('footer.footer')?.textContent).toContain('0.1.106'); // футер без застарілої 0.1.47
+    expect(area.value).toContain('Версія: 0.1.107');
+    expect(container.querySelector('footer.footer')?.textContent).toContain('0.1.107'); // футер без застарілої 0.1.47
     expect(area.value).toContain('Самоперевірка:');
     const copyButton = [...container.querySelectorAll<HTMLButtonElement>('button')]
       .find(button => button.textContent?.includes('Копіювати діагностику'))!;
@@ -1575,6 +1575,7 @@ describe('0.1.89 backtest + honest disk labels (BACKTEST-001 core)', () => {
       symbol: 'BTCUSDT', interval: '1m', mode: 'backtest', strategy: 'momentum',
       fee_rate_each_side: 0.001, final_equity: 12345.6, total_return_pct: 23.46,
       buy_hold_return_pct: 40.1, trades: 3, wins: 2, fees_paid: 61.5, max_drawdown_pct: 5.2,
+      data_sha256: 'abcdef1234567890',
       journal: {seq: 9, record_id: 'v'},
     } as never);
     await renderApp();
@@ -1586,6 +1587,8 @@ describe('0.1.89 backtest + honest disk labels (BACKTEST-001 core)', () => {
     expect(container.textContent).toContain('Бектест BTCUSDT (1m, momentum, комісія 0.10% за бік)');
     expect(container.textContent).toContain('фінальний капітал 12,345.6 USDT (23.46%)');
     expect(container.textContent).toContain('buy&hold 40.1%');
+    // BACKTEST-002 (0.1.107): відбиток даних видно в ноті бектесту.
+    expect(container.textContent).toContain('Відбиток даних #abcdef12');
     expect(container.textContent).toContain('Запис у журнал прогнозів: №9');
   });
 });

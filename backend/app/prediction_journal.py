@@ -211,6 +211,10 @@ def build_backtest_record(report: dict, *, app_version=None) -> dict:
         "exposure_pct": report.get("exposure_pct"),
         "model": report.get("model"),
         "horizon_bars": report.get("horizon_bars"),
+        # BACKTEST-002 (0.1.107): відбиток даних — повторний прогін на тих
+        # самих даних дає той самий відбиток і ті самі цифри.
+        "data_sha256": report.get("data_sha256"),
+        "source_sha256": report.get("source_sha256"),
         "bars": report.get("bars"),
         "retrains": report.get("retrains"),
         "test_bars": report.get("test_bars"),
@@ -321,6 +325,7 @@ class PredictionJournalStore:
         "seq", "recorded_at", "strategy", "model", "horizon_bars", "interval",
         "total_return_pct", "buy_hold_return_pct", "final_equity", "trades",
         "wins", "fees_paid", "max_drawdown_pct", "exposure_pct",
+        "data_sha256", "source_sha256",
     )
 
     def latest_backtests_by_symbol(self) -> dict[str, dict]:

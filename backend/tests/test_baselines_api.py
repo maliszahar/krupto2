@@ -457,6 +457,10 @@ def test_backtest_run_is_journaled(baselines_client):
     assert record["kind"] == "backtest_run"
     assert record["total_return_pct"] == body["total_return_pct"]
     assert record["buy_hold_return_pct"] == body["buy_hold_return_pct"]
+    # BACKTEST-002 (0.1.107): відбиток даних у звіті та в журналі збігається.
+    assert body["data_sha256"]
+    assert record["data_sha256"] == body["data_sha256"]
+    assert record["source_sha256"] == body["source_sha256"]
 
 
 def test_backtest_must_be_bool(baselines_client):
