@@ -277,3 +277,38 @@ def test_coin_statistics_route_composes_stores(monkeypatch, tmp_path):
     assert coin["last_backtest"]["exposure_pct"] == 40.0
     assert body["totals"]["coins_with_data"] == 1
     assert body["invalid_lines"] == {"predictions": 0, "journal": 0}
+
+
+def test_coin_statistics_derived_metrics_and_unknowns():
+    # COINSTATS-001 (0.2.13): coverage/resolved-rate/log-loss with explicit
+    # denominators; no-data rates are None (shown «—»), never silent 0%.
+    report = build_coin_statistics(
+        history_status={"entries": [
+            {"symbol": "BTCUSDT", "candles": 1000},
+            {"symbol": "ETHUSDT", "candles": 500},
+        ]},
+        parquet_status={"entries": [
+            {"symbol": "BTCUSDT", "rows": 900},
+            {"symbol": "ETHUSDT", "rows": 500},
+        ]},
+        prediction_stats={
+            "BTCUSDT": {"predictions": 100, "resolved": 80, "scored": 70,
+                        "correct": 40, "pending": 20,
+                        "accuracy_pct": 57.14, "brier": 0.24, "log_loss": 0.65},
+            "ETHUSDT": {"predictions": 0, "resolved": 0, "scored": 0,
+                        "correct": 0, "pending": 0,
+                        "accuracy_pct": None, "brier": None, "log_loss": None},
+        },
+        journal_runs={},
+    )
+    by_symbol = {coin["symbol"]: coin for coin in report["coins"]}
+    btc, eth = by_symbol["BTCUSDT"], by_symbol["ETHUSDT"]
+    assert btc["parquet_coverage_pct"] == 90.0        # 900 / 1000
+    assert btc["resolved_rate_pct"] == 80.0           # 80 / 100
+    assert btc["log_loss"] == 0.65
+    assert eth["parquet_coverage_pct"] == 100.0       # 500 / 500
+    assert eth["resolved_rate_pct"] is None           # 0 прогнозів — невідомо
+    assert eth["log_loss"] is None                    # без scored — невідомо
+    totals = report["totals"]
+    assert totals["log_loss"] == 0.65                 # only BTC scored
+    assert totals["parquet_coverage_pct"] == 93.3     # 1400 / 1500

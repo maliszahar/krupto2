@@ -306,7 +306,7 @@ class PredictionLogStore:
                 continue
             entry = stats.setdefault(symbol, {
                 "predictions": 0, "resolved": 0, "scored": 0,
-                "correct": 0, "pending": 0, "brier_sum": 0.0,
+                "correct": 0, "pending": 0, "brier_sum": 0.0, "log_loss_sum": 0.0,
             })
             entry["predictions"] += 1
             resolution = resolutions.get(record["record_id"])
@@ -323,10 +323,15 @@ class PredictionLogStore:
                 entry["correct"] += 1
             probability = float(record.get("predicted_probability_up") or 0.0)
             entry["brier_sum"] += (probability - (1.0 if actual == "UP" else 0.0)) ** 2
+            # COINSTATS-001 (0.2.13): per-coin log-loss, same clipping as totals.
+            clipped = min(max(probability, 1e-15), 1.0 - 1e-15)
+            entry["log_loss_sum"] += -(
+                math.log(clipped) if actual == "UP" else math.log(1.0 - clipped))
         for entry in stats.values():
             scored = entry["scored"]
             entry["accuracy_pct"] = round(100.0 * entry["correct"] / scored, 2) if scored else None
             entry["brier"] = round(entry.pop("brier_sum") / scored, 4) if scored else None
+            entry["log_loss"] = round(entry.pop("log_loss_sum") / scored, 4) if scored else None
             # STAT-003 (0.1.108): точність без довірчого інтервалу — неповна цифра.
             entry["accuracy_ci95"] = wilson_ci95_pct(entry["correct"], scored)
         return stats

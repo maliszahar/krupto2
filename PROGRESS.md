@@ -23,6 +23,13 @@
 - `npm run typecheck`, `npm run build`, syntax checks; живий backend у sandbox: health 200, без токена 401, ціни без доступу до Binance — чесний DISCONNECTED/UNAVAILABLE.
 - Binance live, Electron binary/runtime, Windows GUI та installer не перевірені.
 
+## 0.2.13 — COINSTATS-001: формули метрик монет, явні знаменники, чесні невідомі
+
+- `per_symbol_stats` журналу прогнозів: додано per-coin `log_loss` (той самий кліп 1e-15, що в totals/per-model).
+- `coin_stats`: per-coin `log_loss` (passthrough), `parquet_coverage_pct` = parquet_rows/candles, `resolved_rate_pct` = resolved/predictions; без даних → None (UI «—»); totals: scored-weighted `log_loss` + загальне покриття Parquet.
+- UI «Статистика монет»: колонка LOG-LOSS ↓ (+підказка з монетковим орієнтиром 0.6931), підказки з відсотками та обома числами знаменника (Parquet; точність: «оцінено N з M вирішених (вирішено P% від усіх)»), підпис формул під таблицею.
+- COINSTATS-001 → TESTED. Тести: Python 484, Vitest 122, Node 35, build OK (sandbox).
+
 ## 0.2.12 — STAT-002: реєстр експериментів із негативними результатами
 
 - `PredictionJournalStore.experiment_registry()`: агрегує ВЕСЬ журнал прогонів (не лише останні 50) за ключем (вид прогону × монета × стратегія × варіант); per-kind чесні критерії негативності (ML-004 verdict / <50% / ≤ majority / return<0); best/worst метрики, лічильники прогонів і негативних, first/last seq. Ендпоінт `GET /api/predictions/experiments` + Electron allowlist.

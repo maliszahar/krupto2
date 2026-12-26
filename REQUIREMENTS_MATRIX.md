@@ -75,7 +75,7 @@
 | SCAN-002 | P1 / 15 | Opportunity Score окремий від ймовірності та hard gates | DEFERRED | — |
 | AI-001 | P0 / 14 | Пояснення сигналу лише з реальних ознак/правил | IN_PROGRESS | | 0.1.96: latest_explanation у live-звітах — top-3 внески ознак у logit навченої logistic-моделі (weight×standardized); константна модель → null; сегмент у live-нотах UI |
 | FUNNEL-001 | P1 / 15 | «Чому не торгує» має фактичні коди причин | DEFERRED | — |
-| COINSTATS-001 | P0 / 13 | Метрики монет формульні, знаменники/невідоме позначені | NOT_STARTED | — |
+| COINSTATS-001 | P0 / 13 | Метрики монет формульні, знаменники/невідоме позначені | TESTED | 0.2.13: формули STAT-001/002/003 опубліковано з явними знаменниками — точність correct/scored, Brier і log-loss за scored (per-coin log-loss додано в `per_symbol_stats` і `coin_stats`, totals — scored-weighted), `parquet_coverage_pct`=rows/candles, `resolved_rate_pct`=resolved/predictions; без даних — None/«—» ніколи не 0; UI: колонка LOG-LOSS, підказки з відсотками і обома числами знаменника, підпис формул з орієнтирами монетки (Brier 0.25, log-loss 0.6931) |
 | COINDNA-001 | P1 / 18 | Профіль поведінки із періодом та розміром вибірки | DEFERRED | — |
 | CROSS-001 | P1 / 18 | Кореляція не називається причинністю, дані point-in-time | DEFERRED | — |
 | FUTURES-002 | P1 / 16 | Funding, margin, liquidation із явними модельними межами | DEFERRED | — |
@@ -118,5 +118,5 @@
 Підсумок нижче генерується та перевіряється `scripts/check_requirements.py`; не редагуйте його вручну.
 
 <!-- generated-requirements-summary:start -->
-**Згенеровано перевіркою:** 101 унікальних ID. IMPLEMENTED 16; TESTED 35; IN_PROGRESS 18; NOT_STARTED 8; DEFERRED 20; BLOCKED 2; VERIFIED 2.
+**Згенеровано перевіркою:** 101 унікальних ID. IMPLEMENTED 16; TESTED 36; IN_PROGRESS 18; NOT_STARTED 7; DEFERRED 20; BLOCKED 2; VERIFIED 2.
 <!-- generated-requirements-summary:end -->

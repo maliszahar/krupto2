@@ -852,8 +852,8 @@ describe('0.1.62 topbar cleanup, sidebar settings/logs, auto dataset rebuild', (
     await act(async () => { logsButton.click(); });
     const area = container.querySelector<HTMLTextAreaElement>('.logs-text')!;
     expect(area).toBeTruthy();
-    expect(area.value).toContain('Версія: 0.2.12');
-    expect(container.querySelector('footer.footer')?.textContent).toContain('0.2.12'); // футер без застарілої 0.1.47
+    expect(area.value).toContain('Версія: 0.2.13');
+    expect(container.querySelector('footer.footer')?.textContent).toContain('0.2.13'); // футер без застарілої 0.1.47
     expect(area.value).toContain('Самоперевірка:');
     const copyButton = [...container.querySelectorAll<HTMLButtonElement>('button')]
       .find(button => button.textContent?.includes('Копіювати діагностику'))!;
@@ -1747,7 +1747,9 @@ describe('0.1.93 coin statistics page (STAT-001)', () => {
       coins: [{
         symbol: 'ZILUSDT', candles: 884431, parquet_rows: 883821,
         predictions: 463, resolved: 458, scored: 458, correct: 243,
-        accuracy_pct: 53.06, accuracy_ci95: [48.5, 57.6], brier: 0.2515, pending: 5, journal_runs: 6,
+        accuracy_pct: 53.06, accuracy_ci95: [48.5, 57.6], brier: 0.2515,
+        log_loss: 0.6935, parquet_coverage_pct: 99.9, resolved_rate_pct: 98.9,
+        pending: 5, journal_runs: 6,
         last_backtest: {seq: 12, strategy: 'rsi_rule', total_return_pct: 3.5,
           buy_hold_return_pct: 5.0, fees_paid: 70.0, max_drawdown_pct: 12.0,
           exposure_pct: 40.0},
@@ -1767,6 +1769,10 @@ describe('0.1.93 coin statistics page (STAT-001)', () => {
     expect(container.textContent).toContain('95% ДІ 48.5–57.6%');
     expect(container.textContent).toContain('53.06%');
     expect(container.textContent).toContain('0.2515');
+    // COINSTATS-001 (0.2.13): колонка log-loss, явні знаменники, формули в підписі.
+    expect(container.textContent).toContain('LOG-LOSS ↓');
+    expect(container.textContent).toContain('0.6935');
+    expect(container.textContent).toContain('Формули й знаменники (COINSTATS-001)');
     // 0.1.105: останній бектест монети з журналу видно в тій самій таблиці.
     expect(container.textContent).toContain('rsi_rule 3.5% · у ринку 40%');
   });

@@ -364,3 +364,19 @@ def test_recent_predictions_no_correction_below_evidence_floor(tmp_path):
     report = store.recent_predictions(limit=5)
     assert report["calibration_correction"] is None
     assert report["totals"]["symbols_scored"] == 1
+
+
+def test_per_symbol_stats_log_loss_known_value(tmp_path):
+    # COINSTATS-001 (0.2.13): per-coin log-loss with the same clipping as totals.
+    # -(ln 0.7 + ln(1-0.6)) / 2 = 0.6365 (той самий контрольний випадок, що й у totals).
+    store = PredictionLogStore(tmp_path)
+    store.append_many([
+        _record(bar_index=10, predicted_probability_up=0.7),  # UP, correct
+        _record(bar_index=11, bar_open_time_ms=660_000,
+                predicted_probability_up=0.6, actual_direction="DOWN",
+                correct=False),  # wrong
+    ])
+    stats = store.per_symbol_stats()
+    assert stats["BTCUSDT"]["log_loss"] == 0.6365
+    assert stats["BTCUSDT"]["scored"] == 2
+    assert stats["BTCUSDT"]["correct"] == 1

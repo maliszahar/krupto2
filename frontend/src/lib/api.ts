@@ -60,6 +60,10 @@ export type CoinStatRow = {
   accuracy_ci95_adjusted?: [number, number] | null;
   significant?: boolean;
   significant_adjusted?: boolean;
+  // COINSTATS-001 (0.2.13): derived rates with explicit denominators.
+  parquet_coverage_pct?: number | null;
+  resolved_rate_pct?: number | null;
+  log_loss?: number | null;
   brier: number | null;
   pending: number;
   journal_runs: number;
@@ -124,6 +128,7 @@ export type CoinStatistics = {
     // STAT-003 completion (0.2.11): multiple-testing family accounting.
     coins_scored?: number; expected_false_positives?: number;
     significant_coins?: number; significant_adjusted_coins?: number;
+    log_loss?: number | null; parquet_coverage_pct?: number | null;
     pending: number; journal_runs: number;
   };
   invalid_lines: { predictions?: number; journal?: number };

@@ -74,10 +74,22 @@ def build_coin_statistics(*, history_status: dict, parquet_status: dict,
         correct_coin = _positive_int(predicted.get("correct"))
         raw_ci = wilson_ci95_pct(correct_coin, scored_coin)
         adjusted_ci = adjusted_ci95_pct(correct_coin, scored_coin, family_size)
+        # COINSTATS-001 (0.2.13): derived rates with EXPLICIT denominators;
+        # a rate without data is None (shown «—»), never a silent 0%.
+        candles_coin = candles.get(symbol, 0)
+        parquet_coin = parquet_rows.get(symbol, 0)
+        predictions_coin = _positive_int(predicted.get("predictions"))
+        resolved_coin = _positive_int(predicted.get("resolved"))
         coins.append({
             "symbol": symbol,
-            "candles": candles.get(symbol, 0),
-            "parquet_rows": parquet_rows.get(symbol, 0),
+            "candles": candles_coin,
+            "parquet_rows": parquet_coin,
+            "parquet_coverage_pct": (
+                round(100.0 * parquet_coin / candles_coin, 1) if candles_coin else None),
+            "resolved_rate_pct": (
+                round(100.0 * resolved_coin / predictions_coin, 1)
+                if predictions_coin else None),
+            "log_loss": predicted.get("log_loss"),
             "predictions": _positive_int(predicted.get("predictions")),
             "resolved": _positive_int(predicted.get("resolved")),
             "scored": scored_coin,
@@ -99,6 +111,18 @@ def build_coin_statistics(*, history_status: dict, parquet_status: dict,
 
     scored = sum(coin["scored"] for coin in coins)
     correct = sum(coin["correct"] for coin in coins)
+    # COINSTATS-001 (0.2.13): totals-level derived metrics — log-loss is the
+    # scored-weighted mean of per-coin values (same denominator discipline).
+    log_loss_weighted = sum(
+        float(coin["log_loss"]) * coin["scored"] for coin in coins
+        if isinstance(coin.get("log_loss"), (int, float))
+        and not isinstance(coin.get("log_loss"), bool) and coin["scored"] > 0)
+    log_loss_scored = sum(
+        coin["scored"] for coin in coins
+        if isinstance(coin.get("log_loss"), (int, float))
+        and not isinstance(coin.get("log_loss"), bool) and coin["scored"] > 0)
+    total_candles = sum(coin["candles"] for coin in coins)
+    total_parquet = sum(coin["parquet_rows"] for coin in coins)
     totals = {
         "coins_with_data": len(coins),
         "candles": sum(coin["candles"] for coin in coins),
@@ -109,6 +133,10 @@ def build_coin_statistics(*, history_status: dict, parquet_status: dict,
         "correct": correct,
         "accuracy_pct": round(100.0 * correct / scored, 2) if scored else None,
         "accuracy_ci95": wilson_ci95_pct(correct, scored),
+        "log_loss": (round(log_loss_weighted / log_loss_scored, 4)
+                     if log_loss_scored else None),
+        "parquet_coverage_pct": (
+            round(100.0 * total_parquet / total_candles, 1) if total_candles else None),
         # STAT-003 completion (0.2.11): how many coins were scanned, how
         # many false positives pure luck expects among them, and how
         # many coins are still significant after the family correction.
