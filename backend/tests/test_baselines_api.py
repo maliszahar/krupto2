@@ -64,6 +64,27 @@ def _seed_and_export(n=250):
     main_module._get_parquet_store().export("BTCUSDT", "1m")
 
 
+def _seed_and_export_multi(base_n=900, helper_n=180):
+    # 0.2.36: осцилюючі ряди 1m + 5m (обидва напрями в мітках) для AI5.
+    import math as _math
+    store = main_module._get_history_store()
+    for interval, step, count, phase in (("1m", STEP, base_n, 0.0),
+                                         ("5m", STEP * 5, helper_n, 1.7)):
+        start = BASE - (BASE % step)  # історія вимагає свічок на часовій сітці
+        candles = []
+        for i in range(count):
+            close = 100.0 + 8.0 * _math.sin(i / 11.0 + phase) + 0.02 * i
+            candles.append({
+                "open_time_ms": start + i * step,
+                "close_time_ms": start + i * step + step - 1,
+                "open": str(close - 0.05), "high": str(close + 0.08),
+                "low": str(close - 0.08), "close": str(close),
+                "volume": str(10 + (i % 5)),
+            })
+        store.append_candles("BTCUSDT", interval, candles, received_at=RECEIVED)
+        main_module._get_parquet_store().export("BTCUSDT", interval)
+
+
 def _post(body, headers=AUTH):
     return ("POST", "/api/history/baselines", {"headers": headers, "json": body})
 
@@ -331,6 +352,33 @@ def test_per_bar_bulk_validation_and_idle_cancel(baselines_client):
     assert cancel_idle.status_code == 200
     assert cancel_idle.json()["running"] is False
     assert no_token.status_code == 401
+
+
+def test_per_bar_multi_1m5m_in_report_and_arena(baselines_client):
+    # 0.2.36: на 1m за наявної історії 5m звіт має multi, а арена — рядок
+    # AI5 із точністю, Brier та MAE одним записом на бар.
+    _seed_and_export_multi()
+    (report,) = baselines_client([
+        _post({"symbol": "BTCUSDT", "interval": "1m", "horizon": 5,
+               "per_bar_predictions": True})])
+    assert report.status_code == 200, report.text
+    body = report.json()
+    assert "multi_1m5m" in body["models"]
+    assert body["multi"] is not None
+    assert body["multi"]["scored"] > 0
+    assert body["multi"]["mae_return_pct"] is not None
+    assert body["multi"]["brier_score"] is not None
+    assert body["predictions_recorded"] > 0
+    (arena,) = baselines_client([
+        ("GET", "/api/predictions/arena", {"headers": AUTH})])
+    assert arena.status_code == 200, arena.text
+    by_strategy = {row["strategy"]: row for row in arena.json()["models"]}
+    assert "multi_1m5m" in by_strategy
+    multi_row = by_strategy["multi_1m5m"]
+    assert multi_row["coins"] == 1
+    assert multi_row["accuracy_pct"] is not None
+    assert multi_row["brier"] is not None
+    assert multi_row["mae_return_pct"] is not None
 
 
 def test_per_bar_predictions_must_be_bool(baselines_client):

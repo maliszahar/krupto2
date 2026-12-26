@@ -147,6 +147,8 @@ def build_per_bar_record(report: dict, *, app_version=None) -> dict:
         "calibration_correction": copy.deepcopy(report.get("calibration_correction")),
         # AI4 (0.2.34): підсумок відстані — у журнал прогонів поруч із записом.
         "regression": copy.deepcopy(report.get("regression")),
+        # AI5 (0.2.36): підсумок спільної 1m+5m моделі (шанс + очікуваний %).
+        "multi": copy.deepcopy(report.get("multi")),
         "predictions_recorded": report.get("predictions_recorded", 0),
     })
     return record

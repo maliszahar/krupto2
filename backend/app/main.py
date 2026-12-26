@@ -215,7 +215,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         await service.client.close()
 
 
-app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.2.35", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.2.36", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
 logger = logging.getLogger(__name__)
 
@@ -3147,7 +3147,8 @@ async def history_baselines(payload: HistoryBaselinesRequest):
             # журнал по свічках після оцінки, нижче.
             report = await asyncio.to_thread(
                 _run_heavy, evaluate_parquet_per_bar, _get_parquet_store(), symbol, interval,
-                horizon=payload.horizon)
+                horizon=payload.horizon,
+                multi_helper_interval=("5m" if interval == "1m" else None))
             builder = build_per_bar_record
         elif payload.live_predictions:
             # PRED-002 live layer (0.1.84): прогнози для найновіших свічок,
@@ -3245,7 +3246,8 @@ def _run_per_bar_bulk(symbols: list[str], interval: str, horizon: int) -> None:
                 existing = _get_prediction_log().prediction_keys(symbol, interval)
                 report = _run_heavy(
                     evaluate_parquet_per_bar, _get_parquet_store(), symbol, interval,
-                    horizon=horizon, existing_keys=existing, skip_if_complete=True)
+                    horizon=horizon, existing_keys=existing, skip_if_complete=True,
+                    multi_helper_interval=("5m" if interval == "1m" else None))
                 if report.pop("skipped_complete", False):
                     skipped = True
                 else:

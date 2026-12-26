@@ -48,6 +48,7 @@ forecast distances instead of at one arbitrary horizon.
 """
 from __future__ import annotations
 
+import bisect
 import math
 from datetime import datetime
 
@@ -288,6 +289,16 @@ def _calibration(prob_pairs: list, bins: int = 10) -> dict | None:
         "expected_calibration_error": round(ece, 4),
         "bins": rows,
     }
+
+
+# AI5 (0.2.36): спільна модель 1m+5m — ті самі 11 ознак хвилинок плюс ті
+# самі 11 ознак останньої ЗАКРИТОЇ 5m свічки (без підглядання в майбутнє).
+# Один запис на бар несе і шанс угору (логістика), і очікуваний рух у %
+# (ridge): арена показує AI5 одним рядком із точністю, Brier і MAE.
+MULTI_STRATEGY = "multi_1m5m"
+MULTI_MODEL_VERSION = "multi-1m5m-stdlib-v1"
+MULTI_FEATURE_NAMES = FEATURE_NAMES + tuple(f"m5_{name}" for name in FEATURE_NAMES)
+_MULTI_MIN_TRAIN_ROWS = 40
 
 
 def _regression_summary(pairs: list[tuple[float, float]], correct: int) -> dict:
@@ -640,10 +651,56 @@ def evaluate_columns_horizons(columns: dict, *, horizons=HORIZON_COMPARISON_HORI
     }
 
 
+def _multi_feature_map(columns: dict, labeled: list, helper_columns: dict,
+                       helper_step_ms: int | None) -> dict[int, dict]:
+    """AI5 (0.2.36): combined base+helper features per labeled base bar.
+
+    For each base bar we take the features of the LATEST helper bar whose
+    ``close_time_ms`` is not after the base bar's own close time — the
+    still-forming helper candle is never visible, so there is no lookahead
+    (the 5m row used for a 1m bar closing inside that 5m candle is the
+    PREVIOUS 5m candle). Missing helper history yields ``None`` helper
+    features, which the models treat as "abstain", exactly like warm-up.
+    """
+    try:
+        helper_rows = compute_features(helper_columns, step_ms=helper_step_ms)
+    except (FeatureError, KeyError, TypeError, ValueError):
+        return {}
+    helper_close = helper_columns.get("close_time_ms") or []
+    base_close = columns.get("close_time_ms") or []
+    entries: list[tuple[int, dict]] = []
+    for row in helper_rows:
+        j = row["index"]
+        if 0 <= j < len(helper_close):
+            try:
+                entries.append((int(helper_close[j]), row["features"]))
+            except (TypeError, ValueError):
+                continue
+    entries.sort(key=lambda e: e[0])
+    times = [e[0] for e in entries]
+    combined_map: dict[int, dict] = {}
+    for index, feats, _actual in labeled:
+        if not (0 <= index < len(base_close)):
+            continue
+        try:
+            base_time = int(base_close[index])
+        except (TypeError, ValueError):
+            continue
+        pos = bisect.bisect_right(times, base_time) - 1
+        helper_feats = entries[pos][1] if pos >= 0 else None
+        combined = dict(feats)
+        for name in FEATURE_NAMES:
+            combined[f"m5_{name}"] = helper_feats.get(name) if helper_feats else None
+        combined_map[index] = combined
+    return combined_map
+
+
 def evaluate_columns_per_bar(columns: dict, *, horizon: int = 5, test_fraction: float = 0.3,
                            step_ms: int | None = None,
                            existing_keys: set | None = None,
-                           skip_if_complete: bool = False) -> dict:
+                           skip_if_complete: bool = False,
+                           helper_columns: dict | None = None,
+                           helper_step_ms: int | None = None) -> dict:
     """PRED-002 core: one prediction per held-out bar per arena model, with outcome.
 
     AI-арена (0.1.110): the same train/test bars are judged by AI1
@@ -674,6 +731,42 @@ def evaluate_columns_per_bar(columns: dict, *, horizon: int = 5, test_fraction: 
     if not train or not test:
         raise BaselineError("Не вдалося сформувати навчальну/тестову частини без перетину в часі.")
 
+    # AI4 (0.2.34): той самий тренувальний шматок, ціль — не знак, а
+    # відсоток ходу за горизонт. Закриття беремо з тих самих колонок.
+    raw_closes = columns.get("close") or []
+    closes: list[float] = []
+    closes_ok = True
+    for value in raw_closes:
+        try:
+            closes.append(float(value))
+        except (TypeError, ValueError):
+            closes_ok = False
+            break
+
+    def _actual_return_pct(bar_index: int) -> float | None:
+        if (not closes_ok or bar_index < 0 or bar_index + horizon >= len(closes)
+                or closes[bar_index] <= 0):
+            return None
+        return (closes[bar_index + horizon] / closes[bar_index] - 1.0) * 100.0
+
+    # AI5 (0.2.36): спільні ознаки за баром основної серії (див.
+    # _multi_feature_map): лише закриті 5m свічки, без підглядання.
+    multi_map: dict[int, dict] = {}
+    multi_active = False
+    multi_usable_train: list[tuple[int, dict, int]] = []
+    if helper_columns is not None:
+        multi_map = _multi_feature_map(columns, labeled, helper_columns, helper_step_ms)
+        multi_usable_train = [
+            (i, multi_map[i], a) for i, _f, a in train
+            if i in multi_map
+            and _usable_features(multi_map[i], MULTI_FEATURE_NAMES) is not None
+        ]
+        _labels = {a for _i, _c, a in multi_usable_train}
+        _ret_usable = sum(1 for i, _c, _a in multi_usable_train
+                          if _actual_return_pct(i) is not None)
+        multi_active = (len(multi_usable_train) >= _MULTI_MIN_TRAIN_ROWS
+                        and len(_labels) == 2 and _ret_usable >= 20)
+
     if skip_if_complete and existing_keys:
         # 0.2.35: масовий прогін по універсу. Якщо всі чотири моделі для
         # цього набору тестових свічок уже записані в журнал — тренувати
@@ -682,14 +775,26 @@ def evaluate_columns_per_bar(columns: dict, *, horizon: int = 5, test_fraction: 
         expected = [index for index, feats, _actual in test
                     if _usable_features(feats) is not None]
         strategies = ("logistic", "forest", "knn", "regression")
-        if expected and all((index, horizon, strategy) in existing_keys
-                            for index in expected for strategy in strategies):
+        complete = bool(expected) and all(
+            (index, horizon, strategy) in existing_keys
+            for index in expected for strategy in strategies)
+        if complete and multi_active:
+            expected_multi = [index for index, _f, _a in test
+                              if index in multi_map
+                              and _usable_features(
+                                  multi_map[index], MULTI_FEATURE_NAMES) is not None]
+            complete = all((index, horizon, MULTI_STRATEGY) in existing_keys
+                           for index in expected_multi)
+        if complete:
             return {
                 "mode": "per_bar_predictions",
                 "strategy": "logistic",
-                "models": list(strategies),
-                "recorded_by_model": {name: 0 for name in strategies},
+                "models": list(strategies) + ([MULTI_STRATEGY] if helper_columns is not None else []),
+                "recorded_by_model": ({name: 0 for name in strategies}
+                                      | ({MULTI_STRATEGY: 0} if helper_columns is not None else {})),
                 "regression": _regression_summary([], 0),
+                "multi": ({**_regression_summary([], 0), "brier_score": None}
+                          if helper_columns is not None else None),
                 "skipped_complete": True,
                 "horizon_bars": horizon,
                 "rows_total": n,
@@ -716,29 +821,21 @@ def evaluate_columns_per_bar(columns: dict, *, horizon: int = 5, test_fraction: 
         ("forest", FOREST_MODEL_VERSION, _forest_proba, train_forest(train_rows)),
         ("knn", KNN_MODEL_VERSION, _knn_proba, train_knn(train_rows)),
     )
-    # AI4 (0.2.34): той самий тренувальний шматок, ціль — не знак, а
-    # відсоток ходу за горизонт. Закриття беремо з тих самих колонок.
-    raw_closes = columns.get("close") or []
-    closes: list[float] = []
-    closes_ok = True
-    for value in raw_closes:
-        try:
-            closes.append(float(value))
-        except (TypeError, ValueError):
-            closes_ok = False
-            break
-
-    def _actual_return_pct(bar_index: int) -> float | None:
-        if (not closes_ok or bar_index < 0 or bar_index + horizon >= len(closes)
-                or closes[bar_index] <= 0):
-            return None
-        return (closes[bar_index + horizon] / closes[bar_index] - 1.0) * 100.0
-
     regression_train_rows = [
         (feats, pct) for _i, feats, _a in train
         if (pct := _actual_return_pct(_i)) is not None
     ]
     regression_model = train_ridge(regression_train_rows)
+    # AI5 (0.2.36): та сама тренувальна частина, ширші ознаки 1m+5m.
+    multi_logistic_model = None
+    multi_ridge_model = None
+    if multi_active:
+        multi_logistic_model = train_logistic(
+            [(c, a) for _i, c, a in multi_usable_train], MULTI_FEATURE_NAMES)
+        multi_ridge_model = train_ridge(
+            [(c, pct) for i, c, _a in multi_usable_train
+             if (pct := _actual_return_pct(i)) is not None],
+            MULTI_FEATURE_NAMES)
     regression_pairs: list[tuple[float, float]] = []
     regression_correct = 0
     open_times = columns.get("open_time_ms") or []
@@ -749,6 +846,12 @@ def evaluate_columns_per_bar(columns: dict, *, horizon: int = 5, test_fraction: 
     skipped = 0
     recorded_by_model: dict[str, int] = {name: 0 for name, _v, _f, _m in specs}
     recorded_by_model["regression"] = 0
+    if helper_columns is not None:
+        recorded_by_model[MULTI_STRATEGY] = 0
+    multi_scored = 0
+    multi_correct = 0
+    multi_brier_terms: list[float] = []
+    multi_ret_pairs: list[tuple[float, float]] = []
     for index, feats, actual in test:
         open_time = None
         if 0 <= index < len(open_times):
@@ -804,14 +907,48 @@ def evaluate_columns_per_bar(columns: dict, *, horizon: int = 5, test_fraction: 
                 "actual_return_pct": round(actual_pct, 6),
                 "correct": regression_is_correct,
             })
+        # AI5 (0.2.36): один запис — і шанс угору (логістика 1m+5m), і
+        # очікуваний рух у % (ridge 1m+5m). Напрям — за ймовірністю.
+        if multi_active and multi_logistic_model is not None and multi_ridge_model is not None:
+            combined = multi_map.get(index)
+            if combined is not None:
+                multi_prob = _logreg_proba(multi_logistic_model, combined)
+                multi_pct = predict_return_pct(multi_ridge_model, combined)
+                if multi_prob is not None and multi_pct is not None and actual_pct is not None:
+                    multi_up = multi_prob >= 0.5
+                    multi_is_correct = multi_up == (actual == 1)
+                    multi_scored += 1
+                    if multi_is_correct:
+                        multi_correct += 1
+                    multi_brier_terms.append(
+                        (multi_prob - (1.0 if actual == 1 else 0.0)) ** 2)
+                    multi_ret_pairs.append((multi_pct, actual_pct))
+                    recorded_by_model[MULTI_STRATEGY] += 1
+                    predictions.append({
+                        "strategy": MULTI_STRATEGY,
+                        "model_version": MULTI_MODEL_VERSION,
+                        "bar_index": index,
+                        "bar_open_time_ms": open_time,
+                        "predicted_probability_up": round(multi_prob, 6),
+                        "predicted_direction": "UP" if multi_up else "DOWN",
+                        "predicted_return_pct": round(multi_pct, 6),
+                        "actual_direction": "UP" if actual == 1 else "DOWN",
+                        "actual_return_pct": round(actual_pct, 6),
+                        "correct": multi_is_correct,
+                    })
     calibration = _calibration(prob_pairs)
     # Підсумок звіту — за AI1 (logistic); записи арени ширші на AI4.
     scored = len(prob_pairs)
     return {
         "mode": "per_bar_predictions",
         "strategy": "logistic",
-        "models": [name for name, _v, _f, _m in specs] + ["regression"],
+        "models": ([name for name, _v, _f, _m in specs] + ["regression"]
+                   + ([MULTI_STRATEGY] if helper_columns is not None else [])),
         "regression": _regression_summary(regression_pairs, regression_correct),
+        "multi": ({**_regression_summary(multi_ret_pairs, multi_correct),
+                    "brier_score": (round(sum(multi_brier_terms) / len(multi_brier_terms), 4)
+                                    if multi_brier_terms else None)}
+                   if helper_columns is not None else None),
         "recorded_by_model": recorded_by_model,
         "horizon_bars": horizon,
         "rows_total": n,
@@ -1212,12 +1349,28 @@ def evaluate_parquet_triple_barrier(parquet_store: ParquetStore, symbol: str, in
 def evaluate_parquet_per_bar(parquet_store: ParquetStore, symbol: str, interval: str,
                              *, horizon: int = 5,
                              existing_keys: set | None = None,
-                             skip_if_complete: bool = False) -> dict:
-    """Load one verified Parquet series and predict every held-out bar (PRED-002)."""
+                             skip_if_complete: bool = False,
+                             multi_helper_interval: str | None = None) -> dict:
+    """Load one verified Parquet series and predict every held-out bar (PRED-002).
+
+    AI5 (0.2.36): коли ``multi_helper_interval`` задано (для 1m це "5m") і
+    серія помічника існує, поруч тренується спільна модель 1m+помічник.
+    Відсутня серія помічника — просто без AI5, решта моделей незмінні.
+    """
     columns = _load_parquet_columns(parquet_store, symbol, interval)
+    helper_columns = None
+    helper_step_ms = None
+    if multi_helper_interval:
+        try:
+            helper_columns = _load_parquet_columns(
+                parquet_store, symbol, multi_helper_interval)
+            helper_step_ms = INTERVALS_MS[multi_helper_interval]
+        except ParquetError:
+            helper_columns = None  # немає історії помічника — AI5 пропускається
     report = evaluate_columns_per_bar(
         columns, horizon=horizon, step_ms=INTERVALS_MS[interval],
-        existing_keys=existing_keys, skip_if_complete=skip_if_complete)
+        existing_keys=existing_keys, skip_if_complete=skip_if_complete,
+        helper_columns=helper_columns, helper_step_ms=helper_step_ms)
     return {
         "symbol": symbol,
         "interval": interval,

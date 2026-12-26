@@ -901,8 +901,8 @@ describe('0.1.62 topbar cleanup, sidebar settings/logs, auto dataset rebuild', (
     await act(async () => { logsButton.click(); });
     const area = container.querySelector<HTMLTextAreaElement>('.logs-text')!;
     expect(area).toBeTruthy();
-    expect(area.value).toContain('Версія: 0.2.35');
-    expect(container.querySelector('footer.footer')?.textContent).toContain('0.2.35'); // футер без застарілої 0.1.47
+    expect(area.value).toContain('Версія: 0.2.36');
+    expect(container.querySelector('footer.footer')?.textContent).toContain('0.2.36'); // футер без застарілої 0.1.47
     expect(area.value).toContain('Самоперевірка:');
     const copyButton = [...container.querySelectorAll<HTMLButtonElement>('button')]
       .find(button => button.textContent?.includes('Копіювати діагностику'))!;
@@ -2061,6 +2061,10 @@ describe('0.1.106 forecasts page (PRED-002 list)', () => {
          resolved: 258, scored: 258, correct: 150, pending: 0, coins: 1,
          accuracy_pct: 58.14, accuracy_ci95: [52.0, 64.0], brier: null, log_loss: null,
          mae_return_pct: 0.42, return_scored: 258},
+        {strategy: 'multi_1m5m', model_version: 'multi-1m5m-stdlib-v1', predictions: 200,
+         resolved: 200, scored: 200, correct: 130, pending: 0, coins: 1,
+         accuracy_pct: 65.0, accuracy_ci95: [58.0, 71.3], brier: 0.21, log_loss: 0.6,
+         mae_return_pct: 0.31, return_scored: 200},
       ],
     } as never);
     await renderApp();
@@ -2069,6 +2073,8 @@ describe('0.1.106 forecasts page (PRED-002 list)', () => {
     expect(container.textContent).toContain('AI2 · Forest (дерева)');
     expect(container.textContent).toContain('AI3 · k-NN (сусіди)');
     expect(container.textContent).toContain('AI4 · Відстань (% ходу)');
+    expect(container.textContent).toContain('AI5 · 1m+5m (спільна)');
+    expect(container.textContent).toContain('0.31%');
     expect(container.textContent).toContain('ПОМИЛКА ВІДСТАНІ');
     expect(container.textContent).toContain('0.42%');
     expect(container.textContent).toContain('★ найточніша');

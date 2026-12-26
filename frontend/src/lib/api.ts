@@ -646,6 +646,9 @@ export type PerBarPredictionsReport = {
   recorded_by_model?: Record<string, number>;
   regression?: {scored: number; correct: number; accuracy_pct: number | null;
                mae_return_pct: number | null; bias_pct: number | null; correlation: number | null};
+  multi?: {scored: number; correct: number; accuracy_pct: number | null;
+          mae_return_pct: number | null; bias_pct: number | null; correlation: number | null;
+          brier_score: number | null} | null;
   prediction_log_error?: string;
   journal?: {seq: number; record_id: string};
   journal_error?: string;

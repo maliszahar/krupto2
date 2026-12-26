@@ -32,9 +32,10 @@ _MIN_TRAIN_ROWS = 20
 
 
 class RidgeModel:
-    __slots__ = ("means", "stds", "weights", "bias", "constant")
+    __slots__ = ("means", "stds", "weights", "bias", "constant", "feature_names")
 
-    def __init__(self, means, stds, weights, bias, constant=None) -> None:
+    def __init__(self, means, stds, weights, bias, constant=None,
+                 feature_names=FEATURE_NAMES) -> None:
         # ``bias`` is the train target mean (intercept); ``constant`` is
         # the degenerate prediction in percent when weights are unusable.
         self.means = means
@@ -42,6 +43,8 @@ class RidgeModel:
         self.weights = weights
         self.bias = bias
         self.constant = constant
+        # 0.2.36: AI5 тренується на 1m+5m ознаках; AI4 — стандартні.
+        self.feature_names = tuple(feature_names)
 
 
 def _solve_linear(matrix: list[list[float]], vector: list[float]) -> list[float] | None:
@@ -66,11 +69,12 @@ def _solve_linear(matrix: list[list[float]], vector: list[float]) -> list[float]
     return [aug[i][n] for i in range(n)]
 
 
-def train_ridge(rows: list[tuple[dict, float]]) -> RidgeModel:
+def train_ridge(rows: list[tuple[dict, float]], feature_names=FEATURE_NAMES) -> RidgeModel:
     """Train on (features, forward return in percent) rows. Deterministic."""
+    feature_names = tuple(feature_names)
     usable: list[tuple[list[float], float]] = []
     for features, target in rows:
-        values = _usable(features)
+        values = _usable(features, feature_names)
         if values is None:
             continue
         try:
@@ -80,12 +84,13 @@ def train_ridge(rows: list[tuple[dict, float]]) -> RidgeModel:
         if math.isfinite(pct):
             usable.append((values, pct))
     if not usable:
-        return RidgeModel((), (), None, 0.0, constant=0.0)
+        return RidgeModel((), (), None, 0.0, constant=0.0, feature_names=feature_names)
     target_mean = sum(y for _x, y in usable) / len(usable)
     if len(usable) < _MIN_TRAIN_ROWS:
-        return RidgeModel((), (), None, target_mean, constant=target_mean)
+        return RidgeModel((), (), None, target_mean, constant=target_mean,
+                          feature_names=feature_names)
 
-    dim = len(FEATURE_NAMES)
+    dim = len(feature_names)
     n = len(usable)
     means = [sum(x[j] for x, _y in usable) / n for j in range(dim)]
     stds = []
@@ -106,13 +111,15 @@ def train_ridge(rows: list[tuple[dict, float]]) -> RidgeModel:
         matrix_xtx[j][j] += _RIDGE_LAMBDA * n
     weights = _solve_linear(matrix_xtx, vector_xty)
     if weights is None:
-        return RidgeModel((), (), None, target_mean, constant=target_mean)
-    return RidgeModel(tuple(means), tuple(stds), tuple(weights), target_mean)
+        return RidgeModel((), (), None, target_mean, constant=target_mean,
+                          feature_names=feature_names)
+    return RidgeModel(tuple(means), tuple(stds), tuple(weights), target_mean,
+                      feature_names=feature_names)
 
 
 def predict_return_pct(model: RidgeModel, features: dict) -> float | None:
     """Expected forward return in percent, or None for unusable features."""
-    values = _usable(features)
+    values = _usable(features, model.feature_names)
     if values is None:
         return None
     if model.constant is not None:
