@@ -20,7 +20,8 @@ from pathlib import Path
 from threading import RLock
 from uuid import uuid4
 
-from .fee_engine import FeeAsset, FeePolicy, Fill, Liquidity, calculate_fill_fee
+from .fee_engine import (FeeAsset, FeeCalculationError, FeePolicy, Fill, Liquidity,
+                           calculate_fill_fee)
 from .ledger import AccountType, Ledger, LedgerError, Posting
 from .market import is_usdt_pair
 
@@ -71,6 +72,11 @@ class PaperTradeResult:
     realized_gross_pnl_usdt: Decimal | None
     idempotency_key: str
     replayed: bool = False
+    # FEE-001 (0.7.0): ефективний актив комісії ("USDT" | "BNB" | "BASE");
+    # fee_usdt — завжди USDT-еквівалент, fee_bnb — фактичне списання в BNB.
+    fee_asset: str = "USDT"
+    fee_bnb: Decimal = Decimal("0")
+    fee_base: Decimal = Decimal("0")
 
 
 @dataclass(frozen=True, slots=True)
@@ -99,6 +105,9 @@ class TradeRecord:
     created_at: str
     idempotency_key: str
     allocated_buy_fee_usdt: Decimal | None = None
+    fee_asset: str = "USDT"
+    fee_bnb: Decimal = Decimal("0")
+    fee_base: Decimal = Decimal("0")
 
 
 @dataclass(frozen=True, slots=True)
@@ -117,6 +126,9 @@ class SpotWalletSnapshot:
     # (їхня сума з net_result_closed дає старе «gross − усі комісії»).
     net_result_closed_usdt: Decimal = Decimal("0")
     buy_fees_open_usdt: Decimal = Decimal("0")
+    # FEE-001 (0.7.0): скільки BNB списано на комісії (USDT-еквівалент уже
+    # сидить у trading_fees_paid_usdt через memo угод, див. snapshot()).
+    bnb_fees_paid: Decimal = Decimal("0")
 
 
 class SpotPaperWallet:
@@ -202,7 +214,8 @@ class SpotPaperWallet:
                 self._create_snapshot(after_write=True)
             return self.snapshot()
 
-    def _positions_from_balances(self, balances) -> tuple[PaperPosition, ...]:
+    def _positions_from_balances(self, balances, base_fees_by_symbol=None,
+                                 bnb_fees_paid: Decimal = Decimal("0")) -> tuple[PaperPosition, ...]:
         positions: list[PaperPosition] = []
         # Symbols come from the journal itself (ASSET:SPOT:<SYM> /
         # ASSET:COST:<SYM> accounts), not a hardcoded list — any USDT pair
@@ -219,7 +232,14 @@ class SpotPaperWallet:
             settlement = balances.get((f"SETTLEMENT:SPOT:{symbol}", symbol), Decimal("0"))
             if quantity < 0 or cost < 0:
                 raise WalletError("Баланс позиції не може бути від'ємним.")
-            if settlement != quantity:
+            # FEE-001 (0.7.0): розрахунковий рахунок віддзеркалює ВАЛОВУ
+            # кількість угод; комісії в базовому активі та BNB-списання
+            # зменшують spot-баланс повз нього. Інваріант: settlement ==
+            # quantity + базові комісії символу (+ BNB-комісії для BNBusdt).
+            expected_settlement = quantity + (base_fees_by_symbol or {}).get(symbol, Decimal("0"))
+            if symbol == "BNBUSDT":
+                expected_settlement += bnb_fees_paid
+            if settlement != expected_settlement:
                 raise WalletError("Журнал позиції не сходиться з розрахунковим рахунком; snapshot заблоковано.")
             if quantity == 0:
                 if cost != 0:
@@ -243,8 +263,33 @@ class SpotPaperWallet:
             reserved = balances.get((_RESERVED_ACCOUNT, "USDT"), Decimal("0"))
             if cash < 0 or reserved < 0:
                 raise WalletError("Баланс cash/reserved не може бути від'ємним.")
-            positions = self._positions_from_balances(balances)
             fees_paid = balances.get((_FEES_ACCOUNT, "USDT"), Decimal("0"))
+            # FEE-001 (0.7.0): комісії в BNB/базовому активі лежать в інших
+            # валютах EXPENSE:FEES; USDT-еквівалент для звітності та суми для
+            # інваріанта позицій беремо з memo угод (fee там завжди еквівалент,
+            # fee_base/fee_bnb — фактичні списання в тих валютах).
+            bnb_fees_paid = Decimal("0")
+            bnb_fees_equiv_usdt = Decimal("0")
+            base_fees_by_symbol: dict[str, Decimal] = {}
+            for entry in entries:
+                if entry.kind not in (TRADE_BUY_KIND, TRADE_SELL_KIND):
+                    continue
+                try:
+                    memo = json.loads(entry.memo)
+                except (TypeError, ValueError):
+                    continue
+                try:
+                    if memo.get("fee_asset") == "BNB":
+                        bnb_fees_paid += Decimal(str(memo.get("fee_bnb") or "0"))
+                        bnb_fees_equiv_usdt += Decimal(str(memo.get("fee") or "0"))
+                    elif memo.get("fee_asset") == "BASE":
+                        sym = str(memo.get("symbol") or "")
+                        if sym:
+                            base_fees_by_symbol[sym] = (base_fees_by_symbol.get(sym, Decimal("0"))
+                                                        + Decimal(str(memo.get("fee_base") or "0")))
+                except (ArithmeticError, ValueError):
+                    continue
+            positions = self._positions_from_balances(balances, base_fees_by_symbol, bnb_fees_paid)
             realized_income = balances.get((_REALIZED_INCOME_ACCOUNT, "USDT"), Decimal("0"))
             realized_loss = balances.get((_REALIZED_LOSS_ACCOUNT, "USDT"), Decimal("0"))
             if fees_paid < 0 or realized_loss < 0:
@@ -263,10 +308,11 @@ class SpotPaperWallet:
             return SpotWalletSnapshot(
                 opening_exists, "USDT", cash, reserved, available,
                 positions=positions,
-                trading_fees_paid_usdt=fees_paid,
+                trading_fees_paid_usdt=fees_paid + bnb_fees_equiv_usdt,
                 realized_gross_pnl_usdt=realized_gross,
                 net_result_closed_usdt=net_result_closed,
                 buy_fees_open_usdt=open_buy_fees,
+                bnb_fees_paid=bnb_fees_paid,
             )
 
 
@@ -409,6 +455,9 @@ class SpotPaperWallet:
             cost_basis_released_usdt=Decimal(memo["basis"]) if memo["basis"] is not None else None,
             realized_gross_pnl_usdt=Decimal(memo["realized"]) if memo["realized"] is not None else None,
             idempotency_key=memo["key"], replayed=False,
+            fee_asset=str(memo.get("fee_asset") or "USDT"),
+            fee_bnb=Decimal(str(memo.get("fee_bnb") or "0")),
+            fee_base=Decimal(str(memo.get("fee_base") or "0")),
         )
 
     def _replay_trade(self, trade_key: str, expected_kind: str, *,
@@ -558,6 +607,8 @@ class SpotPaperWallet:
                         realized_net_pnl_usdt=net, realized_pnl_pct=pct,
                         created_at=entry.created_at, idempotency_key=result.idempotency_key,
                         allocated_buy_fee_usdt=allocated_now,
+                        fee_asset=result.fee_asset, fee_bnb=result.fee_bnb,
+                        fee_base=result.fee_base,
                     ))
             return tuple(reversed(records))
 
@@ -584,6 +635,8 @@ class SpotPaperWallet:
             "basis": format(result.cost_basis_released_usdt, "f") if result.cost_basis_released_usdt is not None else None,
             "realized": format(result.realized_gross_pnl_usdt, "f") if result.realized_gross_pnl_usdt is not None else None,
             "key": result.idempotency_key,
+            "fee_asset": result.fee_asset, "fee_bnb": format(result.fee_bnb, "f"),
+            "fee_base": format(result.fee_base, "f"),
         }
         if request_amount is not None:
             # RA-07: відбиток запитуваної суми (без ціни) для звірки replay.
@@ -607,7 +660,11 @@ class SpotPaperWallet:
                    quantity_step: Decimal | None = None,
                    min_qty: Decimal | None = None,
                    min_notional: Decimal | None = None,
-                   liquidity: Liquidity = Liquidity.TAKER) -> PaperTradeResult:
+                   liquidity: Liquidity = Liquidity.TAKER,
+                   fee_asset: FeeAsset = FeeAsset.QUOTE,
+                   bnb_quote_price: Decimal | None = None,
+                   bnb_price_source: str | None = None,
+                   bnb_price_as_of: str | None = None) -> PaperTradeResult:
         """Spend up to ``amount_usdt`` (fee included) at an explicit ask price.
 
         ``request_amount_usdt`` (RA-07): the caller-level amount the
@@ -638,7 +695,10 @@ class SpotPaperWallet:
             rate = fee_policy.rate_for(liquidity)
             with localcontext() as context:
                 context.prec = 50
-                target_notional = amount_usdt / (Decimal("1") + rate)
+                # FEE-001 (0.7.0): за комісії в BNB уся сума йде в ноціональ;
+                # движок за браку BNB відкотить комісію в базовий актив.
+                target_notional = (amount_usdt if fee_asset is FeeAsset.BNB
+                                   else amount_usdt / (Decimal("1") + rate))
                 quantity = (target_notional / price).quantize(_QUANTUM_8DP, rounding=ROUND_DOWN)
             if quantity_step is not None:
                 # RA-08: кількість кратна біржовому кроку (ROUND_DOWN —
@@ -647,26 +707,67 @@ class SpotPaperWallet:
             if quantity <= 0:
                 raise WalletError("Сума купівлі надто мала для цієї ціни.")
             self._check_venue_minimums(symbol, quantity, price, min_qty, min_notional)
-            fill = Fill(quantity, price, liquidity, fee_asset=FeeAsset.QUOTE)
-            fee = calculate_fill_fee(fill, fee_policy)
+            bnb_balance = (self._ledger.balance("ASSET:SPOT:BNBUSDT", "BNBUSDT")
+                           if fee_asset is FeeAsset.BNB else None)
+            try:
+                fill = Fill(quantity, price, liquidity, fee_asset=fee_asset,
+                            bnb_quote_price=bnb_quote_price,
+                            bnb_price_source=bnb_price_source,
+                            bnb_price_as_of=bnb_price_as_of,
+                            bnb_balance=bnb_balance)
+                fee = calculate_fill_fee(fill, fee_policy)
+            except FeeCalculationError as exc:
+                raise WalletError(str(exc)) from exc
             notional = fee.quote_notional
-            total = notional + fee.fee_quote_equivalent
+            effective = fee.fee_asset
+            if effective is FeeAsset.BNB:
+                received, basis_usdt, total = quantity, notional, notional
+            elif effective is FeeAsset.BASE:
+                received = quantity - fee.fee_base
+                if received <= 0:
+                    raise WalletError("Комісія в базовому активі перевищує кількість купівлі.")
+                # Базис — чиста ціна отриманої кількості; комісія рахується
+                # окремо (AUD-04), щоб не подвоїти її в чистому результаті.
+                basis_usdt = notional - fee.fee_quote_equivalent
+                total = notional
+            else:
+                received, basis_usdt = quantity, notional
+                total = notional + fee.fee_quote_equivalent
             if total > cash:  # defensive: quantization can only lower the debit
                 raise WalletError("Недостатньо віртуальних USDT на рахунку для цієї купівлі.")
             postings = [
-                Posting(f"ASSET:COST:{symbol}", AccountType.ASSET, "USDT", debit=notional),
-                Posting(f"ASSET:SPOT:{symbol}", AccountType.ASSET, symbol, debit=quantity),
+                Posting(f"ASSET:COST:{symbol}", AccountType.ASSET, "USDT", debit=basis_usdt),
+                Posting(f"ASSET:SPOT:{symbol}", AccountType.ASSET, symbol, debit=received),
                 Posting(f"SETTLEMENT:SPOT:{symbol}", AccountType.LIABILITY, symbol, credit=quantity),
                 Posting(_CASH_ACCOUNT, AccountType.ASSET, "USDT", credit=total),
             ]
-            if fee.fee_quote_equivalent > 0:
+            if effective is FeeAsset.BASE and fee.fee_base > 0:
+                # Подвійне відображення валютами: fee_base — монетою, еквівалент —
+                # USDT-витратою (snapshot trading_fees_paid читає саме її);
+                # кожен валютний блок Ledger лишається збалансованим окремо.
+                postings.insert(1, Posting(_FEES_ACCOUNT, AccountType.EXPENSE, symbol,
+                                           debit=fee.fee_base))
+                postings.append(Posting(_FEES_ACCOUNT, AccountType.EXPENSE, "USDT",
+                                        debit=fee.fee_quote_equivalent))
+            elif effective is FeeAsset.BNB and fee.fee_bnb > 0:
+                # NB: холдинг BNB у цьому журналі рахується у валютному токені
+                # пари "BNBUSDT" (як і будь-який базовий актив) — проводки
+                # комісії мусять бути в тій самій валюті, щоб Ledger збалансувався.
+                postings.insert(1, Posting(_FEES_ACCOUNT, AccountType.EXPENSE, "BNBUSDT",
+                                           debit=fee.fee_bnb))
+                postings.append(Posting("ASSET:SPOT:BNBUSDT", AccountType.ASSET, "BNBUSDT",
+                                        credit=fee.fee_bnb))
+            elif fee.fee_quote_equivalent > 0:
                 postings.insert(1, Posting(_FEES_ACCOUNT, AccountType.EXPENSE, "USDT", debit=fee.fee_quote_equivalent))
             result = PaperTradeResult(
-                side="BUY", symbol=symbol, price=price, quantity=quantity,
+                side="BUY", symbol=symbol, price=price, quantity=received,
                 gross_notional_usdt=notional, fee_usdt=fee.fee_quote_equivalent,
                 fee_rate=fee.applied_rate, cash_change_usdt=-total,
                 cost_basis_released_usdt=None, realized_gross_pnl_usdt=None,
                 idempotency_key=idempotency_key,
+                fee_asset=("BNB" if effective is FeeAsset.BNB
+                           else "BASE" if effective is FeeAsset.BASE else "USDT"),
+                fee_bnb=fee.fee_bnb, fee_base=fee.fee_base,
             )
             return self._post_trade(TRADE_BUY_KIND, trade_key, postings, result,
                                     request_amount=fingerprint)
@@ -676,7 +777,11 @@ class SpotPaperWallet:
                     quantity_step: Decimal | None = None,
                     min_qty: Decimal | None = None,
                     min_notional: Decimal | None = None,
-                    liquidity: Liquidity = Liquidity.TAKER) -> PaperTradeResult:
+                    liquidity: Liquidity = Liquidity.TAKER,
+                    fee_asset: FeeAsset = FeeAsset.QUOTE,
+                    bnb_quote_price: Decimal | None = None,
+                    bnb_price_source: str | None = None,
+                    bnb_price_as_of: str | None = None) -> PaperTradeResult:
         """Sell an exact held ``quantity`` at an explicit bid price."""
         symbol, price, idempotency_key = self._validate_trade_inputs(symbol, price, idempotency_key)
         quantity = self._require_positive_decimal(quantity, "Кількість для продажу")
@@ -706,10 +811,24 @@ class SpotPaperWallet:
             if quantity > holdings:
                 raise WalletError("Недостатньо криптовалюти цієї монети на рахунку для продажу.")
             cost_total = self._ledger.balance(f"ASSET:COST:{symbol}", "USDT")
-            fill = Fill(quantity, price, liquidity, fee_asset=FeeAsset.QUOTE)
-            fee = calculate_fill_fee(fill, fee_policy)
+            bnb_balance = None
+            if fee_asset is FeeAsset.BNB:
+                # Для самої BNB-монети комісія списується після продажу:
+                # доступний для неї запас — залишок після кількості угоди.
+                bnb_balance = (max(holdings - quantity, Decimal("0")) if symbol == "BNBUSDT"
+                               else self._ledger.balance("ASSET:SPOT:BNBUSDT", "BNBUSDT"))
+            try:
+                fill = Fill(quantity, price, liquidity, fee_asset=fee_asset,
+                            bnb_quote_price=bnb_quote_price,
+                            bnb_price_source=bnb_price_source,
+                            bnb_price_as_of=bnb_price_as_of,
+                            bnb_balance=bnb_balance)
+                fee = calculate_fill_fee(fill, fee_policy)
+            except FeeCalculationError as exc:
+                raise WalletError(str(exc)) from exc
             gross = fee.quote_notional
             fee_usdt = fee.fee_quote_equivalent
+            effective = fee.fee_asset
             if quantity == holdings:
                 basis = cost_total  # release everything: no rounding dust remains
             else:
@@ -721,12 +840,22 @@ class SpotPaperWallet:
             with localcontext() as context:
                 context.prec = 50
                 realized_gross = gross - basis
-            net_cash = gross - fee_usdt
+            # FEE-001 (0.7.0): за комісії в BNB готівка отримує повний брутто,
+            # комісія сходить окремим списанням BNB; USDT-еквівалент і далі в
+            # fee_usdt (чистий результат AUD-04 — та сама економіка).
+            net_cash = gross if effective is FeeAsset.BNB else gross - fee_usdt
             postings = []
             if net_cash > 0:
                 postings.append(Posting(_CASH_ACCOUNT, AccountType.ASSET, "USDT", debit=net_cash))
-            if fee_usdt > 0:
+            if effective is FeeAsset.BNB and fee.fee_bnb > 0:
+                postings.append(Posting(_FEES_ACCOUNT, AccountType.EXPENSE, "BNBUSDT", debit=fee.fee_bnb))
+                postings.append(Posting("ASSET:SPOT:BNBUSDT", AccountType.ASSET, "BNBUSDT",
+                                        credit=fee.fee_bnb))
+            elif fee_usdt > 0:
                 postings.append(Posting(_FEES_ACCOUNT, AccountType.EXPENSE, "USDT", debit=fee_usdt))
+                if effective is FeeAsset.BASE and fee.fee_base > 0:
+                    postings.append(Posting(_FEES_ACCOUNT, AccountType.EXPENSE, symbol,
+                                            debit=fee.fee_base))
             if basis > 0:
                 postings.append(Posting(f"ASSET:COST:{symbol}", AccountType.ASSET, "USDT", credit=basis))
             if realized_gross > 0:
@@ -734,7 +863,9 @@ class SpotPaperWallet:
             elif realized_gross < 0:
                 postings.append(Posting(_REALIZED_LOSS_ACCOUNT, AccountType.EXPENSE, "USDT", debit=-realized_gross))
             postings.append(Posting(f"ASSET:SPOT:{symbol}", AccountType.ASSET, symbol, credit=quantity))
-            postings.append(Posting(f"SETTLEMENT:SPOT:{symbol}", AccountType.LIABILITY, symbol, debit=quantity))
+            settle_release = (quantity - fee.fee_base if effective is FeeAsset.BASE
+                                else quantity)
+            postings.append(Posting(f"SETTLEMENT:SPOT:{symbol}", AccountType.LIABILITY, symbol, debit=settle_release))
             if len(postings) < 2:
                 raise WalletError("Не вдалося сформувати проводки продажу.")
             result = PaperTradeResult(
@@ -742,6 +873,9 @@ class SpotPaperWallet:
                 gross_notional_usdt=gross, fee_usdt=fee_usdt, fee_rate=fee.applied_rate,
                 cash_change_usdt=net_cash, cost_basis_released_usdt=basis,
                 realized_gross_pnl_usdt=realized_gross, idempotency_key=idempotency_key,
+                fee_asset=("BNB" if effective is FeeAsset.BNB
+                           else "BASE" if effective is FeeAsset.BASE else "USDT"),
+                fee_bnb=fee.fee_bnb, fee_base=fee.fee_base,
             )
             return self._post_trade(TRADE_SELL_KIND, trade_key, postings, result)
 

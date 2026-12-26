@@ -33,7 +33,7 @@ _TMP_MIN_AGE_SECONDS = 600  # 10 хв: свіжі .tmp може писати ж�
 _SCAN_SUBDIRS = ("", "history", "history_parquet", "datasets")
 PROTECTED_SUBDIRS = ("prediction_journal", "snapshots")
 PROTECTED_FILES = ("paper-ledger.sqlite3", "paper_cycle.json", "order_states.json",
-                   "limit_orders.json")
+                   "limit_orders.json", "fee_settings.json")
 PROTECTED_NOTE = (
     "Гаманець, журнали прогнозів, стан циклу, лімітні ордери, реєстр ордерів і JSONL-історія "
     "очисткою не видаляються ніколи — видаляються лише похідні дані, "

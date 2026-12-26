@@ -366,6 +366,8 @@ export type WalletStatus = {
   net_trading_result_usdt: string;
   net_result_closed_usdt: string;
   buy_fees_open_usdt: string;
+  fee_payment_mode?: string;
+  bnb_fees_paid?: string;
   fee_assumptions: {
     maker_rate: string;
     taker_rate: string;
@@ -375,6 +377,7 @@ export type WalletStatus = {
     note: string;
   };
 };
+export type FeeSettings = { mode: string; supported: string[]; bnb_discount: string };
 export type WalletSnapshotItem = { name: string; bytes: number };
 export type WalletSnapshots = { snapshots: WalletSnapshotItem[]; count: number; mode: string };
 export type WalletRestoreResult = {
@@ -388,6 +391,9 @@ export type TradeRecord = {
   quantity: string;
   gross_notional_usdt: string;
   fee_usdt: string;
+  fee_asset?: string;
+  fee_bnb?: string;
+  fee_base?: string;
   cash_change_usdt: string;
   cost_basis_released_usdt: string | null;
   realized_gross_pnl_usdt: string | null;
@@ -409,6 +415,9 @@ export type PaperTradeResult = {
   quantity: string;
   gross_notional_usdt: string;
   fee_usdt: string;
+  fee_asset?: string;
+  fee_bnb?: string;
+  fee_base?: string;
   fee_rate: string;
   cash_change_usdt: string;
   cost_basis_released_usdt: string | null;
@@ -1003,6 +1012,8 @@ export const api = {
     get<ScannerReport>(`/api/market/scanner?period=${period}${refresh ? '&refresh=true' : ''}`),
   candles: (symbol:string, interval:string) => get<CandleSnapshot>(`/api/market/candles/${symbol}?interval=${interval}&limit=90`),
   walletStatus: () => get<WalletStatus>('/api/wallet/status'),
+  feeSettings: () => get<FeeSettings>('/api/wallet/fee-settings'),
+  setFeeSettings: (mode: string) => post<FeeSettings>('/api/wallet/fee-settings', {mode}),
   walletSnapshots: () => get<WalletSnapshots>('/api/wallet/snapshots'),
   walletEnvironments: () => get<EnvironmentsReport>('/api/wallet/environments'),
   walletOrders: () => get<WalletOrdersReport>('/api/wallet/orders'),

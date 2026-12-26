@@ -20,7 +20,7 @@
 | TEST-001 | P0 / 01–03 | API, security, market і ledger tests | TESTED | Linux sandbox (0.6.0): backend/tests 646 passed; Vitest 132 + Node 35 passed; typecheck/build passed; див. docs/testing/TEST_REPORT.md |
 | WIN-001 | P0 / 01 | Подвійне натискання SETUP/START/DIAGNOSTICS на Windows | IMPLEMENTED | scripts/*.bat; фізично на Windows не перевірено |
 | LEDGER-001 | P0 / 03 | Double-entry Decimal ledger з exact balances і rebuild | TESTED | Fraction-oracle regressions cover signed balances under precision 8/28; 27 ledger tests pass; Windows target UNVERIFIED |
-| FEE-001 | P0 / 04 | Spot/Futures maker/taker і BNB | IN_PROGRESS | Fee Engine підключено до paper Market угод гаманця (0.1.17, комісія в USDT за умовними §17 параметрами); Golden Cases 01–09 проходять; оплата в BNB, Futures/funding і перевірені тарифи відсутні |
+| FEE-001 | P0 / 04 | Spot/Futures maker/taker і BNB | TESTED | Fee Engine підключено до paper Market угод гаманця (0.1.17); оплата в BNB (0.7.0): режим USDT/BNB (`fee_settings.json`), знижка симуляційної політики 25%, свіжа ціна BNBUSDT із явним джерелом/датою, відкат у базовий актив за нестачі BNB, Ledger збалансований по валютах, replay без подвійного списання; Futures/funding і перевірені тарифи відсутні. Доказ: backend/tests/test_fee_bnb.py (11) |
 | WALLET-001 | P0 / 05 | Spot virtual wallet та журнал ордерів | IN_PROGRESS | 0.1.17: manual paper Market buy/sell за свіжою ціною Binance, позиції/fees/realized PnL проводками Ledger, ідемпотентність угод; 0.5.0: лімітні ордери — стояння BUY/SELL за ціною (`limit_orders.json`), maker-виконання саме за лімітною ціною при перетині свіжих Ask/Bid під buy-lock/recovery/Stage 06 гейтами, чесні REJECTED/CANCELLED, UI типу ордера; BNB fee payment, top-up/reset і Windows acceptance відсутні; partial fills за книгою є (EXEC-002, 0.2.20) |
 | RISK-001 | P0 / 06 | Незалежні gates і emergency stop | TESTED | `backend/app/risk.py` окремий модуль без доступу до Ledger; STOP_ENTRIES/RESUME/OBSERVATION перемикачі в risk.json; API+IPC allowlist з точною перевіркою тіл; Python API тести (0.1.21). Windows UNVERIFIED |
 | DATA-003 | P0 / 07 | Historical point-in-time dataset validation | TESTED | `backend/app/dataset.py` (0.1.37): валідація Parquet-серій (схема/OHLC/сітка/прогалини/received_at≥close, вердикти OK/DEGRADED/INVALID/ERROR), версійні маніфести `datasets/dataset_<id>.json` із SHA-256 пінінгом, point-in-time зріз as_of; API + кнопка «Зібрати датасет» + рядок у самоперевірці; тести sandbox. Windows — USER PROVIDED попереду |
@@ -118,5 +118,5 @@
 Підсумок нижче генерується та перевіряється `scripts/check_requirements.py`; не редагуйте його вручну.
 
 <!-- generated-requirements-summary:start -->
-**Згенеровано перевіркою:** 101 унікальних ID. IMPLEMENTED 16; TESTED 47; IN_PROGRESS 17; NOT_STARTED 0; DEFERRED 17; BLOCKED 2; VERIFIED 2.
+**Згенеровано перевіркою:** 101 унікальних ID. IMPLEMENTED 16; TESTED 48; IN_PROGRESS 16; NOT_STARTED 0; DEFERRED 17; BLOCKED 2; VERIFIED 2.
 <!-- generated-requirements-summary:end -->

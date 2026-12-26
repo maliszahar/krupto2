@@ -176,7 +176,7 @@ export function TradeHistoryPanel({onOpenCoin}: {onOpenCoin?: (symbol: string) =
                       <td>{fmtPrice(trade.price)}</td>
                       <td>{fmt(trade.quantity, 8)}</td>
                       <td>{fmt(trade.gross_notional_usdt, 2)} USDT</td>
-                      <td>{fmt(trade.fee_usdt, 4)} USDT</td>
+                      <td title={trade.fee_asset === 'BNB' ? `еквівалент ${fmt(trade.fee_usdt, 4)} USDT` : undefined}>{trade.fee_asset === 'BNB' ? `${fmt(trade.fee_bnb ?? '0', 8)} BNB` : trade.fee_asset === 'BASE' ? `${fmt(trade.fee_base ?? '0', 8)} ${trade.symbol.replace(/USDT$/, '')}` : `${fmt(trade.fee_usdt, 4)} USDT`}</td>
                       <td className={pnlClass(trade.realized_net_pnl_usdt)}>{signedUsdt(trade.realized_net_pnl_usdt)}</td>
                       <td className={pnlClass(trade.realized_pnl_pct)}>{signedPct(trade.realized_pnl_pct)}</td>
                     </tr>

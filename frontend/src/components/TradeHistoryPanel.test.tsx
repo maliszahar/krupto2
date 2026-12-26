@@ -132,3 +132,16 @@ describe('TradeHistoryPanel tiny prices (0.1.50)', () => {
     expect(container.textContent).not.toContain('0.00000 USDT');
   });
 });
+
+describe('TradeHistoryPanel fee asset (FEE-001, 0.7.0)', () => {
+  it('shows the BNB amount for a BNB-paid fee instead of the USDT equivalent', async () => {
+    mockedApi.walletTrades.mockResolvedValue({
+      trades: [trade({
+        idempotency_key: 'bnb-fee', fee_asset: 'BNB', fee_bnb: '0.00125', fee_usdt: '0.75',
+      })],
+      count: 1, mode: 'PAPER_ONLY',
+    } as never);
+    await act(async () => { root.render(<TradeHistoryPanel />); });
+    expect(container.textContent).toContain('0.00125000 BNB');
+  });
+});

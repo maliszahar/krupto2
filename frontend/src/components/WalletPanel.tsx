@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertCircle, CheckCircle2, RefreshCw, ShieldCheck, Wallet } from 'lucide-react';
-import { api, fmt, type EnvironmentsReport, type WalletOrdersReport, type PaperCycleStatus, type Price, type LimitOrder, type ProtectiveOrderInfo, type RecoveryStatus, type RiskCloseAllResult, type RiskStatus, type WalletSnapshotItem, type WalletStatus } from '../lib/api';
+import { api, fmt, type EnvironmentsReport, type WalletOrdersReport, type PaperCycleStatus, type PaperTradeResult, type Price, type LimitOrder, type ProtectiveOrderInfo, type RecoveryStatus, type RiskCloseAllResult, type RiskStatus, type WalletSnapshotItem, type WalletStatus } from '../lib/api';
 import { fmtPrice, freshnessLabel } from '../lib/presentation';
 
 const AMOUNT_PATTERN = /^\d+(\.\d+)?$/;
@@ -22,6 +22,14 @@ const pctPrice = (base: string | undefined, pct: number): string | null => {
 };
 const PRESETS = ['100', '500', '1000'];
 const TRADE_SYMBOLS = ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'XRPUSDT'];
+
+// FEE-001 (0.7.0): фактичний актив комісії угоди — BNB (зі знижкою), базовий
+// актив (відкат за браку BNB) або USDT; fee_usdt лишається еквівалентом.
+function feeText(result: PaperTradeResult): string {
+  if (result.fee_asset === 'BNB') return `${fmt(result.fee_bnb ?? '0', 8)} BNB (екв. ${fmt(result.fee_usdt, 4)} USDT)`;
+  if (result.fee_asset === 'BASE') return `${fmt(result.fee_base ?? '0', 8)} ${result.symbol.replace(/USDT$/, '')}`;
+  return `${fmt(result.fee_usdt, 4)} USDT`;
+}
 
 function errorText(cause: unknown, fallback: string): string {
   return cause instanceof Error && cause.message.trim() ? cause.message : fallback;
@@ -138,7 +146,8 @@ function EnvironmentsSection() {
       <p className="wallet-price-hint">
         Кожне середовище — окремий журнал: ініціалізація Futures, BNB-резерву чи
         Експериментів не змінює баланс основного Spot-гаманця. Торгівля підключена
-        лише до Spot (Futures-симулятор відкладено), комісії досі списуються в USDT.
+        лише до Spot (Futures-симулятор відкладено); комісії Spot можуть
+        списуватися в USDT або в BNB зі знижкою — режим обирається нижче.
       </p>
       {error && <p className="wallet-result">{error}</p>}
       {report?.environments.map(env => (
@@ -691,7 +700,7 @@ export function WalletPanel({symbols, activeSymbol, onTradeSymbolChange, onOpenC
       if (result.side === 'BUY') { setBuyStop(''); setBuyTp(''); }
       setTradeResult(
         `${result.side === 'BUY' ? 'Куплено' : 'Продано'} ${fmt(result.quantity, 8)} ${result.symbol} ` +
-        `за ${fmtPrice(result.price)} · комісія ${fmt(result.fee_usdt, 4)} USDT` +
+        `за ${fmtPrice(result.price)} · комісія ${feeText(result)}` +
         (result.replayed ? ' (повторна відповідь, угоду не дубльовано)' : '') + '.' +
         (result.protective_warning ? ` УВАГА: ${result.protective_warning}` : ''),
       );
@@ -703,6 +712,17 @@ export function WalletPanel({symbols, activeSymbol, onTradeSymbolChange, onOpenC
       setTradeError(errorText(cause, 'Не вдалося виконати віртуальну угоду.'));
     } finally {
       setTradeBusy(false);
+    }
+  };
+
+  // FEE-001 (0.7.0): збережений режим оплати комісії (USDT | BNB). Зміна
+  // одразу перезавантажує статус, щоб пігулка показувала новий режим.
+  const chooseFeeMode = async (mode: string) => {
+    try {
+      await api.setFeeSettings(mode);
+      setStatus(await api.walletStatus());
+    } catch (cause) {
+      setError(errorText(cause, 'Не вдалося змінити режим оплати комісії.'));
     }
   };
 
@@ -721,7 +741,7 @@ export function WalletPanel({symbols, activeSymbol, onTradeSymbolChange, onOpenC
       tradeKeyRef.current = crypto.randomUUID();
       setTradeResult(
         `Продано ${fmt(result.quantity, 8)} ${result.symbol} за ${fmtPrice(result.price)} ` +
-        `· комісія ${fmt(result.fee_usdt, 4)} USDT` +
+        `· комісія ${feeText(result)}` +
         (result.replayed ? ' (повторна відповідь, угоду не дубльовано)' : '') + '.',
       );
       setStatus(await api.walletStatus());
@@ -990,7 +1010,7 @@ export function WalletPanel({symbols, activeSymbol, onTradeSymbolChange, onOpenC
             <div className="wallet-metric">
               <span>Комісії сплачено</span>
               <b>{`${fmt(status.trading_fees_paid_usdt, 4)} USDT`}</b>
-              <small>віртуальні комісії симуляції</small>
+              <small>віртуальні комісії симуляції{status.bnb_fees_paid && Number(status.bnb_fees_paid) !== 0 ? ` · зокрема в BNB: ${fmt(status.bnb_fees_paid, 8)} BNB` : ''}</small>
             </div>
             <div className="wallet-metric">
               <span>Результат угод (до комісій)</span>
@@ -1001,6 +1021,15 @@ export function WalletPanel({symbols, activeSymbol, onTradeSymbolChange, onOpenC
               <span>Чистий результат закритих угод</span>
               <b>{`${fmt(status.net_trading_result_usdt, 4)} USDT`}</b>
               <small>після всіх комісій цих угод (купівлі й продажу); початковий баланс не входить{Number(status.buy_fees_open_usdt) !== 0 ? `; окремо комісії відкритих позицій: ${fmt(status.buy_fees_open_usdt, 4)} USDT (визнаються після закриття)` : ''}</small>
+            </div>
+            <div className="wallet-metric">
+              <span>Комісія: актив оплати (FEE-001)</span>
+              <b>{status.fee_payment_mode === 'BNB' ? 'BNB (зі знижкою)' : 'USDT'}</b>
+              <small>BNB-режим списує комісію монетою BNB за свіжою ціною; за нестачі BNB — чесний відкат у базовий актив угоди</small>
+              <span>
+                <button type="button" className="data-guide-btn" aria-pressed={status.fee_payment_mode !== 'BNB'} onClick={() => void chooseFeeMode('USDT')}>USDT</button>
+                <button type="button" className="data-guide-btn" aria-pressed={status.fee_payment_mode === 'BNB'} onClick={() => void chooseFeeMode('BNB')}>BNB</button>
+              </span>
             </div>
           </div>
 

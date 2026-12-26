@@ -42,7 +42,9 @@ from .market import (
     UnsupportedSymbolError,
     is_usdt_pair,
 )
-from .fee_engine import FeePolicy, Liquidity
+from .fee_engine import FeeAsset, FeePolicy, Liquidity
+from .fee_settings import BNB as _FEE_MODE_BNB, USDT as _FEE_MODE_USDT
+from .fee_settings import FeeSettingsError, FeeSettingsStore
 from .history import INTERVALS_MS as HISTORY_INTERVALS_MS
 from .history import HistoryError, HistoryStore
 from .backtest import BacktestError, evaluate_parquet_backtest, evaluate_parquet_backtest_model
@@ -232,7 +234,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         await service.client.close()
 
 
-app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.6.0", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.7.0", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
 logger = logging.getLogger(__name__)
 
@@ -316,6 +318,69 @@ def _get_limit_store() -> LimitOrderStore:
             if _limit_store is None:
                 _limit_store = LimitOrderStore(default_data_dir() / "limit_orders.json")
     return _limit_store
+
+
+_fee_settings_store_instance: FeeSettingsStore | None = None
+_fee_settings_lock = threading.Lock()
+
+
+def _get_fee_settings_store() -> FeeSettingsStore:
+    global _fee_settings_store_instance
+    if _fee_settings_store_instance is None:
+        with _fee_settings_lock:
+            if _fee_settings_store_instance is None:
+                _fee_settings_store_instance = FeeSettingsStore(
+                    default_data_dir() / "fee_settings.json")
+    return _fee_settings_store_instance
+
+
+def _current_fee_mode() -> str:
+    """Збережений режим комісії; пошкоджений файл — гучний 500, не мовчазний фолбек."""
+    try:
+        return _get_fee_settings_store().get_mode()
+    except FeeSettingsError as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+async def _resolve_fee_kwargs(side: str, fee_mode: str | None = None) -> dict:
+    """FEE-001 (0.7.0): kwargs комісії для гаманця за режимом.
+
+    Явно переданий некоректний режим — 400. Пошкоджений файл налаштувань або
+    недоступна свіжа ціна BNB — чесний відкат до USDT-комісії (фактичний
+    актив комісії видно в payload угоди) + сповіщення, а не блокування торгів.
+    """
+    if fee_mode is not None:
+        if fee_mode not in (_FEE_MODE_USDT, _FEE_MODE_BNB):
+            raise HTTPException(status_code=400,
+                                detail=f"Некоректний режим комісії: {fee_mode!r}. Доступні: USDT, BNB.")
+        mode = fee_mode
+    else:
+        try:
+            mode = _get_fee_settings_store().get_mode()
+        except FeeSettingsError as exc:
+            _notify("error", "fees", "Налаштування комісії пошкоджено",
+                    f"{exc} Комісія тимчасово списується в USDT.",
+                    dedup_key="fee-settings-corrupt", dedup_window_s=600.0)
+            return {}
+    if mode != _FEE_MODE_BNB:
+        return {}
+    try:
+        _price, bid, ask = await _fresh_execution_prices("BNBUSDT", "BUY")
+    except HTTPException:
+        _notify("warn", "fees", "Ціна BNB недоступна — комісія у USDT",
+                "Не вдалося отримати свіжу ціну BNB/USDT для конвертації комісії.",
+                dedup_key="fee-bnb-price", dedup_window_s=600.0)
+        return {}
+    return {"fee_asset": FeeAsset.BNB,
+            "bnb_quote_price": ask if side == "BUY" else bid,
+            "bnb_price_source": "BINANCE_SPOT_TICKER_BNBUSDT",
+            "bnb_price_as_of": datetime.now(timezone.utc).isoformat()}
+
+
+def _fee_settings_payload() -> dict:
+    return {"mode": _current_fee_mode(),
+            "supported": [_FEE_MODE_USDT, _FEE_MODE_BNB],
+            "bnb_discount": format(_simulation_fee_policy().bnb_discount, "f")}
 
 
 # --- Історія свічок (Stage 07, крок 1) ---
@@ -406,12 +471,19 @@ class WalletBuyRequest(BaseModel):
     # Stage 06 step 2: optional protective levels attached to this buy.
     stop_loss_price: str | None = None
     take_profit_price: str | None = None
+    # FEE-001 (0.7.0): явний режим комісії запиту; None — збережений у налаштуваннях.
+    fee_mode: str | None = None
 
 
 class WalletSellRequest(BaseModel):
     symbol: str
     quantity: str
     idempotency_key: str
+    fee_mode: str | None = None  # FEE-001 (0.7.0)
+
+
+class FeeSettingsRequest(BaseModel):
+    mode: str  # USDT | BNB (FEE-001, 0.7.0)
 
 
 class WalletLimitOrderRequest(BaseModel):
@@ -426,18 +498,19 @@ def _simulation_fee_policy() -> FeePolicy:
     """Conditional Stage 05 assumptions from Master Specification §17.
 
     These are editable simulation parameters, NOT verified Binance tariffs.
-    BNB-paid fees and venue rounding arrive in later substeps.
+    FEE-001 (0.7.0): комісія може сплачуватися в BNB зі знижкою bnb_discount
+    за явного режиму в налаштуваннях (fee_settings), ціна BNB — свіжий тікер.
     """
     return FeePolicy(
         maker_rate=Decimal("0.001"),
         taker_rate=Decimal("0.001"),
-        bnb_discount=Decimal("0"),
+        bnb_discount=Decimal("0.25"),  # FEE-001: симуляційне припущення знижки за BNB-комісію
         assumption_source="Master Specification V3.0 §17 conditional Spot defaults (simulation assumptions, not Binance tariffs)",
         as_of=datetime.now(timezone.utc).date().isoformat(),
     )
 
 
-def _wallet_payload(snapshot: SpotWalletSnapshot) -> dict:
+def _wallet_payload(snapshot: SpotWalletSnapshot, fee_mode: str = "USDT") -> dict:
     policy = _simulation_fee_policy()
     # AUD-04: єдине визначення — чистий результат ЗАКРИТИХ частин угод
     # (сума realized_net по історії). Вхідні комісії відкритих позицій
@@ -464,6 +537,8 @@ def _wallet_payload(snapshot: SpotWalletSnapshot) -> dict:
         "net_trading_result_usdt": format(net_result, "f"),
         "net_result_closed_usdt": format(snapshot.net_result_closed_usdt, "f"),
         "buy_fees_open_usdt": format(snapshot.buy_fees_open_usdt, "f"),
+        "fee_payment_mode": fee_mode,
+        "bnb_fees_paid": format(snapshot.bnb_fees_paid, "f"),
         "fee_assumptions": {
             "maker_rate": format(policy.maker_rate, "f"),
             "taker_rate": format(policy.taker_rate, "f"),
@@ -525,6 +600,8 @@ def _trade_payload(result: PaperTradeResult) -> dict:
         "gross_notional_usdt": format(result.gross_notional_usdt, "f"),
         "fee_usdt": format(result.fee_usdt, "f"),
         "fee_rate": format(result.fee_rate, "f"),
+        "fee_asset": result.fee_asset,
+        "fee_bnb": format(result.fee_bnb, "f"),
         "cash_change_usdt": format(result.cash_change_usdt, "f"),
         "cost_basis_released_usdt": format(result.cost_basis_released_usdt, "f") if result.cost_basis_released_usdt is not None else None,
         "realized_gross_pnl_usdt": format(result.realized_gross_pnl_usdt, "f") if result.realized_gross_pnl_usdt is not None else None,
@@ -543,6 +620,8 @@ def _trade_record_payload(record: TradeRecord) -> dict:
         "quantity": format(record.quantity, "f"),
         "gross_notional_usdt": format(record.gross_notional_usdt, "f"),
         "fee_usdt": format(record.fee_usdt, "f"),
+        "fee_asset": record.fee_asset,
+        "fee_bnb": format(record.fee_bnb, "f"),
         "cash_change_usdt": format(record.cash_change_usdt, "f"),
         "cost_basis_released_usdt": fmt(record.cost_basis_released_usdt),
         "realized_gross_pnl_usdt": fmt(record.realized_gross_pnl_usdt),
@@ -1191,13 +1270,27 @@ async def wallet_trades():
             "count": len(records), "mode": "PAPER_ONLY"}
 
 
+@app.get("/api/wallet/fee-settings")
+async def fee_settings_get():
+    return _fee_settings_payload()
+
+
+@app.post("/api/wallet/fee-settings")
+async def fee_settings_set(payload: FeeSettingsRequest):
+    try:
+        _get_fee_settings_store().set_mode(payload.mode)
+    except FeeSettingsError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return _fee_settings_payload()
+
+
 @app.get("/api/wallet/status")
 async def wallet_status():
     try:
         # 0.2.46: snapshot() перечитує весь журнал угод — у потоці, щоб він
         # не блокував event loop (ціни/свічки/heartbeat) під навантаженням.
         return await asyncio.to_thread(
-            lambda: _wallet_payload(_get_wallet().snapshot()))
+            lambda: _wallet_payload(_get_wallet().snapshot(), _current_fee_mode()))
     except WalletError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except OSError as exc:
@@ -1242,7 +1335,7 @@ async def wallet_initialize(payload: WalletInitializeRequest):
             detail="Віртуальний рахунок створено, але не вдалося зберегти якорі модуля ризиків. "
                    "Перевірте файл risk.json у каталозі даних програми.",
         ) from exc
-    return _wallet_payload(snapshot)
+    return _wallet_payload(snapshot, _current_fee_mode())
 
 
 _TRADE_AMOUNT_PATTERN = re.compile(r"^\d+(\.\d+)?$")
@@ -2198,7 +2291,8 @@ def _planned_stop_risk(plan: dict, amount: Decimal, top_price: Decimal,
 
 async def _execute_buy(symbol: str, amount: Decimal, key: str, *,
                        stop_loss: Decimal | None = None,
-                       take_profit: Decimal | None = None) -> dict:
+                       take_profit: Decimal | None = None,
+                       fee_mode: str | None = None) -> dict:
     """One paper buy through fresh prices + risk gate + wallet (shared path).
 
     The manual buy endpoint and the autonomous paper cycle (PAPER-001,
@@ -2221,16 +2315,19 @@ async def _execute_buy(symbol: str, amount: Decimal, key: str, *,
                 status_code=422,
                 detail=f"Тейк-профіт ({format(take_profit, 'f')}) має бути вищим за ціну купівлі ({format(price, 'f')}).",
             )
+        fee_kwargs = await _resolve_fee_kwargs("BUY", fee_mode)
+        _bnb_fee = fee_kwargs.get("fee_asset") is FeeAsset.BNB
         _rate = _simulation_fee_policy().rate_for(Liquidity.TAKER)
         _plan = await _plan_execution(
             symbol, "BUY", top_price=price,
-            want_notional=amount / (Decimal(1) + _rate))
+            want_notional=(amount if _bnb_fee else amount / (Decimal(1) + _rate)))
         order.execution_mode = _plan["mode"]
         order.impact_bps = _plan["impact_bps"]
         _exec_price = _plan["avg_price"]
         _spend = amount
         if _plan["mode"] == "book-walk" and _plan["partial"]:
-            _spend = _plan["filled_notional"] * (Decimal(1) + _rate)
+            _spend = (_plan["filled_notional"] if _bnb_fee
+                      else _plan["filled_notional"] * (Decimal(1) + _rate))
         wallet = _get_wallet()
         executed: list[PaperTradeResult] = []
         _venue: dict | None = None  # RA-08: під локом перед виконанням
@@ -2245,7 +2342,8 @@ async def _execute_buy(symbol: str, amount: Decimal, key: str, *,
                              "min_notional": _venue.get("min_notional")}
                             if _venue is not None else {})
             result = wallet.buy_market(symbol, _spend, _exec_price, _simulation_fee_policy(), key,
-                                       request_amount_usdt=amount, **venue_kwargs)
+                                       request_amount_usdt=amount, **fee_kwargs,
+                                       **venue_kwargs)
             executed.append(result)
             return result
 
@@ -2262,11 +2360,12 @@ async def _execute_buy(symbol: str, amount: Decimal, key: str, *,
             price, _bid_now, _ask_now = await _fresh_execution_prices(symbol, "BUY")
             _plan = await _plan_execution(
                 symbol, "BUY", top_price=price,
-                want_notional=amount / (Decimal(1) + _rate))
+                want_notional=(amount if _bnb_fee else amount / (Decimal(1) + _rate)))
             _exec_price = _plan["avg_price"]
             _spend = amount
             if _plan["mode"] == "book-walk" and _plan["partial"]:
-                _spend = _plan["filled_notional"] * (Decimal(1) + _rate)
+                _spend = (_plan["filled_notional"] if _bnb_fee
+                      else _plan["filled_notional"] * (Decimal(1) + _rate))
             order.execution_mode = _plan["mode"]
             order.impact_bps = _plan["impact_bps"]
             _venue = await _venue_filters(symbol)
@@ -2342,10 +2441,12 @@ async def wallet_buy(payload: WalletBuyRequest):
     key = _parse_trade_key(payload.idempotency_key)
     stop_loss = _parse_optional_price(payload.stop_loss_price, "Стоп-лос")
     take_profit = _parse_optional_price(payload.take_profit_price, "Тейк-профіт")
-    return await _execute_buy(symbol, amount, key, stop_loss=stop_loss, take_profit=take_profit)
+    return await _execute_buy(symbol, amount, key, stop_loss=stop_loss, take_profit=take_profit,
+                                fee_mode=payload.fee_mode)
 
 
-async def _execute_sell(symbol: str, quantity: Decimal, key: str) -> dict:
+async def _execute_sell(symbol: str, quantity: Decimal, key: str,
+                        fee_mode: str | None = None) -> dict:
     """One paper sell through fresh bid (shared manual/cycle path).
 
     Sells are never risk-gated; a full exit cleans up the standing
@@ -2354,6 +2455,7 @@ async def _execute_sell(symbol: str, quantity: Decimal, key: str) -> dict:
     order = _register_order(key, symbol, "SELL", amount=str(quantity))
     try:
         price = await _fresh_execution_price(symbol, "SELL")
+        fee_kwargs = await _resolve_fee_kwargs("SELL", fee_mode)
         _plan = await _plan_execution(symbol, "SELL", top_price=price, want_quantity=quantity)
         order.execution_mode = _plan["mode"]
         order.impact_bps = _plan["impact_bps"]
@@ -2368,7 +2470,8 @@ async def _execute_sell(symbol: str, quantity: Decimal, key: str) -> dict:
                          "min_notional": _venue.get("min_notional")}
                         if _venue is not None else {})
         payload = _run_wallet_trade(lambda: wallet.sell_market(
-            symbol, _sell_qty, _exec_price, _simulation_fee_policy(), key, **venue_kwargs))
+            symbol, _sell_qty, _exec_price, _simulation_fee_policy(), key,
+            **fee_kwargs, **venue_kwargs))
         _drop_protective_if_position_closed(wallet, symbol)
         if _plan["mode"] == "book-walk":
             order.filled_quantity = format(_plan["filled_quantity"], "f")
@@ -2403,7 +2506,7 @@ async def wallet_sell(payload: WalletSellRequest):
         )
     quantity = _parse_trade_amount(payload.quantity, "Кількість для продажу")
     key = _parse_trade_key(payload.idempotency_key)
-    return await _execute_sell(symbol, quantity, key)
+    return await _execute_sell(symbol, quantity, key, fee_mode=payload.fee_mode)
 
 def _drop_protective_if_position_closed(wallet: SpotPaperWallet, symbol: str) -> None:
     """Best-effort cleanup: a fully sold position needs no standing SL/TP.
@@ -3056,10 +3159,11 @@ async def _evaluate_protective_locked() -> dict:
         trigger_order = _register_order(
             trigger_key, order.symbol, "SELL", amount=str(position.quantity))
         trigger_order.execution_mode = "protective-trigger"
+        fee_kwargs = await _resolve_fee_kwargs("SELL")
         try:
             result = wallet.sell_market(
                 order.symbol, position.quantity, bid,
-                _simulation_fee_policy(), trigger_key,
+                _simulation_fee_policy(), trigger_key, **fee_kwargs,
             )
         except WalletError as exc:
             _order_transition(trigger_order, OrderState.REJECTED, str(exc))
@@ -3155,6 +3259,7 @@ async def _evaluate_limit_orders_locked() -> dict:
         registered.execution_mode = "limit-maker"
         try:
             venue_kwargs = _limit_venue_kwargs(await _venue_filters(order.symbol))
+            fee_kwargs = await _resolve_fee_kwargs(order.side)
             if order.side == "BUY":
                 async with _buy_lock:
                     _enforce_recovery_gate()
@@ -3165,12 +3270,12 @@ async def _evaluate_limit_orders_locked() -> dict:
                         order.symbol, order.amount_usdt, order.limit_price,
                         _simulation_fee_policy(), key,
                         request_amount_usdt=order.amount_usdt,
-                        liquidity=Liquidity.MAKER, **venue_kwargs))
+                        liquidity=Liquidity.MAKER, **fee_kwargs, **venue_kwargs))
             else:
                 trade_payload = _run_wallet_trade(lambda: wallet.sell_market(
                     order.symbol, order.quantity, order.limit_price,
                     _simulation_fee_policy(), key,
-                    liquidity=Liquidity.MAKER, **venue_kwargs))
+                    liquidity=Liquidity.MAKER, **fee_kwargs, **venue_kwargs))
         except HTTPException as exc:
             _order_transition(registered, OrderState.REJECTED, str(exc.detail))
             if exc.status_code >= 500:

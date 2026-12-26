@@ -11,6 +11,7 @@ vi.mock('../lib/api', async importOriginal => {
     ...actual,
     api: {
       walletStatus: vi.fn(),
+      setFeeSettings: vi.fn(),
       walletInitialize: vi.fn(),
       walletBuy: vi.fn(),
       walletSell: vi.fn(),
@@ -40,6 +41,7 @@ const statusWithBnbPosition = {
   positions: [{ symbol: 'BNBUSDT', quantity: '0.22057871', cost_usdt: '99.9001', average_cost_usdt: '452.90' }],
   trading_fees_paid_usdt: '0.0999', realized_gross_pnl_usdt: '0', net_trading_result_usdt: '-0.0999',
   net_result_closed_usdt: '0', buy_fees_open_usdt: '0.0999',
+  fee_payment_mode: 'USDT', bnb_fees_paid: '0',
   fee_assumptions: {
     maker_rate: '0.001', taker_rate: '0.001', bnb_discount: '0',
     source: 'test', as_of: '2026-12-23', note: 'test fixture',
@@ -467,5 +469,20 @@ describe('WalletPanel limit orders (0.5.0)', () => {
     await act(async () => { cancelButton.click(); });
     expect(mockedApi.walletLimitOrderCancel).toHaveBeenCalledWith('lim1');
     expect(container.textContent).toContain('Лімітний ордер скасовано.');
+  });
+});
+
+describe('WalletPanel fee payment mode (FEE-001, 0.7.0)', () => {
+  it('switches the fee payment mode to BNB through the settings API', async () => {
+    mockedApi.setFeeSettings.mockResolvedValue({ mode: 'BNB', supported: ['USDT', 'BNB'], bnb_discount: '0.25' } as never);
+    await act(async () => { root.render(<WalletPanel />); });
+    expect(container.textContent).toContain('актив оплати');
+
+    const bnbButton = [...container.querySelectorAll<HTMLButtonElement>('button')]
+      .find(button => button.textContent === 'BNB' && button.getAttribute('aria-pressed') !== null);
+    expect(bnbButton).toBeTruthy();
+    await act(async () => { bnbButton!.click(); });
+
+    expect(mockedApi.setFeeSettings).toHaveBeenCalledWith('BNB');
   });
 });
