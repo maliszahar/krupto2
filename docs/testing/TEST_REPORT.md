@@ -5,6 +5,10 @@
 
 
 
+## 0.4.0 — контроль диска: резерв вільного місця + охоронювана очистка (STOR-001)
+
+- Python 630 passed; Vitest 129 passed; Node-security 35 passed; typecheck/build OK. Нові регресії `backend/tests/test_storage.py` (7): резерв блокує append історії та експорт Parquet (файли незмінні), очистка видаляє лише старі .tmp і осиротілі Parquet, закріплені датасетом Parquet не чіпає навіть із прапором unpinned, фінансові шляхи (гаманець/журнали/цикл/ордери/снепшоти) ніколи не потрапляють у план, API сухий звіт → apply, валідація тіла 422. Vitest: блок «Контроль диска» в системній панелі + клік очистки.
+
 ## 0.3.0 — сканер (SCAN-002) і «чому не торгує» (FUNNEL-001)
 
 - Python 623 passed; Vitest 128 passed; Node-security 35 passed; typecheck OK. Нові регресії: `test_opportunity_components_scale_and_bounds` + SCAN-002-assertions у сканерному тесті; воронка — HOLD-причини по серіях, HOLD_ALREADY_LONG після купівлі, RISK_BLOCKED/STALE_SIGNAL коди (`test_paper_cycle.py`). Перший прогін спинив старе точне очікування summary вимкненого циклу (тепер із funnel) — оновлено під нову поведінку.

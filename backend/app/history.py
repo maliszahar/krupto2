@@ -27,6 +27,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shutil
 import threading
 import time
 from dataclasses import dataclass
@@ -46,6 +47,11 @@ INTERVALS_MS: dict[str, int] = {
 # і самоперевірка світилася жовтим «91% ліміту» при вільних 96 ГБ на диску
 # користувача. Ліміт — запобіжник від розбухання, а не стеля диска: 8 ГБ.
 DEFAULT_DISK_LIMIT_BYTES = 8 * 1024 * 1024 * 1024
+# STOR-001 (0.4.0): вільний резерв диска — запис історії зупиняється, якщо
+# після нього на тому самому томі лишиться менше цього запасу. Резерв —
+# окрема політика від бюджету програми: бюджет каже, скільки МОЖЕ займати
+# історія+Parquet; резерв каже, скільки ВІЛЬНОГО має лишатись диску загалом.
+DEFAULT_MIN_FREE_BYTES = 1024 ** 3
 MAX_STORED_GAPS = 1000
 
 
@@ -78,9 +84,11 @@ _UNAVAILABLE_TTL_MS = 7 * 24 * 3600 * 1000  # 7 днів
 _UNAVAILABLE_FAILURE_THRESHOLD = 6  # 0.2.45: стабільних відмов backfill до позначки
 
 class HistoryStore:
-    def __init__(self, data_dir: str | Path, *, disk_limit_bytes: int = DEFAULT_DISK_LIMIT_BYTES) -> None:
+    def __init__(self, data_dir: str | Path, *, disk_limit_bytes: int = DEFAULT_DISK_LIMIT_BYTES,
+                 min_free_bytes: int = DEFAULT_MIN_FREE_BYTES) -> None:
         self._root = Path(data_dir).expanduser() / "history"
         self._disk_limit_bytes = disk_limit_bytes
+        self._min_free_bytes = int(min_free_bytes)
         self._lock = threading.RLock()
         self._indexes: dict[str, _FileIndex] = {}
         # AUD-11: кеш SHA-256 за (шлях, розмір, mtime_ns) — статус/selfcheck
@@ -376,6 +384,16 @@ class HistoryStore:
                 f"Ліміт диска історії ({self._disk_limit_bytes} байт) було б перевищено; "
                 "пакет не записано. Звільніть місце або розширте ліміт налаштуванням."
             )
+        # STOR-001 (0.4.0): резерв вільного місця на тому самому томі —
+        # пакет, який лишить менше резерву, не записується взагалі.
+        free = self.free_bytes()
+        if free is not None and free - len(encoded) < self._min_free_bytes:
+            raise HistoryError(
+                f"Вільного місця на диску менше резерву програми "
+                f"({self._min_free_bytes} байт): вільно {free} байт, "
+                "пакет не записано. Звільніть місце — сторінка «Стан системи», "
+                "блок «Контроль диска» покаже, що можна прибрати."
+            )
         self._root.mkdir(parents=True, exist_ok=True)
         path = self._file_for(symbol, interval)
         with path.open("a", encoding="utf-8") as handle:
@@ -446,6 +464,31 @@ class HistoryStore:
     @property
     def disk_limit_bytes(self) -> int:
         return self._disk_limit_bytes
+
+    @property
+    def min_free_bytes(self) -> int:
+        return self._min_free_bytes
+
+    def free_bytes(self) -> int | None:
+        """STOR-001 (0.4.0): вільне місце на томі кореня історії.
+
+        None — виміряти не вдалося; гард на запис тоді не блокує: сам запис
+        упаде голосно, якщо диску справді ніде писати.
+        """
+        candidate = self._root
+        while not candidate.exists() and candidate != candidate.parent:
+            candidate = candidate.parent
+        try:
+            return shutil.disk_usage(candidate).free
+        except OSError:
+            return None
+
+    def file_size(self, symbol: str, interval: str) -> int | None:
+        """Розмір JSONL-файла серії або None, якщо файлу ще немає."""
+        try:
+            return self._file_for(symbol, interval).stat().st_size
+        except OSError:
+            return None
 
     def read_records(self, symbol: str, interval: str) -> list[dict]:
         """All stored records (with received_at) sorted by open_time.
@@ -579,11 +622,21 @@ class HistoryStore:
                 })
             if self.last_error is None and not all_checksums_ok:
                 self.last_error = "Контрольна сума файлу історії не збігається з маніфестом."
+            # STOR-001 (0.4.0): резерв/бюджет — числа для панелі й самоперевірки.
+            free_bytes = self.free_bytes()
+            reserve_ok = None if free_bytes is None else free_bytes >= self._min_free_bytes
+            budget_used_pct = (
+                round(total_bytes / self._disk_limit_bytes * 100, 1)
+                if self._disk_limit_bytes else None)
             return {
                 "entries": entries,
                 "total_candles": total_candles,
                 "total_bytes": total_bytes,
                 "disk_limit_bytes": self._disk_limit_bytes,
+                "min_free_bytes": self._min_free_bytes,
+                "free_bytes": free_bytes,
+                "reserve_ok": reserve_ok,
+                "budget_used_pct": budget_used_pct,
                 "all_checksums_ok": all_checksums_ok,
                 "supported_intervals": sorted(INTERVALS_MS),
                 "last_error": self.last_error,

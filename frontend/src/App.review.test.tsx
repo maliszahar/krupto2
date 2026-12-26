@@ -29,6 +29,8 @@ vi.mock('./lib/api', async importOriginal => {
       universe: vi.fn(),
       price: vi.fn(),
       systemSelfcheck: vi.fn(),
+      systemStorage: vi.fn(),
+      systemStorageCleanup: vi.fn(),
       historyDatasetStatus: vi.fn(),
       predictionJournalStatus: vi.fn(),
       historyDatasetBuild: vi.fn(),
@@ -170,6 +172,27 @@ beforeEach(() => {
     symbol: 'PEPEUSDT', price: '0.00001', bid: '0.000009', ask: '0.000011',
     change_24h_pct: '1.5', quote_volume_24h: '1234', status: 'TIME_UNVERIFIED',
   });
+  mockedApi.systemStorage.mockResolvedValue({
+    budget_bytes: 8589934592, used_bytes: 2097152, budget_used_pct: 0.0,
+    free_bytes: 100000000000, min_free_bytes: 1073741824, reserve_ok: true,
+    cleanup: {
+      categories: [
+        { id: 'temp_files', label: 'Тимчасові файли незавершених записів (старші 10 хвилин)', files: [{ path: 'history/manifest.json.tmp', bytes: 512 }], total_bytes: 512 },
+        { id: 'orphan_parquet', label: 'Parquet без JSONL-джерела (осиротілі експорти)', files: [], total_bytes: 0 },
+      ],
+      total_reclaimable_bytes: 512, include_unpinned_parquet: false,
+    },
+    protected_note: 'Гаманець, журнали прогнозів, стан циклу, реєстр ордерів і JSONL-історія очисткою не видаляються ніколи — видаляються лише похідні дані, які програма перебудує сама.',
+    checked_at: '2026-12-24T10:00:00+00:00',
+  } as never);
+  mockedApi.systemStorageCleanup.mockResolvedValue({
+    budget_bytes: 8589934592, used_bytes: 1048576, budget_used_pct: 0.0,
+    free_bytes: 100000000000, min_free_bytes: 1073741824, reserve_ok: true,
+    cleanup: { categories: [], total_reclaimable_bytes: 0, include_unpinned_parquet: false },
+    protected_note: 'Гаманець, журнали прогнозів, стан циклу, реєстр ордерів і JSONL-історія очисткою не видаляються ніколи — видаляються лише похідні дані, які програма перебудує сама.',
+    checked_at: '2026-12-24T10:00:00+00:00',
+    applied: true, deleted_files: 1, deleted_bytes: 512, errors: [],
+  } as never);
   mockedApi.historyStatus.mockResolvedValue({
     entries: [{ symbol: 'BTCUSDT', interval: '1m', candles: 1500, first_open_time_ms: 1, last_open_time_ms: 2, gaps_total: 0, gaps: [], conflicts: 0, bytes: 2048, sha256: 'x', checksum_ok: true }],
     total_candles: 1500, total_bytes: 2048, disk_limit_bytes: 536870912,
@@ -937,8 +960,8 @@ describe('0.1.62 topbar cleanup, sidebar settings/logs, auto dataset rebuild', (
     await act(async () => { logsButton.click(); });
     const area = container.querySelector<HTMLTextAreaElement>('.logs-text')!;
     expect(area).toBeTruthy();
-    expect(area.value).toContain('Версія: 0.3.0');
-    expect(container.querySelector('footer.footer')?.textContent).toContain('0.3.0'); // футер без застарілої 0.1.47
+    expect(area.value).toContain('Версія: 0.4.0');
+    expect(container.querySelector('footer.footer')?.textContent).toContain('0.4.0'); // футер без застарілої 0.1.47
     expect(area.value).toContain('Самоперевірка:');
     const copyButton = [...container.querySelectorAll<HTMLButtonElement>('button')]
       .find(button => button.textContent?.includes('Копіювати діагностику'))!;
@@ -2243,5 +2266,25 @@ describe('AI training page is active (0.1.102)', () => {
     expect(mockedApi.historyBaselines).toHaveBeenCalledWith('BTCUSDT', '1m', 5, 5);
     expect(container.textContent).toContain('Walk-forward BTCUSDT (1m, горизонт 5 барів, фолдів 5)');
     expect(container.textContent).toContain('logistic 61.64%');
+  });
+});
+
+
+describe('STOR-001 storage control (disk budget, reserve, guarded cleanup)', () => {
+  it('shows budget/reserve and runs the safe cleanup with an honest note', async () => {
+    localStorage.setItem('crypto-ai-scalper.workspace.v1', JSON.stringify({
+      symbol: 'BTCUSDT', interval: '1m', sidebarOpen: true, page: 'Стан системи',
+    }));
+    await renderApp();
+    expect(container.textContent).toContain('Контроль диска (STOR-001)');
+    expect(container.textContent).toContain('бюджет історії+Parquet 2.0 МБ із 8.0 ГБ (0%)');
+    expect(container.textContent).toContain('резерв у нормі');
+    expect(container.textContent).toContain('Тимчасові файли незавершених записів (старші 10 хвилин): 1 файл(и) · 512 Б');
+    expect(container.textContent).toContain('очисткою не видаляються ніколи');
+    const button = [...container.querySelectorAll<HTMLButtonElement>('button')]
+      .find(candidate => candidate.textContent?.includes('Прибрати тимчасові й осиротілі'))!;
+    await act(async () => { button.click(); });
+    expect(mockedApi.systemStorageCleanup).toHaveBeenCalledWith({apply: true, include_unpinned_parquet: false});
+    expect(container.textContent).toContain('Прибрано файлів: 1 · звільнено 512 Б');
   });
 });

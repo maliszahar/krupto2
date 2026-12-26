@@ -195,6 +195,16 @@ class ParquetStore:
             raise ParquetError(
                 f"Немає збережених свічок {symbol} {interval} для експорту в Parquet."
             )
+        # STOR-001 (0.4.0): не пишемо експорт, якщо на тому самому томі
+        # лишиться менше резерву (верхня оцінка розміру — JSONL-джерело).
+        free = self._store.free_bytes()
+        source_bytes = self._store.file_size(symbol, interval) or 0
+        if free is not None and free - source_bytes < self._store.min_free_bytes:
+            raise ParquetError(
+                "Замало вільного місця на диску з урахуванням резерву програми "
+                f"({self._store.min_free_bytes} байт); експорт не виконано, "
+                "JSONL-історія не змінена. Звільніть місце (сторінка «Стан системи» → «Контроль диска»)."
+            )
         source_sha256 = self._store.file_sha256(symbol, interval)
         key = f"{symbol}_{interval}"
         table = pa.table(
@@ -250,6 +260,38 @@ class ParquetStore:
         manifest["files"][key] = entry
         self._save_manifest(manifest)
         return entry
+
+    def delete_derived(self, keys) -> tuple[int, int]:
+        """STOR-001 (0.4.0): видалити похідні Parquet-файли за ключами серій.
+
+        Під локом: файл і запис маніфесту зникають разом, тож статус не
+        бачить «фантомних» файлів. Повертає (файлів, байтів).
+        """
+        removed_files = 0
+        removed_bytes = 0
+        with self._lock:
+            manifest = self._load_manifest()
+            changed = False
+            for key in keys:
+                path = self._root / f"{key}.parquet"
+                try:
+                    size = path.stat().st_size
+                except OSError:
+                    size = 0
+                try:
+                    path.unlink(missing_ok=True)
+                except OSError:
+                    continue
+                entry = manifest["files"].pop(key, None)
+                if entry is not None:
+                    changed = True
+                    removed_bytes += int(entry.get("bytes", size) or size)
+                else:
+                    removed_bytes += size
+                removed_files += 1
+            if changed:
+                self._save_manifest(manifest)
+        return removed_files, removed_bytes
 
     def export_many(self, symbols, interval: str) -> dict:
         """Export many series; empty series are skipped, failures collected."""

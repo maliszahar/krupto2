@@ -312,6 +312,9 @@ export type SystemStatus = {
   program_disk_free_gb?: number | null;
   program_disk_total_gb?: number | null;
   program_disk_drive?: string | null;
+  // STOR-001 (0.4.0): резерв вільного місця на томі даних.
+  disk_min_free_gb?: number | null;
+  disk_reserve_ok?: boolean | null;
   gpu: string;
   gpu_percent: number | null;
   vram_percent: number | null;
@@ -319,6 +322,30 @@ export type SystemStatus = {
   vram_total_mb: number | null;
   poll_interval_seconds: number;
   stale_after_seconds: number;
+};
+// STOR-001 (0.4.0): контроль диска — бюджет/резерв і план очистки похідних даних.
+export type StorageCleanupFile = { path: string; bytes: number };
+export type StorageCleanupCategory = {
+  id: string; label: string; files: StorageCleanupFile[]; total_bytes: number;
+};
+export type StorageReport = {
+  budget_bytes: number;
+  used_bytes: number;
+  budget_used_pct: number | null;
+  free_bytes: number | null;
+  min_free_bytes: number;
+  reserve_ok: boolean | null;
+  cleanup: {
+    categories: StorageCleanupCategory[];
+    total_reclaimable_bytes: number;
+    include_unpinned_parquet: boolean;
+  };
+  protected_note: string;
+  checked_at: string;
+  applied?: boolean;
+  deleted_files?: number;
+  deleted_bytes?: number;
+  errors?: string[];
 };
 export type WalletPosition = {
   symbol: string;
@@ -462,6 +489,11 @@ export type HistoryStatus = {
   total_candles: number;
   total_bytes: number;
   disk_limit_bytes: number;
+  // STOR-001 (0.4.0): резерв вільного місця та частка бюджету.
+  min_free_bytes?: number;
+  free_bytes?: number | null;
+  reserve_ok?: boolean | null;
+  budget_used_pct?: number | null;
   all_checksums_ok: boolean;
   supported_intervals: string[];
   last_error: string | null;
@@ -933,6 +965,9 @@ async function post<T>(path: string, body: unknown): Promise<T> {
 export const api = {
   health: () => get<{status:string;version:string;trading_mode:string}>('/api/health'),
   systemSelfcheck: () => get<SelfCheckReport>('/api/system/selfcheck'),
+  systemStorage: () => get<StorageReport>('/api/system/storage'),
+  systemStorageCleanup: (body: {apply?: boolean; include_unpinned_parquet?: boolean}) =>
+    post<StorageReport>('/api/system/storage/cleanup', body),
   system: () => get<SystemStatus>('/api/system/status'),
   systemResources: () => get<ResourceProfileInfo>('/api/system/resources'),
   systemResourcesSettings: (profile: string) =>

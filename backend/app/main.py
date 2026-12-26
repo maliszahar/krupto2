@@ -113,6 +113,7 @@ from .prediction_log import (
 from .dataset import DatasetError, DatasetStore
 from .parquet_store import ParquetError, ParquetStore
 from .selfcheck import build_selfcheck
+from .storage import perform_cleanup, storage_report
 from .protective import ProtectiveError, ProtectiveOrder, ProtectiveStore, new_order, position_risk_usdt
 from .risk import (RiskConfig, RiskError, RiskStore, daily_loss_fraction, drawdown_fraction,
                    evaluate_entry, pearson_correlation)
@@ -218,7 +219,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         await service.client.close()
 
 
-app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.3.0", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.4.0", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
 logger = logging.getLogger(__name__)
 
@@ -848,6 +849,8 @@ async def system_status():
         "program_disk_free_gb": None,
         "program_disk_total_gb": None,
         "program_disk_drive": None,
+        "disk_min_free_gb": None,
+        "disk_reserve_ok": None,
         "gpu": "Не перевірено",
         "gpu_percent": None,
         "vram_percent": None,
@@ -883,6 +886,13 @@ async def system_status():
         payload["program_disk_drive"] = Path(os.getcwd()).drive or None
     try:
         payload.update(await asyncio.to_thread(_gpu_metrics))
+    except Exception:
+        pass
+    try:  # STOR-001 (0.4.0): резерв диска — окрема група, деградує сама (RA-14).
+        store = _get_history_store()
+        payload["disk_min_free_gb"] = round(store.min_free_bytes / 1024**3, 2)
+        free = store.free_bytes()
+        payload["disk_reserve_ok"] = None if free is None else free >= store.min_free_bytes
     except Exception:
         pass
     return payload
@@ -922,6 +932,35 @@ async def system_selfcheck():
                 _environment_paths(default_data_dir()))}),
         data_dir=default_data_dir(),
     )
+
+
+@app.get("/api/system/storage")
+async def system_storage():
+    """STOR-001 (0.4.0): бюджет/резерв диска + сухий план безпечної очистки."""
+    return await asyncio.to_thread(
+        storage_report, default_data_dir(), _get_history_store(), _get_parquet_store())
+
+
+@app.post("/api/system/storage/cleanup")
+async def system_storage_cleanup(payload: dict | None = None):
+    """STOR-001: очистка ЛИШЕ похідних даних; без apply=true — сухий звіт."""
+    if not isinstance(payload, dict) or not set(payload) <= {"apply", "include_unpinned_parquet"}:
+        raise HTTPException(
+            status_code=422,
+            detail='Тіло може містити лише {"apply": bool, "include_unpinned_parquet": bool}.')
+    apply_flag = payload.get("apply", False)
+    unpinned = payload.get("include_unpinned_parquet", False)
+    if not isinstance(apply_flag, bool) or not isinstance(unpinned, bool):
+        raise HTTPException(
+            status_code=422,
+            detail='apply та include_unpinned_parquet мають бути булевими.')
+    if not apply_flag:
+        return await asyncio.to_thread(
+            storage_report, default_data_dir(), _get_history_store(), _get_parquet_store(),
+            include_unpinned_parquet=unpinned)
+    return await asyncio.to_thread(
+        perform_cleanup, default_data_dir(), _get_history_store(), _get_parquet_store(),
+        include_unpinned_parquet=unpinned)
 
 
 @app.get("/api/market/universe")

@@ -23,6 +23,8 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
+from .history import DEFAULT_MIN_FREE_BYTES
+
 _BINANCE_ADVICE = (
     "Перевірте інтернет. Якщо помилка повторюється кілька хвилин — "
     "Binance може тимчасово обмежувати запити: зачекайте 5–10 хвилин, "
@@ -169,7 +171,7 @@ def _wallet_check(wallet) -> dict:
                   f"Журнал цілий, баланс сходиться (готівка: {snapshot.cash} USDT).")
 
 
-def _disk_check(data_dir: Path) -> dict:
+def _disk_check(data_dir: Path, min_free_bytes: int = DEFAULT_MIN_FREE_BYTES) -> dict:
     # 0.1.89: чесно називаємо том — дані програми, а не диск із файлами програми.
     drive = data_dir.drive or ""
     where = f" (диск {drive}, дані програми)" if drive else " (дані програми)"
@@ -179,14 +181,17 @@ def _disk_check(data_dir: Path) -> dict:
         return _check("disk", "Місце на диску", "error",
                       f"Не вдалося перевірити диск: {exc}"[:220],
                       "Перевірте, чи доступний диск із програмою, і перезапустіть програму.")
-    if free_gb < 0.5:
+    # STOR-001 (0.4.0): пороги — від політики резерву (запис історії і
+    # Parquet зупиняється нижче резерву, тож помилка тут — точна, не натяк).
+    reserve_gb = min_free_bytes / 1024 ** 3
+    if free_gb < reserve_gb:
         return _check("disk", "Місце на диску", "error",
-                      f"Вільно лише {free_gb:.1f} ГБ{where}.",
-                      "Звільніть місце на диску — інакше історія та гаманець не зможуть записуватись.")
-    if free_gb < 2:
+                      f"Вільно лише {free_gb:.1f} ГБ{where} — менше резерву програми ({reserve_gb:.1f} ГБ).",
+                      "Звільніть місце на диску: сторінка «Стан системи» → блок «Контроль диска» покаже, які похідні дані можна прибрати. Нижче резерву історія та Parquet не записуватимуться.")
+    if free_gb < reserve_gb * 2:
         return _check("disk", "Місце на диску", "warn",
-                      f"Вільно лише {free_gb:.1f} ГБ{where}.",
-                      "Незабаром може забракнути місця для історії; звільніть кілька гігабайтів.")
+                      f"Вільно лише {free_gb:.1f} ГБ{where} — близько до резерву програми ({reserve_gb:.1f} ГБ).",
+                      "Незабаром може забракнути місця для історії; звільніть кілька гігабайтів або приберіть похідні дані в блоці «Контроль диска».")
     return _check("disk", "Місце на диску", "ok",
                   f"Вільно {free_gb:.1f} ГБ{where} — достатньо.")
 
@@ -355,7 +360,9 @@ async def build_selfcheck(*, market_service, wallet, history_store, parquet_stor
                 "Перевірте каталог даних програми; не запускайте кілька копій на одних даних."))
     if dataset_store is not None:
         checks.append(await asyncio.to_thread(_dataset_check, dataset_store, history_store))
-    checks.append(await asyncio.to_thread(_disk_check, Path(data_dir)))
+    checks.append(await asyncio.to_thread(
+        _disk_check, Path(data_dir),
+        history_store.min_free_bytes if history_store is not None else DEFAULT_MIN_FREE_BYTES))
 
     overall = ("error" if any(c["status"] == "error" for c in checks)
                else "warn" if any(c["status"] == "warn" for c in checks)
