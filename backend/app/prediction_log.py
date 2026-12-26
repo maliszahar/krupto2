@@ -358,6 +358,83 @@ class PredictionLogStore:
             }
         return latest
 
+    def recent_predictions(self, limit: int = 100) -> dict:
+        """Newest per-bar predictions with outcomes merged (0.1.106).
+
+        Each row merges the prediction with its resolution (if any):
+        ``resolved`` stays false while the horizon has not elapsed yet.
+        Totals cover the WHOLE log with the same accounting as
+        ``per_symbol_stats`` (FLAT resolves but never scores).
+        """
+        with self._lock:
+            records, invalid = self._read_records()
+        resolutions: dict[str, dict] = {}
+        for record in records:
+            if record.get("kind") == "resolution":
+                resolutions[record["prediction_record_id"]] = record
+        totals = {"count": 0, "pending": 0, "resolved": 0, "scored": 0,
+                  "correct": 0, "brier_sum": 0.0}
+        indexed_rows: list[tuple[int, dict]] = []
+        for position, record in enumerate(records):
+            if not self._is_prediction(record):
+                continue
+            totals["count"] += 1
+            resolution = resolutions.get(record.get("record_id"))
+            source = resolution if resolution is not None else record
+            actual = source.get("actual_direction")
+            resolved = actual is not None
+            correct = source.get("correct") if resolved else None
+            if resolved:
+                totals["resolved"] += 1
+                if actual in ("UP", "DOWN"):
+                    totals["scored"] += 1
+                    if correct is True:
+                        totals["correct"] += 1
+                    probability = float(record.get("predicted_probability_up") or 0.0)
+                    totals["brier_sum"] += (
+                        probability - (1.0 if actual == "UP" else 0.0)) ** 2
+            else:
+                totals["pending"] += 1
+            indexed_rows.append((position, {
+                "record_id": record.get("record_id"),
+                "symbol": record.get("symbol"),
+                "interval": record.get("interval"),
+                "horizon_bars": record.get("horizon_bars"),
+                "bar_index": record.get("bar_index"),
+                "bar_open_time_ms": record.get("bar_open_time_ms"),
+                "predicted_direction": record.get("predicted_direction"),
+                "predicted_probability_up": record.get("predicted_probability_up"),
+                "actual_direction": actual,
+                "correct": correct,
+                "resolved": resolved,
+                "strategy": record.get("strategy"),
+                "model_version": record.get("model_version"),
+                "recorded_at": record.get("recorded_at"),
+            }))
+
+        def _sort_key(item: tuple[int, dict]) -> tuple[float, int]:
+            position, row = item
+            bar = row.get("bar_open_time_ms")
+            return (float(bar) if isinstance(bar, (int, float)) else -1.0, position)
+
+        indexed_rows.sort(key=_sort_key, reverse=True)
+        scored = totals["scored"]
+        return {
+            "predictions": ([row for _pos, row in indexed_rows[:limit]]
+                            if limit > 0 else []),
+            "totals": {
+                "count": totals["count"],
+                "pending": totals["pending"],
+                "resolved": totals["resolved"],
+                "scored": scored,
+                "correct": totals["correct"],
+                "accuracy_pct": (round(100.0 * totals["correct"] / scored, 2)
+                                 if scored else None),
+                "brier": round(totals["brier_sum"] / scored, 4) if scored else None,
+            },
+            "invalid_lines": invalid,
+        }
+
     def status(self) -> dict:
         """Honest counts: predictions, still-pending ones, damaged lines."""
         with self._lock:

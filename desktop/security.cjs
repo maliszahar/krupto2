@@ -28,6 +28,7 @@ const ALLOWED_API_ROUTES = [
   /^\/api\/history\/parquet\/status$/,
   /^\/api\/history\/dataset\/status$/,
   /^\/api\/predictions\/status$/, // PRED-001 (0.1.81): статус журналу прогнозів
+  /^\/api\/predictions\/list\?limit=[1-9]\d{0,2}$/, // PRED-002 (0.1.106): список прогнозів по свічках
   /^\/api\/statistics\/coins$/, // STAT-001 (0.1.93): статистика монет
   /^\/api\/paper-cycle\/status$/, // PAPER-001 (0.1.94): стан автономного paper-циклу
 ];

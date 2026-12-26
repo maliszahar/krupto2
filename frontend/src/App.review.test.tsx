@@ -14,6 +14,7 @@ vi.mock('./lib/api', async importOriginal => {
       marketUniverseTickers: vi.fn(),
       marketScanner: vi.fn(),
       coinStatistics: vi.fn(),
+      predictionsList: vi.fn(),
       paperCycleStatus: vi.fn(),
       paperCycleSettings: vi.fn(),
       paperCycleRunOnce: vi.fn(),
@@ -849,8 +850,8 @@ describe('0.1.62 topbar cleanup, sidebar settings/logs, auto dataset rebuild', (
     await act(async () => { logsButton.click(); });
     const area = container.querySelector<HTMLTextAreaElement>('.logs-text')!;
     expect(area).toBeTruthy();
-    expect(area.value).toContain('Версія: 0.1.105');
-    expect(container.querySelector('footer.footer')?.textContent).toContain('0.1.105'); // футер без застарілої 0.1.47
+    expect(area.value).toContain('Версія: 0.1.106');
+    expect(container.querySelector('footer.footer')?.textContent).toContain('0.1.106'); // футер без застарілої 0.1.47
     expect(area.value).toContain('Самоперевірка:');
     const copyButton = [...container.querySelectorAll<HTMLButtonElement>('button')]
       .find(button => button.textContent?.includes('Копіювати діагностику'))!;
@@ -1792,6 +1793,59 @@ describe('0.1.105 model backtest horizon choice', () => {
     await act(async () => { button.click(); });
     expect(mockedApi.historyBacktestModel).toHaveBeenCalledWith('BTCUSDT', '1m', 'logistic', 15);
     expect(container.textContent).toContain('горизонт 15, logistic_walkforward');
+  });
+});
+
+
+describe('0.1.106 forecasts page (PRED-002 list)', () => {
+  const listReport = {
+    predictions: [
+      {record_id: 'a', symbol: 'LAZIOUSDT', interval: '1m', horizon_bars: 5, bar_index: 12,
+       bar_open_time_ms: 1735030800000, predicted_direction: 'UP', predicted_probability_up: 0.6628,
+       actual_direction: null, correct: null, resolved: false},
+      {record_id: 'b', symbol: 'LAZIOUSDT', interval: '1m', horizon_bars: 5, bar_index: 11,
+       bar_open_time_ms: 1735030740000, predicted_direction: 'UP', predicted_probability_up: 0.719486,
+       actual_direction: 'UP', correct: true, resolved: true},
+      {record_id: 'c', symbol: 'ZILUSDT', interval: '1m', horizon_bars: 5, bar_index: 10,
+       bar_open_time_ms: 1735030680000, predicted_direction: 'DOWN', predicted_probability_up: 0.31,
+       actual_direction: 'UP', correct: false, resolved: true},
+    ],
+    totals: {count: 811, pending: 10, resolved: 801, scored: 796, correct: 640,
+      accuracy_pct: 80.4, brier: 0.144},
+    invalid_lines: 0,
+  };
+
+  it('renders forecasts with outcomes and filters by result', async () => {
+    localStorage.setItem('crypto-ai-scalper.workspace.v1', JSON.stringify({
+      symbol: 'BTCUSDT', interval: '1m', sidebarOpen: true, page: 'Прогнози',
+    }));
+    mockedApi.predictionsList.mockResolvedValue(listReport as never);
+    await renderApp();
+    expect(mockedApi.predictionsList).toHaveBeenCalledWith(100);
+    expect(container.textContent).toContain('Прогнозів у журналі: 811');
+    expect(container.textContent).toContain('○ очікує');
+    expect(container.textContent).toContain('✓ влучив');
+    expect(container.textContent).toContain('✗ промах');
+    expect(container.textContent).toContain('71.9%');
+    const pendingButton = [...container.querySelectorAll<HTMLButtonElement>('button')]
+      .find(candidate => candidate.textContent === 'Очікують')!;
+    await act(async () => { pendingButton.click(); });
+    expect(container.textContent).toContain('○ очікує');
+    expect(container.textContent).not.toContain('✓ влучив');
+    expect(container.textContent).not.toContain('✗ промах');
+  });
+
+  it('shows an honest empty state pointing at the training page', async () => {
+    localStorage.setItem('crypto-ai-scalper.workspace.v1', JSON.stringify({
+      symbol: 'BTCUSDT', interval: '1m', sidebarOpen: true, page: 'Прогнози',
+    }));
+    mockedApi.predictionsList.mockResolvedValue({
+      predictions: [],
+      totals: {count: 0, pending: 0, resolved: 0, scored: 0, correct: 0, accuracy_pct: null, brier: null},
+      invalid_lines: 0,
+    } as never);
+    await renderApp();
+    expect(container.textContent).toContain('Прогнозів ще немає');
   });
 });
 

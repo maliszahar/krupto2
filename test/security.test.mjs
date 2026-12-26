@@ -157,6 +157,12 @@ test('only documented read-only market API routes pass the Electron allowlist', 
   assert.equal(isAllowedApiRoute('/api/system/selfcheck'), true);
   assert.equal(isAllowedApiRoute('/api/predictions/status'), true);
   assert.equal(isAllowedApiRoute('/api/predictions/status', 'POST'), false);
+  // PRED-002 (0.1.106): список прогнозів — GET із числовим limit.
+  assert.equal(isAllowedApiRoute('/api/predictions/list?limit=100'), true);
+  assert.equal(isAllowedApiRoute('/api/predictions/list?limit=500'), true);
+  assert.equal(isAllowedApiRoute('/api/predictions/list'), false);
+  assert.equal(isAllowedApiRoute('/api/predictions/list?limit=1000'), false);
+  assert.equal(isAllowedApiRoute('/api/predictions/list?limit=100', 'POST'), false);
   assert.equal(isAllowedPostApiRoute('/api/system/selfcheck'), false);
   assert.equal(isAllowedApiRoute('/api/wallet/status'), true);
 });

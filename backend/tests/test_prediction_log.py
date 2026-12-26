@@ -143,6 +143,77 @@ def test_prediction_keys_dedup_source(tmp_path):
     assert store.prediction_keys("ETHUSDT", "1m") == set()
 
 
+def test_recent_predictions_merges_resolutions_and_totals(tmp_path):
+    store = PredictionLogStore(tmp_path)
+    store.append_many([
+        _record(bar_index=10, bar_open_time_ms=600_000,
+                predicted_probability_up=0.7),  # UP, correct (inline)
+        _pending_record(bar_index=11, bar_open_time_ms=660_000,
+                        predicted_probability_up=0.6),  # UP, resolves DOWN -> wrong
+        _pending_record(bar_index=12, bar_open_time_ms=720_000,
+                        predicted_probability_up=0.4,
+                        predicted_direction="DOWN"),  # still pending
+    ])
+    assert store.resolve_pending(symbol="BTCUSDT", interval="1m",
+                                 outcomes={11: "DOWN"}) == 1
+
+    report = store.recent_predictions(limit=2)
+    rows = report["predictions"]
+    assert [row["bar_index"] for row in rows] == [12, 11]  # newest bar first
+    assert rows[0]["resolved"] is False
+    assert rows[0]["actual_direction"] is None
+    assert rows[0]["correct"] is None
+    assert rows[1]["resolved"] is True
+    assert rows[1]["actual_direction"] == "DOWN"
+    assert rows[1]["correct"] is False
+    totals = report["totals"]
+    assert totals["count"] == 3
+    assert totals["pending"] == 1
+    assert totals["resolved"] == 2
+    assert totals["scored"] == 2
+    assert totals["correct"] == 1
+    assert totals["accuracy_pct"] == 50.0
+    # ((0.7-1)^2 + (0.6-0)^2) / 2 = 0.225
+    assert totals["brier"] == 0.225
+    assert report["invalid_lines"] == 0
+
+    full = store.recent_predictions(limit=100)
+    assert [row["bar_index"] for row in full["predictions"]] == [12, 11, 10]
+    assert full["predictions"][2]["correct"] is True
+
+
+def test_predictions_list_route_and_validation(tmp_path, monkeypatch):
+    import asyncio
+
+    from httpx import ASGITransport, AsyncClient
+
+    from backend.app import main as main_module
+    from backend.app.main import app
+
+    store = PredictionLogStore(tmp_path)
+    store.append_many([_pending_record(bar_index=295), _pending_record(bar_index=296)])
+    monkeypatch.setenv("SESSION_TOKEN", "test-secret")
+    monkeypatch.setattr(main_module, "_get_prediction_log", lambda: store)
+
+    async def run():
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            ok = await client.get("/api/predictions/list?limit=1",
+                                  headers={"x-session-token": "test-secret"})
+            bad = await client.get("/api/predictions/list?limit=0",
+                                   headers={"x-session-token": "test-secret"})
+            anon = await client.get("/api/predictions/list?limit=1")
+            return ok, bad, anon
+
+    ok, bad, anon = asyncio.run(run())
+    assert ok.status_code == 200, ok.text
+    body = ok.json()
+    assert len(body["predictions"]) == 1
+    assert body["totals"]["count"] == 2
+    assert body["totals"]["pending"] == 2
+    assert bad.status_code == 422
+    assert anon.status_code == 401
+
+
 def test_watched_series_are_distinct_series_from_predictions(tmp_path):
     store = PredictionLogStore(tmp_path)
     assert store.watched_series() == []

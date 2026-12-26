@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
-import { Activity, AlertCircle, BookOpen, Check, CircleHelp, Cpu, ExternalLink, History, LayoutDashboard, Menu, RefreshCw, ScrollText, Search, Settings, ShieldCheck, Sparkles, Wallet, Wifi, X } from 'lucide-react';
+import { Activity, AlertCircle, BookOpen, Check, CircleHelp, Cpu, Crosshair, ExternalLink, History, LayoutDashboard, Menu, RefreshCw, ScrollText, Search, Settings, ShieldCheck, Sparkles, Wallet, Wifi, X } from 'lucide-react';
 import { MarketChart } from './components/MarketChart';
 import { WalletPanel } from './components/WalletPanel';
 import { TradeHistoryPanel } from './components/TradeHistoryPanel';
-import { api, candleSelectionMatches, fmt, type CandleSnapshot, type CoinStatistics, type HistoryDatasetStatus, type HistoryParquetStatus, type HistoryStatus, type Price, type PredictionJournalStatus, type ProtectiveOrderInfo, type ScannerPeriod, type ScannerReport, type UniverseTicker, type WalletStatus, type SelfCheckItem, type SelfCheckReport, type SystemStatus, type Universe } from './lib/api';
+import { api, candleSelectionMatches, fmt, type CandleSnapshot, type CoinStatistics, type HistoryDatasetStatus, type HistoryParquetStatus, type HistoryStatus, type Price, type PredictionJournalStatus, type PredictionListReport, type ProtectiveOrderInfo, type ScannerPeriod, type ScannerReport, type UniverseTicker, type WalletStatus, type SelfCheckItem, type SelfCheckReport, type SystemStatus, type Universe } from './lib/api';
 import { fmtPrice, formatReceivedTime, freshnessLabel, freshnessTitle, loadWorkspaceSettings, saveWorkspaceSettings, type WorkspaceSettings } from './lib/presentation';
 
 // Єдина версія інтерфейсу: футер колись лишився на 0.1.47, бо магія чисел не оновлювалася разом із бампами.
-const APP_VERSION = '0.1.105';
+const APP_VERSION = '0.1.106';
 const coins = [
   {symbol:'BTCUSDT', name:'Bitcoin', ticker:'BTC', color:'#f7931a', icon:'₿'},
   {symbol:'ETHUSDT', name:'Ethereum', ticker:'ETH', color:'#8b9eff', icon:'◆'},
@@ -29,6 +29,7 @@ const menuItems = [
     ['Історія операцій',History,'Кожна віртуальна угода з результатом у USDT і відсотках від ціни входу; фільтр: усі, тільки плюси, тільки мінуси.'],
   ]},
   {label:'ДОСЛІДЖЕННЯ', items:[
+    ['Прогнози',Crosshair,'Кожен прогноз моделі по свічках: напрям, імовірність угору та фактичний результат — влучив чи ні.'],
     ['Статистика монет',Activity,'Свічки, прогнози та їхня точність по кожній монеті окремо.'],
     ['Навчання ШІ',Sparkles,'Навчання моделей на історії цін: бейзлайн, walk-forward, горизонти, мітки, live-прогнози та бектести вибраної монети.'],
   ]},
@@ -119,6 +120,19 @@ export default function App() {
     catch(cause){setStatsError(cause instanceof Error&&cause.message?cause.message:'Не вдалося зібрати статистику монет.');}
     finally{setStatsLoading(false)}
   },[]);
+  // PRED-002 (0.1.106): сторінка «Прогнози» — список прогнозів по свічках із результатами.
+  const [predReport,setPredReport]=useState<PredictionListReport|null>(null);
+  const [predLoading,setPredLoading]=useState(false);
+  const [predError,setPredError]=useState<string|null>(null);
+  const [predSearch,setPredSearch]=useState('');
+  const [predFilter,setPredFilter]=useState<'all'|'pending'|'correct'|'wrong'>('all');
+  const [predLimit,setPredLimit]=useState(100);
+  const loadPredictions=useCallback(async()=>{
+    setPredLoading(true);setPredError(null);
+    try{const report=await api.predictionsList(predLimit);if(report)setPredReport(report);}
+    catch(cause){setPredError(cause instanceof Error&&cause.message?cause.message:'Не вдалося завантажити прогнози.');}
+    finally{setPredLoading(false)}
+  },[predLimit]);
   const [tickersFetchedAt,setTickersFetchedAt]=useState<string|null>(null);
   const tableSentinelRef=useRef<HTMLDivElement|null>(null);
   const [walletPositions,setWalletPositions]=useState<WalletStatus['positions']>([]);
@@ -132,6 +146,7 @@ export default function App() {
   const [sidebarOpen,setSidebarOpen]=useState(savedSettings?.sidebarOpen ?? true);
   useEffect(()=>{saveWorkspaceSettings({symbol:activeSymbol,interval,sidebarOpen,page:activePage})},[activeSymbol,interval,sidebarOpen,activePage]);
   useEffect(()=>{if(activePage==='Статистика монет')void loadStatistics();},[activePage,loadStatistics]);
+  useEffect(()=>{if(activePage==='Прогнози')void loadPredictions();},[activePage,loadPredictions]);
   // Клік по назві монети на будь-якій сторінці: обираємо монету всюди (графік,
   // гаманець), переходимо на головну панель і прокручуємо до графіка.
   const openCoin=(symbol:string)=>{
@@ -625,6 +640,20 @@ export default function App() {
       <div className="table-more-row"><span>Показано {statsRows.length} монет · клік по монеті відкриває графік</span></div>
     </section>
   );
+  const predQuery=predSearch.trim().toUpperCase();
+  const predRows=(predReport?.predictions??[])
+    .filter(row=>!predQuery||row.symbol.includes(predQuery))
+    .filter(row=>predFilter==='all'||(predFilter==='pending'?!row.resolved:predFilter==='correct'?row.correct===true:row.resolved&&row.correct===false));
+  const predictionsPanel=(
+    <section className="panel table-panel">
+      <div className="panel-head compact"><div><h2>Прогнози</h2><p>Кожен прогноз моделі по свічках: куди, на її думку, піде ціна за горизонт, і що сталося насправді. «Очікує» — горизонт ще не настав, результат підтягнеться сам, коли свічки доростуть. FLAT (ціна за горизонт не зрушилася) — ні влучання, ні промах. Це записи моделі для перевірки її якості, не торгові сигнали.</p></div><input className="coin-search" type="search" value={predSearch} onChange={event=>setPredSearch(event.target.value)} placeholder="Пошук монети, напр. PEPE…" aria-label="Пошук монети в прогнозах"/><button type="button" className="text-button" disabled={predLoading} title="Перезавантажити список прогнозів" onClick={()=>void loadPredictions()}>Оновити</button></div>
+      <div className="table-filters" role="group" aria-label="Фільтр прогнозів за результатом">{([['all','Всі'],['pending','Очікують'],['correct','Влучили'],['wrong','Промахнулися']] as const).map(([value,label])=><button type="button" key={value} className={predFilter===value?'active':''} onClick={()=>setPredFilter(value)}>{label}</button>)}</div>
+      <p className="table-filter-note">{predReport?`Прогнозів у журналі: ${fmt(predReport.totals.count,0)} · очікує результату: ${fmt(predReport.totals.pending,0)} · вирішено: ${fmt(predReport.totals.resolved,0)} · влучень: ${fmt(predReport.totals.correct,0)} з ${fmt(predReport.totals.scored,0)} оцінених (${predReport.totals.accuracy_pct==null?'—':predReport.totals.accuracy_pct.toFixed(2)+'%'}${predReport.totals.brier!=null?` · Brier ${predReport.totals.brier.toFixed(4)}`:''})`:'Завантажуємо прогнози…'}</p>
+      {predError&&<p className="table-filter-note" role="alert">{predError}</p>}
+      <div className="table-wrap"><table><thead><tr><th>МОНЕТА</th><th>СВІЧКА</th><th>ГОРИЗОНТ</th><th>ПРОГНОЗ МОДЕЛІ</th><th>ІМОВІРНІСТЬ УГОРУ</th><th>ФАКТ</th><th>РЕЗУЛЬТАТ</th></tr></thead><tbody>{predRows.map(row=>{const meta=coinMeta(row.symbol);return <tr key={row.record_id} onClick={()=>openCoin(row.symbol)} title="Відкрити графік монети"><td><span className="table-coin" style={{color:meta.color}}>{meta.icon}</span><b>{meta.ticker}</b><small>{meta.name}</small></td><td>{row.bar_open_time_ms?new Intl.DateTimeFormat('uk-UA',{timeZone:'Europe/Kyiv',day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}).format(new Date(row.bar_open_time_ms)):'—'}</td><td>{row.horizon_bars??'—'}</td><td>{row.predicted_direction==='UP'?'▲ угору':row.predicted_direction==='DOWN'?'▼ униз':(row.predicted_direction??'—')}</td><td>{row.predicted_probability_up!=null?(row.predicted_probability_up*100).toFixed(1)+'%':'—'}</td><td>{!row.resolved?'ще не настав':row.actual_direction==='UP'?'▲ угору':row.actual_direction==='DOWN'?'▼ униз':(row.actual_direction??'—')}</td><td>{!row.resolved?'○ очікує':row.actual_direction==='FLAT'?'— FLAT, не оцінено':row.correct?'✓ влучив':'✗ промах'}</td></tr>})}{predRows.length===0&&<tr><td colSpan={7}>{predLoading?'Завантажуємо прогнози…':predReport&&predReport.totals.count===0?'Прогнозів ще немає: на сторінці «Навчання ШІ» натисніть «Прогнози по свічках» або «Live з історії» для монети графіка — записи зʼявляться тут.':'За цим фільтром нічого немає.'}</td></tr>}</tbody></table></div>
+      <div className="table-more-row"><span>Показано {predRows.length} прогнозів · клік по монеті відкриває графік</span>{predReport&&predReport.totals.count>predLimit&&predLimit<500&&<button type="button" className="text-button" disabled={predLoading} onClick={()=>setPredLimit(Math.min(500,predLimit+100))}>{`Показати ще (зараз ${predLimit})`}</button>}</div>
+    </section>
+  );
   const scannerPeriodButtons=([['24h','24г','Зміна ціни за останні 24 години (ticker Binance)'],['7d','7д','Зміна ціни за 7 закритих денних свічок (сканер, Stage 09)'],['30d','30д','Зміна ціни за 30 закритих денних свічок (сканер, Stage 09)'],['1h','1г','Зміна ціни за останні 60 закритих хвилинних свічок (сканер, Stage 09)']] as const).map(([value,label,title])=><button type="button" key={value} className={scanPeriod===value?'active':''} title={title} disabled={scanLoadingPeriod===value} onClick={()=>selectScanPeriod(value)}>{scanLoadingPeriod===value?'…':label}</button>);
   const scanChangeHeader=scanPeriod==='24h'?'ЗМІНА ЗА ДОБУ':scanPeriod==='1h'?'ЗМІНА ЗА ГОДИНУ':scanPeriod==='7d'?'ЗМІНА ЗА 7 ДНІВ':'ЗМІНА ЗА 30 ДНІВ';
   const scannerRows:{symbol:string;price:string;changePct:number;quoteVolume24h?:string|null}[]=scanPeriod==='24h'
@@ -734,7 +763,7 @@ export default function App() {
           ? <WalletPanel symbols={allSymbols} activeSymbol={activeSymbol} onTradeSymbolChange={setActiveSymbol} onOpenCoin={openCoin}/>
           : activePage==='Історія операцій'
             ? <TradeHistoryPanel onOpenCoin={openCoin}/>
-            : activePage==='Стан системи'?systemPanel:activePage==='Налаштування'?settingsPanel:activePage==='Статистика монет'?statsPanel:activePage==='Сканер монет'?scannerPanel:activePage==='Навчання ШІ'?trainingPanel:activePage!=='Панель керування'&&<div className="coming-notice"><div className="notice-icon"><Sparkles size={18}/></div><div><b>Цей розділ ще готується</b><p>Поки доступні огляд ринку, графік і віртуальний гаманець. Інші інструменти з'являтимуться після перевірки безпеки та точності.</p></div><button onClick={()=>setActivePage('Панель керування')}>Повернутися до огляду</button></div>}
+            : activePage==='Стан системи'?systemPanel:activePage==='Налаштування'?settingsPanel:activePage==='Статистика монет'?statsPanel:activePage==='Сканер монет'?scannerPanel:activePage==='Навчання ШІ'?trainingPanel:activePage==='Прогнози'?predictionsPanel:activePage!=='Панель керування'&&<div className="coming-notice"><div className="notice-icon"><Sparkles size={18}/></div><div><b>Цей розділ ще готується</b><p>Поки доступні огляд ринку, графік і віртуальний гаманець. Інші інструменти з'являтимуться після перевірки безпеки та точності.</p></div><button onClick={()=>setActivePage('Панель керування')}>Повернутися до огляду</button></div>}
 
         {activePage==='Панель керування'&&(<>
         <section className="market-overview"><div className="section-head"><div><h2>Ринок зараз</h2><p>П’ять основних монет · запит приблизно кожні 5 секунд</p></div><div className={`live-label ${connection}`}><span className="pulse-dot"/>{statusSummary}</div></div>

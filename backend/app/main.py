@@ -164,7 +164,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         await service.client.close()
 
 
-app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.1.105", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.1.106", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
 logger = logging.getLogger(__name__)
 
@@ -2343,6 +2343,17 @@ async def predictions_status():
     status = await asyncio.to_thread(_get_prediction_journal().status)
     status["prediction_log"] = await asyncio.to_thread(_get_prediction_log().status)
     return status
+
+
+@app.get("/api/predictions/list")
+async def predictions_list(limit: int = Query(100, ge=1, le=500)):
+    """PRED-002 (0.1.106): newest per-bar predictions with outcomes merged.
+
+    Powers the «Прогнози» page: every forecast the model recorded, newest
+    bar first, each with its realised direction (or pending) and whether
+    it was right. Totals cover the whole log, not just this page.
+    """
+    return await asyncio.to_thread(_get_prediction_log().recent_predictions, limit)
 
 
 @app.get("/api/statistics/coins")

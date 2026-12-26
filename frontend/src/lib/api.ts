@@ -66,6 +66,30 @@ export type CoinStatRow = {
     exposure_pct?: number | null;
   } | null;
 };
+export type PredictionListItem = {
+  record_id: string;
+  symbol: string;
+  interval: string;
+  horizon_bars: number;
+  bar_index: number | null;
+  bar_open_time_ms: number | null;
+  predicted_direction: string | null;
+  predicted_probability_up: number | null;
+  actual_direction: string | null;
+  correct: boolean | null;
+  resolved: boolean;
+  strategy?: string | null;
+  model_version?: string | null;
+  recorded_at?: string;
+};
+export type PredictionListReport = {
+  predictions: PredictionListItem[];
+  totals: {
+    count: number; pending: number; resolved: number; scored: number;
+    correct: number; accuracy_pct: number | null; brier: number | null;
+  };
+  invalid_lines: number;
+};
 export type CoinStatistics = {
   coins: CoinStatRow[];
   totals: {
@@ -727,6 +751,7 @@ export const api = {
   historyDatasetStatus: () => get<HistoryDatasetStatus>('/api/history/dataset/status'),
   predictionJournalStatus: () => get<PredictionJournalStatus>('/api/predictions/status'),
   coinStatistics: () => get<CoinStatistics>('/api/statistics/coins'),
+  predictionsList: (limit=100) => get<PredictionListReport>(`/api/predictions/list?limit=${limit}`),
   paperCycleStatus: () => get<PaperCycleStatus>('/api/paper-cycle/status'),
   paperCycleSettings: (settings: PaperCycleSettings) =>
     post<{ settings: PaperCycleSettings; mode: string }>('/api/paper-cycle/settings', settings),
