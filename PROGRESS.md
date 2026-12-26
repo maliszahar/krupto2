@@ -4,6 +4,14 @@
 
 
 
+## 0.2.46 — фонове навантаження більше не глушить ціни, свічки й логи
+
+- market: кеш серверного часу 1 с → 30 с (екстраполяція збережена); `snapshot()` коалесусує паралельні виклики в один політ до Binance (послідовні — без змін, TTL-кешу снапшота немає).
+- main: live-цикл PRED-002 — бюджет проходу 20 с/20 серій + ротація курсора між проходами (раніше перетреновував logistic по кожній серії щойно без межі — CPU був зайнятий постійно); масове тренування `_run_per_bar_bulk` — «черги» 5 с роботи / 1 с паузи; `/api/wallet/status` і `/api/wallet/trades` читають журнал у потоці; `/api/health` версія з `app.version` (RA-13).
+- desktop: статусні маршрути (`wallet/status`, `wallet/trades`, `system/status`, `protective/status`) отримали інтерактивні 30 с; `market:get` пробрасує лише текст помилки (Electron не друкує стек у консоль на кожне опитування); каталог backend-логу створюється один раз.
+- frontend: guard від накладання опитувань гаманця (15 с) і ціни вибраної монети в панелі гаманця (5 с).
+- Тести: Python 585 passed (3 нові), Vitest 127 passed, Node-security 35 passed (із `.venv`), typecheck/build OK. Windows-реверифікація — за користувачем (див. NEXT_TASK №144).
+
 ## 0.2.45 — лічильник стабільних відмов backfill до unavailable
 
 - history: failures у unavailable.json (поріг 6, TTL-протухання) note_backfill_failure/clear_backfill_failures; main: BinanceAPIError та HTTP 4xx (без 429) рахуються, успіх скидає; мережа/5xx — ні.

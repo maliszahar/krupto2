@@ -499,11 +499,17 @@ export function WalletPanel({symbols, activeSymbol, onTradeSymbolChange, onOpenC
   useEffect(() => {
     if (!isTradeSymbol(tradeSymbol)) return;
     let cancelled = false;
+    // 0.2.46: не накладати 5-с опитування ціни одне на одне, коли відповідь
+    // повільна (раніше кожен тік запускав ще один запит до backend).
+    let inFlight = false;
     const load = async () => {
+      if (inFlight) return;
+      inFlight = true;
       try {
         const quote = await api.price(tradeSymbol);
         if (!cancelled) setPrices(previous => ({ ...previous, [tradeSymbol]: quote }));
       } catch { /* підказка необов'язкова; виконання перевіряє сервер */ }
+      finally { inFlight = false; }
     };
     void load();
     const timer = window.setInterval(() => { void load(); }, 5000);

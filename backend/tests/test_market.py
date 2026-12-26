@@ -1,11 +1,12 @@
 import asyncio
+import time
 from decimal import Decimal
 
 import pytest
 from httpx import AsyncClient, ASGITransport
 
 from backend.app.main import app
-from backend.app.market import BinanceAPIError, BinancePublicClient, MarketService, decimal_value
+from backend.app.market import SYMBOLS, BinanceAPIError, BinancePublicClient, MarketService, decimal_value
 
 
 class FakeResponse:
@@ -1305,3 +1306,48 @@ def test_service_fetch_timings_tolerates_clients_without_timings():
 
     service = MarketService(BareClient())
     assert service.fetch_timings() == {}
+
+
+def test_server_time_cache_lives_30_seconds():
+    # 0.2.46: /api/v3/time не повинен ходити на кожен поллінг свічок/цін —
+    # кеш живе 30 с (екстраполяція монотонним годинником зберігається).
+    async def run():
+        http = FakeHttp()
+        client = BinancePublicClient(http)
+        first, _ = await client._get_server_time_ms()
+        second, _ = await client._get_server_time_ms()
+        time_calls = [c for c in http.calls if c[0].endswith("/api/v3/time")]
+        assert len(time_calls) == 1
+        assert second >= first
+        server_time, _read_at = client._server_time_cache
+        client._server_time_cache = (server_time, time.monotonic() - 31.0)
+        await client._get_server_time_ms()
+        time_calls = [c for c in http.calls if c[0].endswith("/api/v3/time")]
+        assert len(time_calls) == 2
+
+    asyncio.run(run())
+
+
+def test_snapshot_coalesces_parallel_calls_but_refetches_sequentially():
+    # 0.2.46: паралельні опитування цін ділять один політ до Binance;
+    # послідовний виклик іде у мережу сам (без TTL-кешу снапшота).
+    class CountingClient:
+        def __init__(self):
+            self.calls = 0
+
+        async def get_ticker(self, symbol, **kwargs):
+            self.calls += 1
+            await asyncio.sleep(0.05)
+            return {"symbol": symbol, "price": "100"}
+
+    async def run():
+        client = CountingClient()
+        service = MarketService(client)
+        results = await asyncio.gather(
+            service.snapshot(), service.snapshot(), service.snapshot())
+        assert client.calls == len(SYMBOLS)
+        assert all(r["status"] == "CONNECTED" for r in results)
+        await service.snapshot()
+        assert client.calls == 2 * len(SYMBOLS)
+
+    asyncio.run(run())

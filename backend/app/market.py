@@ -62,6 +62,12 @@ CANDLE_SNAPSHOT_CLOCK_TOLERANCE_MS = 250
 # інтерактивний ліміт оболонки 30 с; сетингово це бюджет двох запитів на
 # кшталт час+свічки, а не очікування тренування.
 CANDLE_OPERATION_BUDGET_SECONDS = 10.0
+# 0.2.46: кеш серверного часу — 30 с замість 1 с. Значення екстраполюється
+# монотонним годинником (як і раніше), тож дрейф за 30 с нехтуваний, а
+# кожен поллінг свічок/цін більше не платить зайвий RTT на /api/v3/time
+# у критичному шляху бюджету. На завантаженому хості саме цей RTT разом
+# із часом подій loop з'їдав бюджет свічок (скарги користувача на 0.2.45).
+SERVER_TIME_CACHE_TTL_SECONDS = 30.0
 # Stage 09 scanner (0.1.92): зміна ціни лише між ЗАКРИТИМИ свічками.
 # period -> інтервал klines, скільки барів назад порівнюємо, скільки рядів
 # тягнути (закриті + одна формувана) і скільки секунд тримати кеш.
@@ -304,12 +310,12 @@ class BinancePublicClient:
         """Return a short-lived exchange-clock estimate, coalescing concurrent reads."""
         now = time.monotonic()
         cached = self._server_time_cache
-        if cached and now - cached[1] <= 1.0:
+        if cached and now - cached[1] <= SERVER_TIME_CACHE_TTL_SECONDS:
             return cached[0] + max(0, int((now - cached[1]) * 1000)), now
         async with self._server_time_lock:
             now = time.monotonic()
             cached = self._server_time_cache
-            if cached and now - cached[1] <= 1.0:
+            if cached and now - cached[1] <= SERVER_TIME_CACHE_TTL_SECONDS:
                 return cached[0] + max(0, int((now - cached[1]) * 1000)), now
             response = await self._get("/api/v3/time", timeout_seconds=timeout_seconds)
             server_time_ms = _timestamp_ms(_object_payload(response, "server time").get("serverTime"), "serverTime")
@@ -707,6 +713,9 @@ class MarketService:
         self._universe_fallback_at: float | None = None
         self._universe_last_error: str | None = None
         self._scanner_cache: dict[str, tuple[dict[str, Any], float]] = {}
+        # 0.2.46: спільний «політ» снапшота цін для паралельних викликів.
+        self._snapshot_task: asyncio.Task | None = None
+        self._snapshot_loop: asyncio.AbstractEventLoop | None = None
 
     async def ticker(self, symbol: str, *, for_display: bool = False) -> dict[str, Any]:
         try:
@@ -931,6 +940,23 @@ class MarketService:
                 "source": "BINANCE_EXCHANGEINFO", "discovered_at": discovered_at, "error": None}
 
     async def snapshot(self) -> dict[str, Any]:
+        """0.2.46: паралельні виклики ділять один політ до Binance.
+
+        Кілька компонентів інтерфейсу можуть опитувати ціни в один момент;
+        раніше кожен такий дубль робив свіжі 10 запитів і подовжував
+        очікування всіх. Послідовні виклики поведінку не змінюють: кожен
+        іде у Binance сам (жодного TTL-кешу снапшота — статуси лишаються
+        чесними, як вимагає тест офлайн-переходу).
+        """
+        loop = asyncio.get_running_loop()
+        task = self._snapshot_task
+        if task is None or task.done() or self._snapshot_loop is not loop:
+            task = asyncio.create_task(self._fetch_snapshot_once())
+            self._snapshot_task = task
+            self._snapshot_loop = loop
+        return await asyncio.shield(task)
+
+    async def _fetch_snapshot_once(self) -> dict[str, Any]:
         results = await asyncio.gather(*(self.ticker(symbol) for symbol in SYMBOLS), return_exceptions=True)
         quotes: list[dict[str, Any]] = []
         for symbol, result in zip(SYMBOLS, results, strict=True):

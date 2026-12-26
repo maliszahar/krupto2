@@ -719,3 +719,39 @@ def test_backtest_unknown_model_kind_is_422(baselines_client):
         _post({"symbol": "BTCUSDT", "interval": "1m", "horizon": 5,
                "backtest_model": True, "backtest_model_kind": "neural"})])
     assert report.status_code == 422
+
+
+def test_background_live_cycle_budget_rotates_series(baselines_client, monkeypatch):
+    # 0.2.46: один прохід live-циклу обмежено бюджетом; наступний прохід
+    # починає з місця зупинки (ротація), а не з першої серії.
+    processed: list[str] = []
+
+    class FakeLog:
+        def watched_series(self):
+            return [("BTCUSDT", "1m", 5), ("ETHUSDT", "1m", 5), ("SOLUSDT", "1m", 5)]
+
+    class FakeStore:
+        def candle_count(self, symbol, interval):
+            return 1000
+
+    def fake_evaluate(store, symbol, interval, horizon=5):
+        processed.append(symbol)
+        return {"resolved": 1, "predicted_new": 2}
+
+    async def fake_apply(report, symbol, interval):
+        return None
+
+    monkeypatch.setattr(main_module, "_get_prediction_log", lambda: FakeLog())
+    monkeypatch.setattr(main_module, "_get_history_store", lambda: FakeStore())
+    monkeypatch.setattr(main_module, "evaluate_history_live_predictions", fake_evaluate)
+    monkeypatch.setattr(main_module, "_apply_live_predictions", fake_apply)
+    monkeypatch.setattr(main_module, "_LIVE_CYCLE_MAX_SERIES", 1)
+    monkeypatch.setitem(main_module._live_cycle_cursor, "index", 0)
+
+    first = asyncio.run(main_module._live_cycle_once())
+    assert first == {"series": 1, "resolved": 1, "predicted_new": 2}
+    second = asyncio.run(main_module._live_cycle_once())
+    assert second["series"] == 1
+    third = asyncio.run(main_module._live_cycle_once())
+    assert third["series"] == 1
+    assert processed == ["BTCUSDT", "ETHUSDT", "SOLUSDT"]

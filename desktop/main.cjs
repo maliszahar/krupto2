@@ -66,6 +66,14 @@ const INTERACTIVE_API_ROUTE_PREFIXES = [
   '/api/market/candles/',
   '/api/market/universe',
   '/api/predictions/',
+  // 0.2.46: статусні опитування UI (гаманець/система/захисні) під фоновим
+  // навантаженням ловили 8-с тайм-аут частіше за ринкові; вони теж
+  // інтерактивні, тож отримують ті самі 30 с. Backend при цьому винесено
+  // в потоки (wallet/protective), тож 30 с — запас, а не норма.
+  '/api/wallet/status',
+  '/api/wallet/trades',
+  '/api/system/status',
+  '/api/protective/status',
 ];
 function apiTimeoutForRoute(route) {
   if (isLongRunningApiRoute(route)) return BACKEND_LONG_API_REQUEST_TIMEOUT_MS;
@@ -129,9 +137,14 @@ const ownsSingleInstanceLock = registerSingleInstance(app, () => {
 if (!ownsSingleInstanceLock) {
   logBackend('Secondary Main process rejected by single-instance lock; exiting.');
 }
+let backendLogDirReady = false;
 function logBackend(message) {
   try {
-    fs.mkdirSync(path.dirname(backendLogPath), { recursive: true });
+    // 0.2.46: каталог логу створюємо один раз, а не mkdirSync на кожен рядок.
+    if (!backendLogDirReady) {
+      fs.mkdirSync(path.dirname(backendLogPath), { recursive: true });
+      backendLogDirReady = true;
+    }
     fs.appendFileSync(backendLogPath, `${new Date().toISOString()} ${message}\n`, 'utf8');
   } catch (error) {
     console.error('Could not append backend log:', error.message);
@@ -622,7 +635,22 @@ async function callLocalBackend(event, route, options = {}) {
   return body;
 }
 
-ipcMain.handle('market:get', async (event, route) => callLocalBackend(event, route));
+// 0.2.46: Electron друкує ПОВНИЙ стек кожного відхиленого handler-а в
+// консоль — поллінг цін/статусів під навантаженням топив її однаковими
+// стектрейсами (скарга користувача «логи погані»). Для market:get
+// пробрасуємо лише повідомлення помилки: інтерфейс отримує той самий
+// текст, а консоль лишається читабельною; маршрут тайм-ауту й далі
+// пишеться одним рядком у backend-start.log (див. callLocalBackend).
+ipcMain.handle('market:get', async (event, route) => {
+  try {
+    return await callLocalBackend(event, route);
+  } catch (error) {
+    const message = error?.message ?? String(error);
+    const clean = new Error(message);
+    clean.stack = message;
+    throw clean;
+  }
+});
 
 ipcMain.handle('power:set-keep-awake', async (_event, enabled) => keepAwake.setEnabled(enabled === true));
 

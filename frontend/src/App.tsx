@@ -7,7 +7,7 @@ import { api, candleSelectionMatches, fmt, type CandleSnapshot, type CoinStatist
 import { fmtPrice, formatReceivedTime, freshnessLabel, freshnessTitle, loadWorkspaceSettings, saveWorkspaceSettings, type WorkspaceSettings } from './lib/presentation';
 
 // Єдина версія інтерфейсу: футер колись лишився на 0.1.47, бо магія чисел не оновлювалася разом із бампами.
-const APP_VERSION = '0.2.45';
+const APP_VERSION = '0.2.46';
 const coins = [
   {symbol:'BTCUSDT', name:'Bitcoin', ticker:'BTC', color:'#f7931a', icon:'₿'},
   {symbol:'ETHUSDT', name:'Ethereum', ticker:'ETH', color:'#8b9eff', icon:'◆'},
@@ -185,6 +185,7 @@ export default function App() {
   const [refreshing,setRefreshing]=useState(false);
   const [retryAfterSeconds,setRetryAfterSeconds]=useState(0);
   const priceInFlight=useRef(false);
+  const walletInFlight=useRef(false);
   const staleAfterSecondsRef=useRef(15);
   const candleInFlight=useRef(new Set<string>());
   const selfcheckInFlight=useRef(false);
@@ -260,7 +261,16 @@ export default function App() {
   useEffect(()=>{let alive=true;void(async()=>{try{const s=await api.instrumentsStatus();if(alive)setInstStatus(s);}catch{/* реєстр недоступний — панель покаже «—» */}})();return()=>{alive=false;}},[]);
   useEffect(()=>{const loadUniverse=()=>{void api.universe().then(setUniverse).catch(()=>{})};loadUniverse();const timer=setInterval(loadUniverse,60000);return()=>clearInterval(timer)},[]);
   useEffect(()=>{const loadTickers=()=>{void api.marketUniverseTickers().then(result=>{setUniverseTickers(result.tickers);setTickersFetchedAt(result.fetched_at)}).catch(()=>{})};loadTickers();const timer=setInterval(loadTickers,60000);return()=>clearInterval(timer)},[]);
-  const loadWalletPositions=useCallback(async()=>{try{const s=await api.walletStatus();setWalletPositions(s?.initialized?s.positions??[]:[])}catch{setWalletPositions([])}try{const pr=await api.protectiveStatus();setProtectiveOrders(pr?.orders??[])}catch{setProtectiveOrders([])}},[]);
+  const loadWalletPositions=useCallback(async()=>{
+    // 0.2.46: без guard повільний опитувач гаманця накладався сам на себе
+    // кожні 15 с і множив навантаження саме тоді, коли backend і так важко.
+    if(walletInFlight.current)return;
+    walletInFlight.current=true;
+    try{
+      try{const s=await api.walletStatus();setWalletPositions(s?.initialized?s.positions??[]:[])}catch{setWalletPositions([])}
+      try{const pr=await api.protectiveStatus();setProtectiveOrders(pr?.orders??[])}catch{setProtectiveOrders([])}
+    }finally{walletInFlight.current=false}
+  },[]);
   useEffect(()=>{void loadWalletPositions();const timer=setInterval(()=>void loadWalletPositions(),15000);return()=>clearInterval(timer)},[loadWalletPositions]);
   const closePosition=async(position:WalletStatus['positions'][number])=>{
     try{if(typeof window.confirm==='function'&&!window.confirm(`Закрити позицію ${position.symbol}? Продасться вся кількість (${position.quantity}) за поточним Bid.`))return}catch{}

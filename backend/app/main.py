@@ -215,7 +215,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         await service.client.close()
 
 
-app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.2.45", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.2.46", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
 logger = logging.getLogger(__name__)
 
@@ -502,7 +502,7 @@ async def local_session_guard(request: Request, call_next):
 
 @app.get("/api/health")
 async def health():
-    return {"status": "ok", "app": "Crypto AI Scalper Pro  2 Z", "version": "0.1.47", "trading_mode": "PAPER_ONLY"}
+    return {"status": "ok", "app": "Crypto AI Scalper Pro  2 Z", "version": app.version, "trading_mode": "PAPER_ONLY"}
 
 
 @app.get("/api/system/readiness")
@@ -1021,7 +1021,10 @@ _WALLET_AMOUNT_PATTERN = re.compile(r"^\d+(\.\d+)?$")
 async def wallet_trades():
     """Executed paper trades from the journal, newest first (history UI)."""
     try:
-        records = _get_wallet().trade_history()
+        # 0.2.46: читання журналу — у потоці, не на event loop (як
+        # protective/status із 0.2.40): під фоновим навантаженням саме
+        # синхронні читання гаманця ловили тайм-аути оболонки.
+        records = await asyncio.to_thread(_get_wallet().trade_history)
     except WalletError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except OSError as exc:
@@ -1033,7 +1036,10 @@ async def wallet_trades():
 @app.get("/api/wallet/status")
 async def wallet_status():
     try:
-        return _wallet_payload(_get_wallet().snapshot())
+        # 0.2.46: snapshot() перечитує весь журнал угод — у потоці, щоб він
+        # не блокував event loop (ціни/свічки/heartbeat) під навантаженням.
+        return await asyncio.to_thread(
+            lambda: _wallet_payload(_get_wallet().snapshot()))
     except WalletError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except OSError as exc:
@@ -3048,6 +3054,11 @@ async def _apply_live_predictions(report: dict, symbol: str, interval: str) -> N
 
 _LIVE_LOOP_INTERVAL_SECONDS = 60
 _LIVE_HISTORY_MAX_BARS = 50_000
+# 0.2.46: бюджет одного live-проходу — час і кількість серій; курсор ротації
+# між проходами (памʼять процесу; втрата курсора при рестарті нешкідлива).
+_LIVE_CYCLE_BUDGET_SECONDS = 20.0
+_LIVE_CYCLE_MAX_SERIES = 20
+_live_cycle_cursor: dict[str, int] = {"index": 0}
 
 
 async def _live_cycle_once() -> dict:
@@ -3068,13 +3079,30 @@ async def _live_cycle_once() -> dict:
     except Exception:
         return summary
     store = _get_history_store()
-    for symbol, interval, horizon in series_list:
+    # 0.2.46: бюджет проходу + ротація курсора. Раніше цикл щохвилини
+    # перетреновував logistic із нуля по КОЖНІЙ серії без межі в часі: на
+    # десятках серій один прохід ішов хвилинами, тож CPU був зайнятий цим
+    # циклом фактично постійно, а інтерактивні маршрути ловили тайм-аути.
+    # Тепер прохід обмежено часом і кількістю серій; наступний починає з
+    # місця зупинки — черга гарантовано дістається кожній серії.
+    total = len(series_list)
+    start = _live_cycle_cursor["index"] % total if total else 0
+    rotated = series_list[start:] + series_list[:start]
+    deadline = time.monotonic() + _LIVE_CYCLE_BUDGET_SECONDS
+    processed = 0
+    next_index = 0
+    for position, (symbol, interval, horizon) in enumerate(rotated):
         if interval not in HISTORY_INTERVALS_MS:
             continue
+        if processed >= _LIVE_CYCLE_MAX_SERIES or (
+                processed and time.monotonic() >= deadline):
+            next_index = (start + position) % total if total else 0
+            break
         try:
             count = await asyncio.to_thread(store.candle_count, symbol, interval)
             if not count or count > _LIVE_HISTORY_MAX_BARS:
                 continue
+            processed += 1
             report = await asyncio.to_thread(
                 _run_heavy, evaluate_history_live_predictions, store, symbol, interval,
                 horizon=horizon)
@@ -3084,6 +3112,7 @@ async def _live_cycle_once() -> dict:
             summary["predicted_new"] += int(report.get("predicted_new") or 0)
         except Exception:
             continue
+    _live_cycle_cursor["index"] = next_index if total else 0
     return summary
 
 
@@ -3239,7 +3268,16 @@ def _per_bar_bulk_symbols(interval: str) -> list[str]:
     })
 
 
+# 0.2.46: масове тренування йде «чергами» — до _PER_BAR_BURST_SECONDS
+# безперервної роботи, потім пауза, щоб event loop гарантовано отримував
+# чисті шматки часу навіть під найважчим прогоном (скарги на тайм-аути цін
+# і свічок під час автозапуску на 0.2.45).
+_PER_BAR_BURST_SECONDS = 5.0
+_PER_BAR_BURST_PAUSE_SECONDS = 1.0
+
+
 def _run_per_bar_bulk(symbols: list[str], interval: str, horizon: int) -> None:
+    burst_started = time.monotonic()
     try:
         for symbol in symbols:
             with _per_bar_bulk_lock:
@@ -3283,9 +3321,13 @@ def _run_per_bar_bulk(symbols: list[str], interval: str, horizon: int) -> None:
                     _per_bar_bulk_state["failed"].append(symbol)
                 else:
                     _per_bar_bulk_state["recorded"] += recorded
-            # 0.2.37: коротка пауза між монетами — event loop (ціни, графік,
-            # heartbeat) отримує чисті шматки часу навіть під важким прогоном.
-            time.sleep(0.05)
+            # 0.2.37/0.2.46: коротка пауза між монетами + чергова пауза
+            # після _PER_BAR_BURST_SECONDS безперервної роботи.
+            if time.monotonic() - burst_started >= _PER_BAR_BURST_SECONDS:
+                time.sleep(_PER_BAR_BURST_PAUSE_SECONDS)
+                burst_started = time.monotonic()
+            else:
+                time.sleep(0.05)
     finally:
         with _per_bar_bulk_lock:
             _per_bar_bulk_state["running"] = False
