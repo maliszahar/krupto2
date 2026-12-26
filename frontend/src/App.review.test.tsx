@@ -937,8 +937,8 @@ describe('0.1.62 topbar cleanup, sidebar settings/logs, auto dataset rebuild', (
     await act(async () => { logsButton.click(); });
     const area = container.querySelector<HTMLTextAreaElement>('.logs-text')!;
     expect(area).toBeTruthy();
-    expect(area.value).toContain('Версія: 0.2.41');
-    expect(container.querySelector('footer.footer')?.textContent).toContain('0.2.41'); // футер без застарілої 0.1.47
+    expect(area.value).toContain('Версія: 0.2.42');
+    expect(container.querySelector('footer.footer')?.textContent).toContain('0.2.42'); // футер без застарілої 0.1.47
     expect(area.value).toContain('Самоперевірка:');
     const copyButton = [...container.querySelectorAll<HTMLButtonElement>('button')]
       .find(button => button.textContent?.includes('Копіювати діагностику'))!;
@@ -1593,6 +1593,32 @@ describe('0.2.23 per-bar predictions for all coins (bulk)', () => {
     expect(mockedApi.historyPerBarPredictions).not.toHaveBeenCalled();
     expect(container.textContent).toContain('Масовий прогін завершено: 2 монет');
     expect(container.textContent).toContain('записано 42 нових прогнозів по свічках');
+  });
+});
+
+describe('0.2.42 launch auto-training', () => {
+  it('starts bulk per-bar training for every interval by itself on launch', async () => {
+    localStorage.setItem('crypto-ai-scalper.workspace.v1', JSON.stringify({
+      symbol: 'BTCUSDT', interval: '1m', sidebarOpen: true, page: 'Навчання ШІ',
+    }));
+    mockedApi.historyPerBarAllStatus.mockResolvedValue({
+      running: false, interval: '1m', horizon: 5, total: 0, done: 0,
+      recorded: 0, skipped_done: 0, failed: [], current: null,
+      started_at: null, finished_at: null, cancelled: false, cancel_requested: false, error: null,
+    } as never);
+    mockedApi.historyPerBarAll.mockResolvedValue({
+      running: false, interval: '1m', horizon: 5, total: 2, done: 2,
+      recorded: 3, skipped_done: 1, failed: [], current: null,
+      started_at: '2026-12-26T10:00:00Z', finished_at: '2026-12-26T10:01:00Z',
+      cancelled: false, cancel_requested: false, error: null,
+    } as never);
+    await renderApp();
+    await act(async () => {});
+    for(const iv of ['1m','3m','5m','15m','1h']){
+      expect(mockedApi.historyPerBarAll).toHaveBeenCalledWith(iv, 5);
+    }
+    expect(container.textContent).toContain('Автозапуск тренування завершено');
+    expect(container.textContent).toContain('1m: 2/2 монет, +3 прогнозів');
   });
 });
 

@@ -7,7 +7,7 @@ import { api, candleSelectionMatches, fmt, type CandleSnapshot, type CoinStatist
 import { fmtPrice, formatReceivedTime, freshnessLabel, freshnessTitle, loadWorkspaceSettings, saveWorkspaceSettings, type WorkspaceSettings } from './lib/presentation';
 
 // Єдина версія інтерфейсу: футер колись лишився на 0.1.47, бо магія чисел не оновлювалася разом із бампами.
-const APP_VERSION = '0.2.41';
+const APP_VERSION = '0.2.42';
 const coins = [
   {symbol:'BTCUSDT', name:'Bitcoin', ticker:'BTC', color:'#f7931a', icon:'₿'},
   {symbol:'ETHUSDT', name:'Ethereum', ticker:'ETH', color:'#8b9eff', icon:'◆'},
@@ -671,6 +671,53 @@ export default function App() {
       setHistoryNote(`Автоматика зупинилася: ${message}. Нічого самому не виправляти — або натисніть потрібну кнопку кроку в підказці ще раз вручну, або надішліть цей текст розробнику.`);
     }finally{setAutoBusy(false)}
   };
+  // 0.2.42: тренування саме стартує при запуску програми — масовий прогін
+  // прогнозів по всіх інтервалах по черзі (1m перша: AI5 для неї бере
+  // останню закриту 5m свічку з уже завантаженої історії). Готові монети
+  // пропускаються без повторного тренування, тож кожен наступний запуск
+  // програми — лише швидке сканування та дозапис нового. Зупинка —
+  // кнопкою «Зупинити масовий прогін».
+  const launchTrainingRef=useRef(false);
+  useEffect(()=>{
+    if(launchTrainingRef.current)return;
+    launchTrainingRef.current=true;
+    void (async()=>{
+      try{
+        const initial=await api.historyPerBarAllStatus();
+        if(!initial||typeof initial!=='object'||initial.running)return;
+        const summaries:string[]=[];
+        for(const iv of HISTORY_INTERVALS){
+          setPerBarAllBusy(true);
+          setHistoryNote(`Автозапуск тренування (${iv}): запускаю масовий прогін прогнозів по всіх монетах…`);
+          let status:Awaited<ReturnType<typeof api.historyPerBarAll>>;
+          try{
+            status=await api.historyPerBarAll(iv,5);
+          }catch{
+            summaries.push(`${iv}: пропущено (немає монет із щонайменше 300 свічок)`);
+            continue;
+          }
+          while(status?.running){
+            setHistoryNote(`Автозапуск тренування · ${iv}: ${status.done}/${status.total} монет — записано нових прогнозів: ${status.recorded}${status.skipped_done?` · готових пропущено: ${status.skipped_done}`:''}${status.failed.length?` · пропущено ${status.failed.length}`:''}${status.current?` · зараз ${status.current}`:''}… Зупинити можна кнопкою «Зупинити масовий прогін» нижче.`);
+            await new Promise(resolve=>setTimeout(resolve,3000));
+            status=await api.historyPerBarAllStatus();
+          }
+          if(!status||typeof status!=='object')break;
+          if(status.error){
+            setHistoryNote(`Автозапуск тренування (${iv}) зупинився: ${status.error} Записано нових прогнозів: ${status.recorded}. Повторний запуск безпечний — готові монети пропустяться.`);
+            return;
+          }
+          if(status.cancelled){
+            setHistoryNote(`Автозапуск тренування зупинено вручну на інтервалі ${iv} (${status.done}/${status.total} монет, записано нових прогнозів ${status.recorded}).`);
+            return;
+          }
+          summaries.push(`${iv}: ${status.done}/${status.total} монет, +${status.recorded} прогнозів${status.skipped_done?` (готових пропущено ${status.skipped_done})`:''}${status.failed.length?`, пропущено ${status.failed.length}`:''}`);
+        }
+        if(summaries.length)setHistoryNote(`Автозапуск тренування завершено: ${summaries.join(' · ')}.`);
+        void loadPredictionJournal();
+      }catch{/* backend недоступний на старті — автозапуск мовчки пропускається */}
+      finally{setPerBarAllBusy(false)}
+    })();
+  },[]);
   useEffect(()=>{if(featuredSymbols.includes(activeSymbol))return;let cancelled=false;setPriceError(null);const load=async()=>{try{const quote=await api.price(activeSymbol);if(!cancelled){setPrices(previous=>({...previous,[activeSymbol]:quote}));setPriceError(null)}}catch(cause){if(!cancelled)setPriceError(cause instanceof Error&&cause.message?cause.message:'немає відповіді від локального сервера')}};void load();const timer=setInterval(()=>void load(),5000);return()=>{cancelled=true;clearInterval(timer)}},[activeSymbol]);
   const sortedCoins=useMemo(()=>coins,[]);
   const candleSelectionMatchesCurrent=candleResult&&candleSelectionMatches(candleResult.symbol,candleResult.interval,activeSymbol,interval);
