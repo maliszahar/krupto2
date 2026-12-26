@@ -7,7 +7,7 @@ import { api, candleSelectionMatches, fmt, type CandleSnapshot, type CoinStatist
 import { fmtPrice, formatReceivedTime, freshnessLabel, freshnessTitle, loadWorkspaceSettings, saveWorkspaceSettings, type WorkspaceSettings } from './lib/presentation';
 
 // Єдина версія інтерфейсу: футер колись лишився на 0.1.47, бо магія чисел не оновлювалася разом із бампами.
-const APP_VERSION = '0.2.38';
+const APP_VERSION = '0.2.39';
 const coins = [
   {symbol:'BTCUSDT', name:'Bitcoin', ticker:'BTC', color:'#f7931a', icon:'₿'},
   {symbol:'ETHUSDT', name:'Ethereum', ticker:'ETH', color:'#8b9eff', icon:'◆'},
@@ -456,7 +456,9 @@ export default function App() {
           const status=await api.historyStatus();
           const stepMs=HISTORY_INTERVAL_MS[histInterval]??60000;
           const nowMs=Date.now();
-          const fresh=new Set(status.entries.filter(entry=>entry.interval===histInterval&&entry.candles>0&&entry.gaps_total===0&&entry.last_open_time_ms!=null&&(nowMs-entry.last_open_time_ms)<=3*stepMs).map(entry=>entry.symbol));
+          // 0.2.39: вікно свіжості — щонайменше 2 години (було 3 кроки: для 1m
+          // серії «старіли» за 3 хвилини, і кожен запуск качав універс заново).
+          const fresh=new Set(status.entries.filter(entry=>entry.interval===histInterval&&entry.candles>0&&entry.gaps_total===0&&entry.last_open_time_ms!=null&&(nowMs-entry.last_open_time_ms)<=Math.max(10*stepMs,2*3600*1000)).map(entry=>entry.symbol));
           const needed=targets.filter(symbol=>!fresh.has(symbol));
           if(fresh.size&&needed.length<targets.length)setHistoryNote(`Докачую лише відсутні, застарілі та з прогалинами пари (${histInterval}): ${needed.length} з ${targets.length}…`);
           if(!needed.length){
@@ -590,8 +592,18 @@ export default function App() {
       for(const iv of HISTORY_INTERVALS){
         const isSelected=iv===histInterval;
         let collected=false;let exported=false;
-        if(!isSelected||!guideDatasetComplete){
-          setHistoryNote(`Автоматика · інтервал ${iv}: докачую історію всього універсу Binance (529 пар; для кожного інтервалу — один раз, далі лише свіжі пари докачуються автоматично)…`);
+        let dEntry:{interval:string;error_count?:number;status?:string}|null=null;
+        try{const ds=await api.historyDatasetStatus();setDataset(ds);dEntry=ds.datasets.find(item=>item.interval===iv)??null;}catch{/* статус недоступний — вирішуємо без нього */}
+        const datasetHasErrors=(dEntry?.error_count??0)>0||dEntry?.status==='INCOMPLETE'||dEntry?.status==='INVALID';
+        // 0.2.39: історію докачуємо лише коли датасету інтервалу ще немає,
+        // він із помилками, або свічок узагалі немає. Раніше — для кожного
+        // невибраного інтервалу ЗАВЖДИ, а DEGRADED-датасет ніколи не вважався
+        // «готовим», тож автоматика вічно перекачувала вже завантажені свічки.
+        const historyCandlesIv=history?history.entries.filter(entry=>entry.interval===iv).reduce((sum,entry)=>sum+entry.candles,0):0;
+        const hasGapsIv=history?history.entries.some(entry=>entry.interval===iv&&entry.gaps_total>0):false;
+        const needsHistory=!dEntry||datasetHasErrors||historyCandlesIv===0||hasGapsIv;
+        if(needsHistory){
+          setHistoryNote(`Автоматика · інтервал ${iv}: докачую історію всього універсу Binance (відсутні й застарілі пари; свіжі пропускаються)…`);
           const universeResult=await collectHistory('ALL',iv);
           collected=true;
           if(universeResult?.failed.length)universeFailedCount+=universeResult.failed.length;
@@ -603,9 +615,6 @@ export default function App() {
         // 0.2.32: датасет цього інтервалу з помилковими серіями — експорт
         // примусово (інакше помилка Parquet лишається назавжди: для
         // невибраних інтервалів експорт ішов лише за stale>=1000).
-        let dEntry:{interval:string;error_count?:number;status?:string}|null=null;
-        try{const ds=await api.historyDatasetStatus();setDataset(ds);dEntry=ds.datasets.find(item=>item.interval===iv)??null;}catch{/* статус недоступний — вирішуємо без нього */}
-        const datasetHasErrors=(dEntry?.error_count??0)>0||dEntry?.status==='INCOMPLETE'||dEntry?.status==='INVALID';
         if(!pEntries.some(entry=>entry.rows>0)||staleRows>=1000||datasetHasErrors||(isSelected&&(collected||guideParquetStale))){
           setHistoryNote(`Автоматика · інтервал ${iv}: експортую історію в Parquet…`);
           const exportedRes=await api.historyParquetExport('ALL',iv);

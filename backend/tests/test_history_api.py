@@ -141,6 +141,31 @@ def test_backfill_repairs_internal_gap_in_full_series(history_client):
     assert _entry()["gaps_total"] == 0
 
 
+def test_backfill_skips_fresh_full_series_without_network(history_client):
+    # 0.2.39: повна свіжа серія без прогалин — добір не робить ЖОДНОГО
+    # запиту до Binance (раніше кожна пара брала зайву сторінку на кожен
+    # запуск автоматики). Серія з прогалиною свіжий вихід не отримує.
+    state, call = history_client
+    step = STEP
+    t0 = BASE - 2000 * step
+
+    def segment(first_index, last_index):
+        return [_raw_candle(t0 + i * step) for i in range(first_index, last_index + 1)]
+
+    state["server_now_ms"] = t0 + 1600 * step
+    state["pages"]["BTCUSDT"] = segment(0, 1599)
+    (first,) = call([_backfill()])
+    assert first.status_code == 200, first.text
+    assert first.json()["results"][0]["added"] == 1500
+    fetches_after_first = len(state["starts"])
+
+    (second,) = call([_backfill()])
+    result = second.json()["results"][0]
+    assert result["added"] == 0
+    assert result["reached_latest"] is True
+    assert len(state["starts"]) == fetches_after_first  # без мережі взагалі
+
+
 def test_backfill_all_continues_past_rate_limited_symbol(history_client):
     state, call = history_client
     state["pages"]["BTCUSDT"] = [_raw_candle(BASE)]

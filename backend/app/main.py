@@ -215,7 +215,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         await service.client.close()
 
 
-app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.2.38", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.2.39", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
 logger = logging.getLogger(__name__)
 
@@ -3425,16 +3425,31 @@ async def _backfill_symbol(store: HistoryStore, symbol: str, interval: str) -> d
     # тут лишилися тільки мережеві await-и, щоб ринок відповідав під час добору.
     watermark = await asyncio.to_thread(store.watermark, symbol, interval)
     initial_start = (now_ms - step * _BACKFILL_INITIAL_CANDLES) // step * step
+    first_gap = await asyncio.to_thread(store.first_gap_ms, symbol, interval)
+    count: int | None = None
+    if watermark is not None:
+        count = await asyncio.to_thread(store.candle_count, symbol, interval)
+        if first_gap is None and count >= _BACKFILL_INITIAL_CANDLES:
+            # 0.2.39: свіжа повна серія — жодного мережевого запиту. Раніше
+            # кожен повторний запуск брав щонайменше сторінку на пару, і
+            # «автоматика» на сотнях пар качала хвилинами, хоча все давно
+            # завантажено («вже всі свічки скачав, воно далі качає»).
+            latest_closed_open = (now_ms // step - 1) * step
+            if watermark >= latest_closed_open - max(10 * step, 2 * 3600 * 1000):
+                return {
+                    "symbol": symbol, "added": 0, "duplicates": 0, "conflicts": 0,
+                    "skipped_forming": 0, "reached_latest": True,
+                    "last_open_time_ms": watermark,
+                }
     if watermark is None:
         start = initial_start
-    elif await asyncio.to_thread(store.candle_count, symbol, interval) >= _BACKFILL_INITIAL_CANDLES:
+    elif count is not None and count >= _BACKFILL_INITIAL_CANDLES:
         start = (watermark + step) // step * step
     else:
         # Менше початкового вікна (напр. перший добір BTC перервався, а
         # свічки графіка вже створили watermark): закриваємо прогалину в
         # минулому від initial_start; дублі перекриття відсіє сховище.
         start = min(initial_start, (watermark + step) // step * step)
-    first_gap = await asyncio.to_thread(store.first_gap_ms, symbol, interval)
     if first_gap is not None:
         # Ремонт внутрішньої прогалини (0.1.72): догружаємо від першої
         # відсутньої свічки; дедуплікація сховища відсіє перекриття.

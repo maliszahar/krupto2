@@ -3,6 +3,12 @@
 
 
 
+
+## 0.2.39 — автоматика не перекачує завантажену історію
+
+- main._backfill_symbol: fresh early-exit без мережі (повна серія, без прогалин, watermark у межах max(10 кроків, 2 год)).
+- App: collectHistory fresh-вікно max(10 кроків, 2 год); runAutoPipeline — needsHistory = !dEntry || datasetHasErrors || свічок немає || є прогалини.
+
 ## 0.2.38 — backend unavailable: wait-for-ready + мʼякий watchdog
 
 - desktop/main.cjs: waitForBackendAvailable (20 с) у callLocalBackend; heartbeat timeout 8 с, threshold 4, логування кожного провалу.

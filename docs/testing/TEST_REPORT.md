@@ -4,6 +4,11 @@
 
 
 
+
+## 0.2.39 — свіжі серії без перекачування
+
+- Python 569 passed (новий тест: свіжа повна серія — нуль запитів до Binance; прогалини й далі ремонтуються); Vitest 125 passed (автоматика лікує DEGRADED із прогалинами, готові інтервали пропускає); Node-security 35 passed; typecheck/build OK.
+
 ## 0.2.38 — очікування готовності backend і стеля кешу
 
 - Python 568 passed (новий тест стелі кешу: скидання понад ліміт, статистика коректна); Vitest 125 passed; Node-security 35 passed (heartbeat 8 с × 4, waitForBackendAvailable); typecheck/build OK.
