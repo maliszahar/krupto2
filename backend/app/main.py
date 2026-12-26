@@ -215,7 +215,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         await service.client.close()
 
 
-app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.2.39", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.2.40", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
 logger = logging.getLogger(__name__)
 
@@ -2420,13 +2420,15 @@ async def _fresh_bid(symbol: str) -> Decimal:
 
 async def _protective_status_payload() -> dict:
     store = _get_protective_store()
+
+    def _load_orders_and_snapshot():
+        return store.list_orders(), _get_wallet().snapshot()
+
+    # 0.2.40: синхронні читання сховищ — у потоці, не на event loop
+    # (під GIL-навантаженням фоновим прогоном пустіли саме такі запити).
     try:
-        orders = store.list_orders()
-    except (ProtectiveError, OSError) as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
-    try:
-        snapshot = _get_wallet().snapshot()
-    except (WalletError, OSError) as exc:
+        orders, snapshot = await asyncio.to_thread(_load_orders_and_snapshot)
+    except (ProtectiveError, WalletError, OSError) as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     positions = {position.symbol: position for position in snapshot.positions}
     payload_orders = []

@@ -4,6 +4,11 @@
 
 
 
+## 0.2.40 — predictions/protective тайм-аути після рестарту
+
+- prediction_log: персистентні агрегати predictions.agg.json (інкрементно, у _append_bodies, під тим самим локом; stat-звірка; троттлінг запису 2 с); status/per_model/per_symbol/latest рахуються з лічильників без перечитування журналу.
+- main: _protective_status_payload читає сховища через asyncio.to_thread.
+
 ## 0.2.39 — автоматика не перекачує завантажену історію
 
 - main._backfill_symbol: fresh early-exit без мережі (повна серія, без прогалин, watermark у межах max(10 кроків, 2 год)).

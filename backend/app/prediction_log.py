@@ -33,6 +33,7 @@ import json
 import math
 import os
 import threading
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -148,6 +149,15 @@ class PredictionLogStore:
         self._records_cache: list[dict] | None = None
         self._agg_cache: dict = {}
         self._agg_lock = threading.Lock()
+        # 0.2.40: персистентні агрегати на диску (predictions.agg.json).
+        # Холодне перечитування/хешування журналу на мільйони записів після
+        # рестарту backend займало >30 с і душило весь event loop; тепер
+        # status/arena/per-symbol/latest рахуються з інкрементних лічильників,
+        # які переживають рестарт (стаття звіряється за stat файлу).
+        self._agg_path = self._path.with_suffix(".agg.json")
+        self._agg_state: dict | None = None
+        self._agg_state_stat: tuple[int, int] | None = None
+        self._agg_last_persist = 0.0  # монотонний час останнього запису сайдкара
 
     def _agg_get(self, key, stat_key):
         with self._agg_lock:
@@ -172,6 +182,298 @@ class PredictionLogStore:
     @property
     def path(self) -> Path:
         return self._path
+
+    @staticmethod
+    def _agg_empty_state(invalid: int = 0) -> dict:
+        return {"invalid": invalid, "status_count": 0, "status_pending": 0,
+                "per_model": {}, "per_symbol": {}, "latest": {}, "pending_index": {}}
+
+    @staticmethod
+    def _agg_entry_model() -> dict:
+        return {"predictions": 0, "resolved": 0, "scored": 0, "correct": 0, "pending": 0,
+                "brier_sum": 0.0, "log_loss_sum": 0.0, "prob_scored": 0,
+                "return_scored": 0, "return_abs_error_sum": 0.0,
+                "symbols": set(), "model_version": None}
+
+    @staticmethod
+    def _agg_entry_symbol() -> dict:
+        return {"predictions": 0, "resolved": 0, "scored": 0, "correct": 0, "pending": 0,
+                "brier_sum": 0.0, "log_loss_sum": 0.0, "prob_scored": 0,
+                "return_scored": 0, "return_abs_error_sum": 0.0}
+
+    @staticmethod
+    def _agg_apply_outcome(entry: dict, probability_raw, predicted_return_raw,
+                           actual_return_raw, actual, correct) -> None:
+        """Mirror of the scored-tail in per_model/per_symbol from-records."""
+        entry["resolved"] += 1
+        if actual not in ("UP", "DOWN"):
+            return  # FLAT: закрито, але не оцінено
+        entry["scored"] += 1
+        if correct is True:
+            entry["correct"] += 1
+        if isinstance(probability_raw, (int, float)) and not isinstance(probability_raw, bool):
+            probability = float(probability_raw)
+            entry["prob_scored"] += 1
+            entry["brier_sum"] += (probability - (1.0 if actual == "UP" else 0.0)) ** 2
+            clipped = min(max(probability, 1e-15), 1.0 - 1e-15)
+            entry["log_loss_sum"] += -(
+                math.log(clipped) if actual == "UP" else math.log(1.0 - clipped))
+        if (isinstance(predicted_return_raw, (int, float)) and not isinstance(predicted_return_raw, bool)
+                and isinstance(actual_return_raw, (int, float)) and not isinstance(actual_return_raw, bool)):
+            entry["return_scored"] += 1
+            entry["return_abs_error_sum"] += abs(float(predicted_return_raw) - float(actual_return_raw))
+
+    def _agg_apply_prediction(self, state: dict, record: dict) -> None:
+        state["status_count"] += 1
+        strategy = record.get("strategy")
+        if not (isinstance(strategy, str) and strategy):
+            strategy = "unknown"
+        model_entry = state["per_model"].setdefault(strategy, self._agg_entry_model())
+        model_entry["predictions"] += 1
+        model_entry["model_version"] = record.get("model_version")
+        symbol = record.get("symbol")
+        if isinstance(symbol, str) and symbol:
+            model_entry["symbols"].add(symbol)
+        symbol_entry = None
+        if isinstance(symbol, str) and symbol:
+            symbol_entry = state["per_symbol"].setdefault(symbol, self._agg_entry_symbol())
+            symbol_entry["predictions"] += 1
+        actual = record.get("actual_direction")
+        if actual is None:
+            model_entry["pending"] += 1
+            if symbol_entry is not None:
+                symbol_entry["pending"] += 1
+            state["status_pending"] += 1
+            state["pending_index"][record.get("record_id")] = {
+                "symbol": symbol, "strategy": strategy,
+                "probability": record.get("predicted_probability_up"),
+                "predicted_return_pct": record.get("predicted_return_pct"),
+                "actual_return_pct": record.get("actual_return_pct"),
+            }
+        else:
+            self._agg_apply_outcome(
+                model_entry, record.get("predicted_probability_up"),
+                record.get("predicted_return_pct"), record.get("actual_return_pct"),
+                actual, record.get("correct"))
+            if symbol_entry is not None:
+                self._agg_apply_outcome(
+                    symbol_entry, record.get("predicted_probability_up"),
+                    record.get("predicted_return_pct"), record.get("actual_return_pct"),
+                    actual, record.get("correct"))
+        try:
+            probability = float(record.get("predicted_probability_up"))
+        except (TypeError, ValueError):
+            probability = None
+        if probability is not None:
+            horizon = record.get("horizon_bars")
+            key = (symbol, record.get("interval"), horizon if _is_int(horizon) else 5)
+            state["latest"][key] = {
+                "probability_up": probability,
+                "direction": record.get("predicted_direction"),
+                "bar_index": record.get("bar_index"),
+                "bar_open_time_ms": record.get("bar_open_time_ms"),
+                "recorded_at": record.get("recorded_at"),
+            }
+
+    def _agg_apply_resolution(self, state: dict, record: dict) -> bool:
+        """Apply one resolution delta; False = state inconsistent, drop it."""
+        pid = record.get("prediction_record_id")
+        ess = state["pending_index"].pop(pid, None)
+        if ess is None or state["status_pending"] <= 0:
+            return False
+        state["status_pending"] -= 1
+        actual = record.get("actual_direction")
+        correct = record.get("correct")
+        model_entry = state["per_model"].get(ess["strategy"])
+        if model_entry is None:
+            return False
+        model_entry["pending"] -= 1
+        self._agg_apply_outcome(model_entry, ess["probability"], ess["predicted_return_pct"],
+                                ess["actual_return_pct"], actual, correct)
+        symbol = ess["symbol"]
+        if isinstance(symbol, str) and symbol:
+            symbol_entry = state["per_symbol"].get(symbol)
+            if symbol_entry is not None:
+                symbol_entry["pending"] -= 1
+                self._agg_apply_outcome(symbol_entry, ess["probability"],
+                                        ess["predicted_return_pct"], ess["actual_return_pct"],
+                                        actual, correct)
+        return True
+
+    def _finalize_per_model(self) -> dict[str, dict]:
+        out: dict[str, dict] = {}
+        for strategy, e in self._agg_state["per_model"].items():
+            scored = e["scored"]
+            out[strategy] = {
+                "predictions": e["predictions"], "resolved": e["resolved"],
+                "scored": scored, "correct": e["correct"], "pending": e["pending"],
+                "model_version": e["model_version"],
+                "accuracy_pct": round(100.0 * e["correct"] / scored, 2) if scored else None,
+                "accuracy_ci95": wilson_ci95_pct(e["correct"], scored),
+                "brier": round(e["brier_sum"] / e["prob_scored"], 4) if e["prob_scored"] else None,
+                "log_loss": round(e["log_loss_sum"] / e["prob_scored"], 4) if e["prob_scored"] else None,
+                "mae_return_pct": (round(e["return_abs_error_sum"] / e["return_scored"], 4)
+                                   if e["return_scored"] else None),
+                "return_scored": e["return_scored"],
+                "coins": len(e["symbols"]),
+            }
+        return out
+
+    def _finalize_per_symbol(self) -> dict[str, dict]:
+        out: dict[str, dict] = {}
+        for symbol, e in self._agg_state["per_symbol"].items():
+            scored = e["scored"]
+            out[symbol] = {
+                "predictions": e["predictions"], "resolved": e["resolved"],
+                "scored": scored, "correct": e["correct"], "pending": e["pending"],
+                "accuracy_pct": round(100.0 * e["correct"] / scored, 2) if scored else None,
+                "brier": round(e["brier_sum"] / e["prob_scored"], 4) if e["prob_scored"] else None,
+                "log_loss": round(e["log_loss_sum"] / e["prob_scored"], 4) if e["prob_scored"] else None,
+                "mae_return_pct": (round(e["return_abs_error_sum"] / e["return_scored"], 4)
+                                   if e["return_scored"] else None),
+                "return_scored": e["return_scored"],
+                "accuracy_ci95": wilson_ci95_pct(e["correct"], scored),
+            }
+        return out
+
+    def _agg_state_to_payload(self, state: dict, stat_key: tuple[int, int]) -> dict:
+        return {
+            "version": 1, "size": stat_key[0], "mtime_ns": stat_key[1],
+            "invalid": state["invalid"],
+            "status_count": state["status_count"], "status_pending": state["status_pending"],
+            "per_model": {
+                name: {**{k: v for k, v in e.items() if k != "symbols"},
+                       "symbols": sorted(e["symbols"])}
+                for name, e in state["per_model"].items()},
+            "per_symbol": state["per_symbol"],
+            "latest": [[k[0], k[1], k[2], v] for k, v in state["latest"].items()],
+            "pending_index": state["pending_index"],
+        }
+
+    def _agg_state_from_payload(self, payload: dict) -> dict | None:
+        try:
+            state = self._agg_empty_state(int(payload["invalid"]))
+            state["status_count"] = int(payload["status_count"])
+            state["status_pending"] = int(payload["status_pending"])
+            for name, e in payload["per_model"].items():
+                entry = self._agg_entry_model()
+                for field in ("predictions", "resolved", "scored", "correct", "pending",
+                              "prob_scored", "return_scored"):
+                    entry[field] = int(e[field])
+                for field in ("brier_sum", "log_loss_sum", "return_abs_error_sum"):
+                    entry[field] = float(e[field])
+                entry["symbols"] = {str(s) for s in e["symbols"]}
+                entry["model_version"] = e["model_version"]
+                state["per_model"][str(name)] = entry
+            for symbol, e in payload["per_symbol"].items():
+                entry = self._agg_entry_symbol()
+                for field in ("predictions", "resolved", "scored", "correct", "pending",
+                              "prob_scored", "return_scored"):
+                    entry[field] = int(e[field])
+                for field in ("brier_sum", "log_loss_sum", "return_abs_error_sum"):
+                    entry[field] = float(e[field])
+                state["per_symbol"][str(symbol)] = entry
+            for symbol, interval, horizon, latest_entry in payload["latest"]:
+                state["latest"][(symbol, interval, int(horizon))] = latest_entry
+            state["pending_index"] = dict(payload["pending_index"])
+        except (KeyError, TypeError, ValueError, AttributeError):
+            return None
+        return state
+
+    def _ensure_agg_state(self) -> bool:
+        """True when incremental counters are usable. Caller holds _lock."""
+        if self._agg_state is not None:
+            if self._agg_state_stat == self._file_stat_key():
+                return True
+            self._agg_state = None
+            self._agg_state_stat = None
+        stat_key = self._file_stat_key()
+        if stat_key == (-1, -1):
+            return False
+        try:
+            payload = json.loads(self._agg_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return False
+        if payload.get("size") != stat_key[0] or payload.get("mtime_ns") != stat_key[1]:
+            return False
+        state = self._agg_state_from_payload(payload)
+        if state is None:
+            return False
+        self._agg_state = state
+        self._agg_state_stat = stat_key
+        return True
+
+    def _persist_agg_state(self, force: bool = False) -> None:
+        """Best-effort sidecar write. Caller holds _lock.
+
+        Троттлінг 2 с: повна серіалізація стану на кожен append при великому
+        pending_index коштує дорого; пропуск запису лише означає, що після
+        аварійного завершення сайдкар застаріє за stat і один раз
+        перерахується з журналу (коректність не страждає)."""
+        if self._agg_state is None:
+            return
+        now = time.monotonic()
+        if not force and now - self._agg_last_persist < 2.0:
+            return
+        self._agg_last_persist = now
+        payload = self._agg_state_to_payload(self._agg_state, self._file_stat_key())
+        tmp_path = self._path.with_suffix(".agg.json.tmp")
+        try:
+            tmp_path.write_text(
+                json.dumps(payload, ensure_ascii=False, separators=(",", ":")),
+                encoding="utf-8")
+            os.replace(tmp_path, self._agg_path)
+        except OSError:
+            pass
+
+    def _agg_build_from_list(self, records: list[dict], invalid: int) -> dict | None:
+        """Build incremental state from an ordered record list; None if a
+        resolution references an unknown prediction (inconsistent)."""
+        state = self._agg_empty_state(invalid)
+        for record in records:
+            if record.get("kind") == "resolution":
+                if not self._agg_apply_resolution(state, record):
+                    return None
+            elif self._is_prediction(record):
+                self._agg_apply_prediction(state, record)
+        return state
+
+    def _agg_seed_state(self) -> None:
+        """Populate _agg_state before an append (lock held), cheaply:
+        sidecar matching the pre-append stat, else the records cache if it
+        is valid for exactly that stat. Otherwise leave None — the
+        post-write hook / lazy rebuild will handle it."""
+        if self._agg_state is not None:
+            return
+        stat_key = self._file_stat_key()
+        try:
+            payload = json.loads(self._agg_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            payload = None
+        if payload is not None and payload.get("size") == stat_key[0] \
+                and payload.get("mtime_ns") == stat_key[1]:
+            self._agg_state = self._agg_state_from_payload(payload)
+            if self._agg_state is not None:
+                self._agg_state_stat = stat_key
+                return
+        if (self._cache_valid and self._records_cache is not None
+                and self._cache_stat == stat_key):
+            state = self._agg_build_from_list(self._records_cache, self._cache_invalid)
+            if state is not None:
+                self._agg_state = state
+                self._agg_state_stat = stat_key
+
+    def _build_agg_state_from_records(self) -> None:
+        with self._lock:
+            records, invalid = self._read_records()
+            state = self._agg_build_from_list(records, invalid)
+            if state is None:
+                self._agg_state = None
+                self._agg_state_stat = None
+                return
+            self._agg_state = state
+            self._agg_state_stat = self._file_stat_key()
+            self._persist_agg_state(force=True)
 
     def _read_records(self) -> tuple[list[dict], int]:
         """Valid records in order + count of damaged lines (full read)."""
@@ -237,6 +539,7 @@ class PredictionLogStore:
 
     def _append_bodies(self, bodies: list[dict]) -> int:
         """Fingerprint and append already-validated bodies. Caller holds the lock."""
+        self._agg_seed_state()
         recorded_at = datetime.now(timezone.utc).isoformat()
         lines = []
         stored_records: list[dict] = []
@@ -272,6 +575,33 @@ class PredictionLogStore:
             self._cache_valid = True
         else:
             self._cache_valid = False
+        # 0.2.40: інкрементно оновлюємо персистентні агрегати тим самим
+        # пакетом записів (під тим самим локом) і зберігаємо сайдкар —
+        # після рестарту статистика не перераховує журнал.
+        if self._agg_state is None:
+            # Холодний екземпляр (перший append після рестарту): підхоплюємо
+            # сайдкар, якщо він відповідає префіксу файлу до цього пакета.
+            try:
+                payload = json.loads(self._agg_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                payload = None
+            if payload is not None:
+                added_bytes = sum(len(line.encode("utf-8")) + 1 for line in lines)
+                if payload.get("size") == self._file_stat_key()[0] - added_bytes:
+                    self._agg_state = self._agg_state_from_payload(payload)
+        if self._agg_state is not None:
+            ok = True
+            for stored in stored_records:
+                if stored.get("kind") == "resolution":
+                    ok = self._agg_apply_resolution(self._agg_state, stored) and ok
+                else:
+                    self._agg_apply_prediction(self._agg_state, stored)
+            if ok:
+                self._agg_state_stat = self._file_stat_key()
+                self._persist_agg_state()
+            else:
+                self._agg_state = None
+                self._agg_state_stat = None
         return len(lines)
 
     def append_many(self, records: list[dict]) -> int:
@@ -397,14 +727,13 @@ class PredictionLogStore:
         return sorted(seen)
 
     def per_symbol_stats(self) -> dict[str, dict]:
-        # 0.2.37: агрегати кешуються за stat файлу (див. _agg_get) — повторні
-        # виклики не перераховують журнал; власний append змінює stat.
-        stat_key = self._file_stat_key()
-        hit = self._agg_get("per_symbol", stat_key)
-        if hit is not None:
-            return hit
+        # 0.2.40: інкрементні лічильники (пам'ять + дисковий сайдкар) замість
+        # перерахунку журналу; за розбіжності — чесний повний перерахунок.
+        with self._lock:
+            if self._ensure_agg_state():
+                return self._finalize_per_symbol()
         result = self._per_symbol_stats_from_records()
-        self._agg_put("per_symbol", stat_key, result)
+        self._build_agg_state_from_records()
         return result
 
     def _per_symbol_stats_from_records(self) -> dict[str, dict]:
@@ -478,12 +807,11 @@ class PredictionLogStore:
         return stats
 
     def per_model_stats(self) -> dict[str, dict]:
-        stat_key = self._file_stat_key()
-        hit = self._agg_get("per_model", stat_key)
-        if hit is not None:
-            return hit
+        with self._lock:
+            if self._ensure_agg_state():
+                return self._finalize_per_model()
         result = self._per_model_stats_from_records()
-        self._agg_put("per_model", stat_key, result)
+        self._build_agg_state_from_records()
         return result
 
     def _per_model_stats_from_records(self) -> dict[str, dict]:
@@ -557,12 +885,11 @@ class PredictionLogStore:
         return stats
 
     def latest_predictions(self) -> dict[tuple[str, str, int], dict]:
-        stat_key = self._file_stat_key()
-        hit = self._agg_get("latest", stat_key)
-        if hit is not None:
-            return hit
+        with self._lock:
+            if self._ensure_agg_state():
+                return copy.deepcopy(self._agg_state["latest"])
         result = self._latest_predictions_from_records()
-        self._agg_put("latest", stat_key, result)
+        self._build_agg_state_from_records()
         return result
 
     def _latest_predictions_from_records(self) -> dict[tuple[str, str, int], dict]:
@@ -733,12 +1060,13 @@ class PredictionLogStore:
         }
 
     def status(self) -> dict:
-        stat_key = self._file_stat_key()
-        hit = self._agg_get("status", stat_key)
-        if hit is not None:
-            return hit
+        with self._lock:
+            if self._ensure_agg_state():
+                return {"count": self._agg_state["status_count"],
+                        "pending": self._agg_state["status_pending"],
+                        "invalid_lines": self._agg_state["invalid"]}
         result = self._status_from_records()
-        self._agg_put("status", stat_key, result)
+        self._build_agg_state_from_records()
         return result
 
     def _status_from_records(self) -> dict:

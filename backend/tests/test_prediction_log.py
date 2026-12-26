@@ -510,3 +510,72 @@ def test_per_symbol_stats_log_loss_known_value(tmp_path):
     assert stats["BTCUSDT"]["log_loss"] == 0.6365
     assert stats["BTCUSDT"]["scored"] == 2
     assert stats["BTCUSDT"]["correct"] == 1
+
+
+# 0.2.40: персистентні агрегати переживають рестарт — status/arena/latest
+# беруться з сайдкара, журнал жодного разу не перечитують.
+def test_agg_sidecar_survives_restart_without_rereading(tmp_path, monkeypatch):
+    store = PredictionLogStore(tmp_path)
+    store.append_many([
+        _record(bar_index=10, actual_direction=None, correct=None),
+        _record(bar_index=11, actual_direction=None, correct=None),
+        _record(bar_index=12, symbol="ETHUSDT", actual_direction=None, correct=None),
+    ])
+    store.resolve_pending(symbol="BTCUSDT", interval="1m", outcomes={10: "UP"})
+    before = (store.status(), store.per_model_stats(), store.per_symbol_stats(),
+              store.latest_predictions())
+    # Імітуємо протікання >2 с троттлінгу (або graceful flush перед рестартом).
+    store._persist_agg_state(force=True)
+    assert store._agg_path.exists()
+
+    reads = {"count": 0}
+    original = PredictionLogStore._read_records
+
+    def counting(self):
+        reads["count"] += 1
+        return original(self)
+
+    monkeypatch.setattr(PredictionLogStore, "_read_records", counting)
+    fresh = PredictionLogStore(tmp_path)  # == рестарт backend
+    after = (fresh.status(), fresh.per_model_stats(), fresh.per_symbol_stats(),
+             fresh.latest_predictions())
+    assert after == before
+    assert reads["count"] == 0
+
+
+# 0.2.40: перший append після рестарту (до будь-якого status) підхоплює
+# сайдкар і оновлює його інкрементно — без повного перерахунку.
+def test_first_append_after_restart_stays_incremental(tmp_path, monkeypatch):
+    store = PredictionLogStore(tmp_path)
+    store.append_many([_record(bar_index=10, actual_direction=None, correct=None)])
+
+    reads = {"count": 0}
+    original = PredictionLogStore._read_records
+
+    def counting(self):
+        reads["count"] += 1
+        return original(self)
+
+    monkeypatch.setattr(PredictionLogStore, "_read_records", counting)
+    fresh = PredictionLogStore(tmp_path)
+    fresh.append_many([_record(bar_index=11, actual_direction=None, correct=None)])
+    reads["count"] = 0
+    assert fresh.status() == {"count": 2, "pending": 2, "invalid_lines": 0}
+    assert reads["count"] == 0
+
+
+# 0.2.40: сайдкар, чий stat не збігається з файлом, ігнорується —
+# status робить чесний перерахунок і переписує сайдкар.
+def test_stale_sidecar_is_ignored_and_rebuilt(tmp_path):
+    store = PredictionLogStore(tmp_path)
+    store.append_many([_record(bar_index=10)])
+    agg_path = store._agg_path
+    payload = json.loads(agg_path.read_text(encoding="utf-8"))
+    payload["size"] = 123
+    payload["status_count"] = 999
+    agg_path.write_text(json.dumps(payload), encoding="utf-8")
+
+    fresh = PredictionLogStore(tmp_path)
+    assert fresh.status()["count"] == 1
+    payload = json.loads(agg_path.read_text(encoding="utf-8"))
+    assert payload["status_count"] == 1
