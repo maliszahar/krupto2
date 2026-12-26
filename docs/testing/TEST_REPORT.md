@@ -1,5 +1,10 @@
 # Звіт перевірки поточного зрізу
 
+## 0.2.26 — підпис інтервалу 3m
+
+- Vitest 124 passed; Python 541 passed; Node-security 35 passed; typecheck/build OK.
+
+
 ## 0.2.25 — автоматика по всіх інтервалах + 3m на графіку
 
 - Vitest 124 passed (тест автоматики оновлено: backfill/Parquet/датасет викликаються для кожного з інтервалів 1m, 3m, 5m, 15m, 1h; підпис кнопки — «усі інтервали»). Python 541 passed; Node-security 35 passed; typecheck/build OK.
