@@ -4,6 +4,7 @@ const { randomBytes } = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const net = require('node:net');
+const os = require('node:os');
 const { isAllowedApiRoute, isAllowedWalletPostBody, isAllowedRiskPostBody, isAllowedProtectivePostBody, isAllowedHistoryPostBody, isAllowedPaperCyclePostBody, isAllowedRecoveryPostBody, isAllowedResourcesPostBody, isAllowedInstrumentsPostBody, isAllowedNavigation, restartDelayMs, buildDevelopmentCsp, readinessRequestSignature, verifyBackendReadiness, formatLocalApiError } = require('./security.cjs');
 const { requestLocalBackend } = require('./local-backend.cjs');
 const { registerSingleInstance } = require('./single-instance.cjs');
@@ -61,6 +62,43 @@ function apiMaxResponseBytesForRoute(route) {
 const BACKEND_HEARTBEAT_FAILURE_THRESHOLD = 3;
 const projectRoot = path.resolve(__dirname, '..');
 const userDataPath = app.isPackaged ? app.getPath('userData') : path.join(projectRoot, '.local');
+// 0.2.30: папку даних можна тримати біля програми (запит користувача —
+// дані на F: у папці програми, а не в AppData на C:). Вибір зберігається
+// у файлі data-folder.txt у корені програми; backend отримує шлях через
+// CRYPTO_AI_SCALPER_DATA_DIR при кожному старті. Пріоритет: змінна
+// середовища > вказівник біля програми > стандартна папка (AppData).
+const DATA_DIR_POINTER_NAME = 'data-folder.txt';
+const dataDirPointerPath = path.join(projectRoot, DATA_DIR_POINTER_NAME);
+const DATA_DIR_NAME = 'Crypto AI Scalper Pro 2 Z';
+let dataDirMigrationInProgress = false;
+
+function defaultDataDirPath() {
+  if (process.platform === 'win32') {
+    return path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'), DATA_DIR_NAME);
+  }
+  if (process.platform === 'darwin') {
+    return path.join(os.homedir(), 'Library', 'Application Support', DATA_DIR_NAME);
+  }
+  return path.join(process.env.XDG_DATA_HOME || path.join(os.homedir(), '.local', 'share'), DATA_DIR_NAME);
+}
+
+function readDataDirPointer() {
+  try {
+    const value = fs.readFileSync(dataDirPointerPath, 'utf8').trim();
+    return value && path.isAbsolute(value) ? path.resolve(value) : null;
+  } catch {
+    return null;
+  }
+}
+
+function dataDirInfo() {
+  const fromEnv = (process.env.CRYPTO_AI_SCALPER_DATA_DIR || '').trim();
+  const pointer = readDataDirPointer();
+  const defaultDir = defaultDataDirPath();
+  if (fromEnv) return { current: path.resolve(projectRoot, fromEnv), source: 'env', defaultDir, pointerPath: dataDirPointerPath, programDir: projectRoot, programDataDir: path.join(projectRoot, 'data') };
+  if (pointer) return { current: pointer, source: 'pointer', defaultDir, pointerPath: dataDirPointerPath, programDir: projectRoot, programDataDir: path.join(projectRoot, 'data') };
+  return { current: defaultDir, source: 'default', defaultDir, pointerPath: dataDirPointerPath, programDir: projectRoot, programDataDir: path.join(projectRoot, 'data') };
+}
 const backendLogPath = path.join(userDataPath, 'backend-start.log');
 app.setName('Crypto AI Scalper Pro  2 Z');
 const ownsSingleInstanceLock = registerSingleInstance(app, () => {
@@ -166,6 +204,10 @@ function attachBackendSupervisor(child, token) {
       }
       return;
     }
+    if (dataDirMigrationInProgress) {
+      logBackend('Backend stopped on purpose for data folder migration; restart is handled by the migration.');
+      return;
+    }
     if (backend !== undefined) return;
     logBackend(`Backend exited unexpectedly (code=${code}, signal=${signal}).`);
     if (stableTimer) clearTimeout(stableTimer);
@@ -198,7 +240,7 @@ async function launchBackend(token) {
   const port = await reserveLoopbackPort();
   const child = spawn(pythonPath(), ['-m', 'uvicorn', 'backend.app.main:app', '--host', '127.0.0.1', '--port', String(port), '--no-access-log'], {
     cwd: projectRoot,
-    env: { ...process.env, PYTHONPATH: projectRoot, SESSION_TOKEN: token, PYTHONUTF8: '1', ELECTRON_MAIN_PID: String(process.pid) },
+    env: { ...process.env, PYTHONPATH: projectRoot, SESSION_TOKEN: token, PYTHONUTF8: '1', ELECTRON_MAIN_PID: String(process.pid), CRYPTO_AI_SCALPER_DATA_DIR: dataDirInfo().current },
     stdio: ['ignore', 'pipe', 'pipe'],
     windowsHide: true,
   });
@@ -232,7 +274,7 @@ async function launchBackend(token) {
 }
 
 function scheduleBackendRestart(token) {
-  if (isQuitting || restartTimer) return;
+  if (isQuitting || restartTimer || dataDirMigrationInProgress) return;
   if (restartAttempts >= 5) {
     const message = `Backend не відновився після п'яти спроб. Перегляньте журнал:\n${backendLogPath}`;
     logBackend(message);
@@ -253,6 +295,196 @@ function scheduleBackendRestart(token) {
       scheduleBackendRestart(token);
     }
   }, delayMs);
+}
+
+
+function sameFsPath(a, b) {
+  const norm = p => {
+    const resolved = path.resolve(p);
+    return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+  };
+  return norm(a) === norm(b);
+}
+
+function isPathInside(child, parent) {
+  const rel = path.relative(path.resolve(parent), path.resolve(child));
+  return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
+}
+
+async function dataDirIsEmptyOrMissing(dir) {
+  try {
+    const entries = await fs.promises.readdir(dir);
+    return entries.length === 0;
+  } catch (error) {
+    if (error.code === 'ENOENT') return true;
+    throw error;
+  }
+}
+
+async function listDataFiles(root) {
+  const out = new Map();
+  async function walk(dir, rel) {
+    let entries;
+    try {
+      entries = await fs.promises.readdir(dir, { withFileTypes: true });
+    } catch (error) {
+      if (error.code === 'ENOENT') return;
+      throw error;
+    }
+    for (const entry of entries) {
+      const childRel = rel ? `${rel}/${entry.name}` : entry.name;
+      const childPath = path.join(dir, entry.name);
+      if (entry.isDirectory()) await walk(childPath, childRel);
+      else if (entry.isFile()) {
+        const st = await fs.promises.stat(childPath);
+        out.set(childRel, st.size);
+      }
+    }
+  }
+  await walk(root, '');
+  return out;
+}
+
+async function copyDataDir(source, target) {
+  await fs.promises.mkdir(target, { recursive: true });
+  let entries;
+  try {
+    entries = await fs.promises.readdir(source, { withFileTypes: true });
+  } catch (error) {
+    if (error.code === 'ENOENT') return;
+    throw error;
+  }
+  for (const entry of entries) {
+    const from = path.join(source, entry.name);
+    const to = path.join(target, entry.name);
+    if (entry.isDirectory()) await copyDataDir(from, to);
+    else if (entry.isFile()) await fs.promises.copyFile(from, to);
+  }
+}
+
+async function verifyDataCopy(source, target) {
+  const expected = await listDataFiles(source);
+  const actual = await listDataFiles(target);
+  if (expected.size !== actual.size) {
+    throw new Error(`Кількість файлів не збігається (${actual.size} з ${expected.size}).`);
+  }
+  let bytes = 0;
+  for (const [rel, size] of expected) {
+    if (actual.get(rel) !== size) throw new Error(`Файл ${rel} скопійовано з іншим розміром.`);
+    bytes += size;
+  }
+  return { files: expected.size, bytes };
+}
+
+function waitForChildExit(child, timeoutMs) {
+  return new Promise(resolve => {
+    if (!child || ownedChildHasExited(child)) return resolve(true);
+    const timer = setTimeout(() => resolve(false), timeoutMs);
+    child.once('exit', () => { clearTimeout(timer); resolve(true); });
+  });
+}
+
+async function stopBackendForMigration() {
+  if (!backend || ownedChildHasExited(backend)) return;
+  dataDirMigrationInProgress = true;
+  stopBackendWatchdog?.();
+  stopBackendWatchdog = undefined;
+  const child = backend;
+  const exited = waitForChildExit(child, 20000);
+  terminateBackend(child, 'data folder migration');
+  if (!(await exited)) {
+    throw new Error('Сервер не зупинився — перенесення скасовано, дані не чіпалися.');
+  }
+}
+
+async function restartBackendNow() {
+  dataDirMigrationInProgress = false;
+  restartAttempts = 0;
+  try {
+    await launchBackend(sessionToken);
+    logBackend('Backend restarted after data folder migration.');
+    return true;
+  } catch (error) {
+    logBackend(`Backend restart after migration failed: ${error.message}`);
+    scheduleBackendRestart(sessionToken);
+    return false;
+  }
+}
+
+function writeDataDirPointer(target) {
+  const tmpPath = `${dataDirPointerPath}.tmp-${process.pid}`;
+  fs.writeFileSync(tmpPath, `${target}\n`, 'utf8');
+  fs.renameSync(tmpPath, dataDirPointerPath);
+}
+
+function removeDataDirPointer() {
+  try { fs.unlinkSync(dataDirPointerPath); } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+  }
+}
+
+async function migrateDataDir(event, mode) {
+  if (event.sender !== mainWindow?.webContents) throw new Error('Запит надійшов не з основного вікна.');
+  if (!['program', 'custom', 'default'].includes(mode)) throw new Error('Невідомий режим перенесення даних.');
+  if (dataDirMigrationInProgress) throw new Error('Перенесення даних уже триває.');
+  const info = dataDirInfo();
+  const source = info.current;
+  let target;
+  let removePointerAfter = false;
+  if (mode === 'program') {
+    target = info.programDataDir;
+  } else if (mode === 'default') {
+    if (info.source === 'env') throw new Error('Папку задає змінна середовища CRYPTO_AI_SCALPER_DATA_DIR — вона має пріоритет над налаштуванням у програмі.');
+    target = info.defaultDir;
+    removePointerAfter = true;
+  } else {
+    const picked = await dialog.showOpenDialog(mainWindow, {
+      title: 'Обери папку для даних програми',
+      buttonLabel: 'Тут зберігати дані',
+      properties: ['openDirectory', 'createDirectory'],
+      defaultPath: info.programDir,
+    });
+    if (picked.canceled || !picked.filePaths.length) return { cancelled: true };
+    target = picked.filePaths[0];
+  }
+  target = path.resolve(target);
+  if (sameFsPath(source, target)) return { already: true, current: source };
+  if (isPathInside(target, source) || isPathInside(source, target)) {
+    throw new Error('Цільова папка вкладена в поточну папку даних (або навпаки) — обери іншу папку.');
+  }
+  const targetExisted = fs.existsSync(target);
+  if (!(await dataDirIsEmptyOrMissing(target))) {
+    throw new Error(`Цільова папка не порожня: ${target}. Обери нову або порожню папку, щоб не змішати дані.`);
+  }
+  const confirmed = await dialog.showMessageBox(mainWindow, {
+    type: 'warning',
+    buttons: ['Перенести дані', 'Скасувати'],
+    defaultId: 1,
+    cancelId: 1,
+    title: 'Перенесення даних програми',
+    message: `Перенести дані в папку:\n${target}\n\nСервер на кілька секунд зупиниться, дані скопіюються та перевіряться. Стара папка (${source}) лишиться резервною копією — нічого не видалятиметься.`,
+  });
+  if (confirmed.response !== 0) return { cancelled: true };
+
+  await stopBackendForMigration();
+  let verified;
+  try {
+    await copyDataDir(source, target);
+    verified = await verifyDataCopy(source, target);
+    if (removePointerAfter) removeDataDirPointer();
+    else writeDataDirPointer(target);
+  } catch (copyError) {
+    logBackend(`Data folder migration copy failed: ${copyError.message}`);
+    if (!targetExisted) {
+      await fs.promises.rm(target, { recursive: true, force: true }).catch(() => {});
+    }
+    const recovered = await restartBackendNow();
+    throw new Error(`Перенесення не вдалося: ${copyError.message}. Дані лишилися в старій папці${recovered ? ', сервер перезапущено зі старими даними' : ', сервер відновиться автоматично'}.`);
+  }
+  const restarted = await restartBackendNow();
+  logBackend(`Data folder migrated: ${source} -> ${target} (${verified.files} files, ${verified.bytes} bytes, restarted=${restarted}).`);
+  mainWindow?.webContents.reload();
+  return { ok: true, target, files: verified.files, bytes: verified.bytes, restarted };
 }
 
 async function startBackend() {
@@ -333,6 +565,14 @@ async function callLocalBackend(event, route, options = {}) {
 ipcMain.handle('market:get', async (event, route) => callLocalBackend(event, route));
 
 ipcMain.handle('power:set-keep-awake', async (_event, enabled) => keepAwake.setEnabled(enabled === true));
+
+// 0.2.30: папка даних (історія, Parquet, журнали, гаманець) — за замовчуванням
+// у AppData; користувач може перенести її в папку програми або іншу папку.
+ipcMain.handle('data-dir:get', async (event) => {
+  if (event.sender !== mainWindow?.webContents) throw new Error('Запит надійшов не з основного вікна.');
+  return dataDirInfo();
+});
+ipcMain.handle('data-dir:migrate', async (event, mode) => migrateDataDir(event, mode));
 
 ipcMain.handle('wallet:post', async (event, route, body) => {
   const bodyAllowed = typeof route === 'string' && route.startsWith('/api/system/instruments/')

@@ -7,4 +7,7 @@ contextBridge.exposeInMainWorld('marketApi', Object.freeze({
   post: (path, body) => ipcRenderer.invoke('wallet:post', path, body),
   // ПК не засинає під час навчання (екран може гаснути); лише boolean.
   setKeepAwake: (enabled) => ipcRenderer.invoke('power:set-keep-awake', enabled === true),
+  // Папка даних програми: показати поточну та перенести (лише режими, без шляхів від renderer).
+  getDataDir: () => ipcRenderer.invoke('data-dir:get'),
+  migrateDataDir: (mode) => ipcRenderer.invoke('data-dir:migrate', mode),
 }));

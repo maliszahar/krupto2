@@ -7,7 +7,7 @@ import { api, candleSelectionMatches, fmt, type CandleSnapshot, type CoinStatist
 import { fmtPrice, formatReceivedTime, freshnessLabel, freshnessTitle, loadWorkspaceSettings, saveWorkspaceSettings, type WorkspaceSettings } from './lib/presentation';
 
 // Єдина версія інтерфейсу: футер колись лишився на 0.1.47, бо магія чисел не оновлювалася разом із бампами.
-const APP_VERSION = '0.2.29';
+const APP_VERSION = '0.2.30';
 const coins = [
   {symbol:'BTCUSDT', name:'Bitcoin', ticker:'BTC', color:'#f7931a', icon:'₿'},
   {symbol:'ETHUSDT', name:'Ethereum', ticker:'ETH', color:'#8b9eff', icon:'◆'},
@@ -292,6 +292,28 @@ export default function App() {
   const applyKeepAwake=(enabled:boolean)=>{try{localStorage.setItem('crypto-ai-scalper.keep-awake.v1',enabled?'1':'0')}catch{};window.marketApi?.setKeepAwake?.(enabled)?.catch(()=>{})};
   useEffect(()=>{if(keepAwake)applyKeepAwake(true)},[]); // blocker не переживає перезапуск програми
   const toggleKeepAwake=(enabled:boolean)=>{setKeepAwake(enabled);applyKeepAwake(enabled)};
+  // 0.2.30: папка даних програми (запит користувача — дані на F: біля програми,
+  // а не в AppData на C:). Поточний шлях/IPC дає оболонка; перенесення робить
+  // головний процес (зупинка backend → копія → перевірка → перезапуск).
+  type DataDirInfo={current:string;source:string;defaultDir:string;pointerPath:string;programDir:string;programDataDir:string};
+  const [dataDirInfo,setDataDirInfo]=useState<DataDirInfo|null>(null);
+  const [dataDirBusy,setDataDirBusy]=useState(false);
+  const [dataDirNote,setDataDirNote]=useState<string|null>(null);
+  const loadDataDir=async()=>{try{const info=await window.marketApi?.getDataDir?.();if(info)setDataDirInfo(info as DataDirInfo)}catch{/* одна браузерна перевірка не критична */}};
+  useEffect(()=>{if(activePage==='Налаштування')void loadDataDir()},[activePage]);
+  const migrateDataDir=async(mode:'program'|'custom'|'default')=>{
+    setDataDirBusy(true);setDataDirNote(null);
+    try{
+      const result=await window.marketApi?.migrateDataDir?.(mode);
+      if(!result)setDataDirNote('Змінити папку даних можна лише у застосунку (не у браузерному прев’ю).');
+      else if(result.cancelled)setDataDirNote(null);
+      else if(result.already)setDataDirNote(`Дані вже лежать тут: ${result.current}`);
+      else if(result.ok)setDataDirNote(`Готово: дані тепер у папці ${result.target} (${result.files} файлів). Стара папка лишилася резервною копією.`);
+      else setDataDirNote('Операцію скасовано.');
+    }catch(cause){
+      setDataDirNote(cause instanceof Error&&cause.message?cause.message:'Не вдалося перенести дані.');
+    }finally{setDataDirBusy(false);void loadDataDir()}
+  };
   const collectDataset=async()=>{setDatasetBusy(true);setHistoryNote(null);try{const histInterval=HISTORY_INTERVALS.includes(interval)?interval:'1m';const data=await api.historyDatasetBuild('ALL',histInterval);const labels:Record<string,string>={OK:'дані цілі',DEGRADED:'є прогалини в даних',INVALID:'є невалідні серії',INCOMPLETE:'зібрано не повністю'};const labelCounts=data.label_counts;const labelPct=data.label_counts_pct;const labelNote=data.total_labeled_rows!=null&&labelCounts?` Міток triple-barrier: розмічено ${data.total_labeled_rows.toLocaleString('en-US')} (спочатку тейк ${(labelCounts.TP_FIRST??0).toLocaleString('en-US')} (${labelPct?.TP_FIRST??'—'}%), спочатку стоп ${(labelCounts.SL_FIRST??0).toLocaleString('en-US')} (${labelPct?.SL_FIRST??'—'}%), час вийшов ${(labelCounts.TIMEOUT??0).toLocaleString('en-US')} (${labelPct?.TIMEOUT??'—'}%), обидві межі в одній свічці ${(labelCounts.AMBIGUOUS??0).toLocaleString('en-US')} (${labelPct?.AMBIGUOUS??'—'}%)).`:'';setHistoryNote(`Датасет ${data.dataset_id} (${histInterval}): ${labels[data.status]??data.status}. Серій ${data.series_count} (цілих: ${data.ok_count}, із прогалинами: ${data.degraded_count}, невалідних: ${data.invalid_count}, помилок: ${data.error_count}), рядків: ${data.total_rows.toLocaleString('en-US')}.${data.total_missing_steps?` Пропущено свічок загалом: ${data.total_missing_steps.toLocaleString('en-US')}.`:''} Повних рядків ознак: ${data.total_feature_rows.toLocaleString('en-US')} (11 ознак; перші 25 свічок кожної серії — прогрів).${labelNote}${data.error_count?` Помилок серій: ${data.error_count}${data.first_errors?.length?` (перші: ${data.first_errors.map(item=>`${item.symbol}: ${item.issue}`).join('; ')})`:''}.`:''}`);void loadDataset()}catch(cause){setHistoryNote(cause instanceof Error&&cause.message?cause.message:'Не вдалося зібрати датасет. Спершу експортуйте історію в Parquet.')}finally{setDatasetBusy(false)}};
   const journalNote=(data:{journal?:{seq:number};journal_error?:string})=>data.journal?` Запис у журнал прогнозів: №${data.journal.seq}.`:data.journal_error?` ${data.journal_error}`:'';
   const collectBaselines=async()=>{setBaselinesBusy(true);setHistoryNote(null);try{const histInterval=HISTORY_INTERVALS.includes(interval)?interval:'1m';const data=await api.historyBaselines(activeSymbol,histInterval,5);const momentum=data.strategies.momentum;const naive=data.strategies.always_up;setHistoryNote(`Бейзлайн ${data.symbol} (${histInterval}, горизонт ${data.horizon_bars} барів): momentum ${momentum.accuracy_pct}% точності на тесті (${data.test_rows} рядків) проти наївного «завжди вгору» ${naive.accuracy_pct}%. Це точка відліку, не сигнал.${journalNote(data)}`);void loadPredictionJournal()}catch(cause){setHistoryNote(cause instanceof Error&&cause.message?cause.message:'Не вдалося оцінити бейзлайни. Спершу експортуйте історію в Parquet; треба щонайменше ~95 свічок цієї монети.')}finally{setBaselinesBusy(false)}};
@@ -808,7 +830,7 @@ export default function App() {
     </section>
   );
   const settingsPanel=(
-<div className="panel settings-panel"><div className="panel-head compact"><div><h2>Налаштування</h2><p>Параметри програми</p></div></div><label className="keep-awake-row has-tooltip" data-tooltip="Під час довгого навчання моделей ПК не засне сам, але екран може гаснути. Вимкнеться саме при закритті програми."><input type="checkbox" checked={keepAwake} onChange={event=>toggleKeepAwake(event.target.checked)}/> Не давати ПК засинати (екран може гаснути)</label><p className="settings-note">Підготовка даних для аналізу та самоперевірка комп’ютера — на сторінці «Стан системи». Інші налаштування з’являтимуться в наступних етапах разом із можливостями, до яких вони належать.</p></div>
+<div className="panel settings-panel"><div className="panel-head compact"><div><h2>Налаштування</h2><p>Параметри програми</p></div></div><label className="keep-awake-row has-tooltip" data-tooltip="Під час довгого навчання моделей ПК не засне сам, але екран може гаснути. Вимкнеться саме при закритті програми."><input type="checkbox" checked={keepAwake} onChange={event=>toggleKeepAwake(event.target.checked)}/> Не давати ПК засинати (екран може гаснути)</label><div className="data-dir-block"><b>Папка даних програми</b><span>Зараз дані лежать тут: <b>{dataDirInfo?.current??system?.data_dir??'—'}</b>{dataDirInfo?` (${dataDirInfo.source==='pointer'?'папка біля програми':dataDirInfo.source==='env'?'задано змінною середовища':'стандартна папка AppData'})`:''}</span><small>Тут зберігаються історія свічок, Parquet, датасети, журнали прогнозів і гаманець. Можна тримати дані в папці програми (на тому самому диску, що й програма) або обрати іншу папку: програма зупинить сервер, скопіює та перевірить дані й перезапуститься. Стара папка не видаляється — лишається резервною копією.</small><span><button type="button" disabled={dataDirBusy||!dataDirInfo||dataDirInfo.current===dataDirInfo.programDataDir} onClick={()=>void migrateDataDir('program')}>Дані — у папці програми</button><button type="button" disabled={dataDirBusy} onClick={()=>void migrateDataDir('custom')}>Обрати іншу папку…</button>{dataDirInfo?.source==='pointer'&&<button type="button" disabled={dataDirBusy} onClick={()=>void migrateDataDir('default')}>Повернути стандартну папку (AppData)</button>}</span>{dataDirBusy&&<small>Перенесення… програма може ненадовго зависнути — іде копіювання даних.</small>}{dataDirNote&&<small>{dataDirNote}</small>}</div><p className="settings-note">Підготовка даних для аналізу та самоперевірка комп’ютера — на сторінці «Стан системи». Інші налаштування з’являтимуться в наступних етапах разом із можливостями, до яких вони належать.</p></div>
   );
   // 0.2.24: тонка лінія процесу + бейдж процесу, поки йде будь-яка важка/фонова задача; 0.2.28: бейдж перейменовано на «ЗАГРУЗКА» за запитом користувача
   // (скарга користувача: під час завантаження/рахунку «Стан системи» світилося «ГОТОВО»).

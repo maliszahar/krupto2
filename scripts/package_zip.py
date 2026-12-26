@@ -11,10 +11,11 @@ ROOT = Path(__file__).resolve().parents[1]
 APP_NAME = "Crypto AI Scalper Pro 2 Z"
 EXCLUDED_DIRS = {
     ".arena", ".git", ".local", ".mypy_cache", ".next", ".pytest_cache",
-    ".ruff_cache", ".venv", ".vite", "__pycache__", "coverage", "dist",
+    ".ruff_cache", ".venv", ".vite", "__pycache__", "coverage", "data", "dist",
     "node_modules", "out", "release", "artifacts", "target",
 }
-EXCLUDED_FILES = {"AUDIT_REPORT.md", "session.token"}
+# "data" (0.2.30): папка даних програми біля неї — не частина дистрибутива.
+EXCLUDED_FILES = {"AUDIT_REPORT.md", "data-folder.txt", "session.token"}
 EXCLUDED_SUFFIXES = {".log", ".pyc", ".pyo", ".zip"}
 DATABASE_ARTIFACT_RE = re.compile(r"\.(?:db|sqlite3?)(?:-(?:wal|shm|journal))?$", re.IGNORECASE)
 

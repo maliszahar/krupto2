@@ -215,7 +215,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         await service.client.close()
 
 
-app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.2.29", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.2.30", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
 logger = logging.getLogger(__name__)
 
@@ -830,6 +830,7 @@ async def system_status():
             "disk_free_gb": round(disk.free / 1024**3, 2),
             "disk_total_gb": round(disk.total / 1024**3, 2),
             "disk_drive": Path(str(default_data_dir())).drive or None,
+            "data_dir": str(default_data_dir()),
             "program_disk_free_gb": round(program_disk.free / 1024**3, 2),
             "program_disk_total_gb": round(program_disk.total / 1024**3, 2),
             "program_disk_drive": Path(os.getcwd()).drive or None,
@@ -845,6 +846,7 @@ async def system_status():
             "disk_free_gb": None,
             "disk_total_gb": None,
             "disk_drive": None,
+            "data_dir": str(default_data_dir()),
             "program_disk_free_gb": None,
             "program_disk_total_gb": None,
             "program_disk_drive": None,

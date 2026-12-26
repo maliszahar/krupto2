@@ -127,6 +127,8 @@ def test_health_is_public_but_market_status_needs_session_and_has_separate_thres
         # 0.1.90: окремий том програми (cwd) — дані й програма можуть бути на різних дисках.
         assert values["program_disk_total_gb"] is not None
         assert "program_disk_drive" in values and "disk_drive" in values
+        # 0.2.30: точний шлях папки даних — щоб у налаштуваннях було видно, де дані.
+        assert values["data_dir"].endswith("Crypto AI Scalper Pro 2 Z")
         assert "gpu_percent" in values and "vram_percent" in values
         assert "vram_used_mb" in values and "vram_total_mb" in values
         assert isinstance(values["gpu"], str)

@@ -32,6 +32,12 @@ test('candle HTTP operation budget is shorter than Electron IPC timeout', () => 
   assert.match(main, /'\/api\/history\/dataset\/status'/);
   assert.match(main, /'\/api\/system\/selfcheck'/);
   assert.match(main, /'\/api\/statistics\/coins'/);
+  // 0.2.30: папка даних біля програми — вказівник data-folder.txt + env у backend.
+  assert.match(main, /data-folder\.txt/);
+  assert.match(main, /CRYPTO_AI_SCALPER_DATA_DIR: dataDirInfo\(\)\.current/);
+  assert.match(main, /ipcMain\.handle\('data-dir:migrate'/);
+  const preload = fs.readFileSync(new URL('../desktop/preload.cjs', import.meta.url), 'utf8');
+  assert.match(preload, /migrateDataDir/);
   assert.match(market, /CANDLE_OPERATION_BUDGET_SECONDS = 6\.5/);
   assert.ok(6500 < 8000, 'the backend deadline must leave time for its controlled HTTP error to reach Electron');
 });

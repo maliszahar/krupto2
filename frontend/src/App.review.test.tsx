@@ -402,7 +402,38 @@ describe('history block on dashboard (Stage 07 step 1)', () => {
     await act(async () => { checkbox!.click(); });
     expect(localStorage.getItem('crypto-ai-scalper.keep-awake.v1')).toBe('1');
   });
+
+  it('settings shows the data folder and migrates it to the program folder (0.2.30)', async () => {
+    const migrate = vi.fn(async () => ({ ok: true, target: 'F:\\AI\\data', files: 42, bytes: 12345, restarted: true }));
+    const apiWindow = window as unknown as { marketApi?: unknown };
+    apiWindow.marketApi = {
+      request: vi.fn(), post: vi.fn(), setKeepAwake: vi.fn(),
+      getDataDir: vi.fn(async () => ({
+        current: 'C:\\Users\\x\\AppData\\Local\\Crypto AI Scalper Pro 2 Z', source: 'default',
+        defaultDir: 'C:\\Users\\x\\AppData\\Local\\Crypto AI Scalper Pro 2 Z',
+        pointerPath: 'F:\\AI\\data-folder.txt', programDir: 'F:\\AI', programDataDir: 'F:\\AI\\data',
+      })),
+      migrateDataDir: migrate,
+    };
+    try {
+      await renderApp();
+      const settingsButton = [...container.querySelectorAll<HTMLButtonElement>('button')]
+        .find(button => button.textContent?.trim() === 'Налаштування')!;
+      await act(async () => { settingsButton.click(); });
+      expect(container.textContent).toContain('Папка даних програми');
+      expect(container.textContent).toContain('стандартна папка AppData');
+      const move = [...container.querySelectorAll<HTMLButtonElement>('button')]
+        .find(button => button.textContent?.includes('Дані — у папці програми'))!;
+      expect(move).toBeTruthy();
+      await act(async () => { move.click(); });
+      expect(migrate).toHaveBeenCalledWith('program');
+      expect(container.textContent).toContain('Готово: дані тепер у папці');
+    } finally {
+      delete apiWindow.marketApi;
+    }
+  });
 });
+
 
 describe('non-featured coin price diagnostics (0.1.35)', () => {
   it('shows the concrete price error instead of a silent no-data', async () => {
@@ -867,8 +898,8 @@ describe('0.1.62 topbar cleanup, sidebar settings/logs, auto dataset rebuild', (
     await act(async () => { logsButton.click(); });
     const area = container.querySelector<HTMLTextAreaElement>('.logs-text')!;
     expect(area).toBeTruthy();
-    expect(area.value).toContain('Версія: 0.2.29');
-    expect(container.querySelector('footer.footer')?.textContent).toContain('0.2.29'); // футер без застарілої 0.1.47
+    expect(area.value).toContain('Версія: 0.2.30');
+    expect(container.querySelector('footer.footer')?.textContent).toContain('0.2.30'); // футер без застарілої 0.1.47
     expect(area.value).toContain('Самоперевірка:');
     const copyButton = [...container.querySelectorAll<HTMLButtonElement>('button')]
       .find(button => button.textContent?.includes('Копіювати діагностику'))!;

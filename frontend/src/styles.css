@@ -95,6 +95,11 @@
 .side-alert-dot{margin-left:auto;width:8px;height:8px;border-radius:50%;background:#f5a623;flex:0 0 auto;animation:navAlertPulse 1.6s ease-in-out infinite}
 .settings-panel{padding:15px}
 .settings-note{color:#7e8ba0;font-size:10px;line-height:1.65;margin:12px 0 2px;max-width:600px}
+.data-dir-block{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;margin-top:14px;border-top:1px solid #1e2a44;padding-top:11px;color:#7e8ba0;font-size:10px;max-width:760px}
+.data-dir-block b{color:#c9d6ea;font-weight:600}
+.data-dir-block button{border:1px solid #33456b;background:#16223c;color:#cfe0ff;font-weight:650;font-size:9px;padding:7px 11px;border-radius:7px}
+.data-dir-block button:hover:not(:disabled){background:#1d2c4e}
+.data-dir-block small{color:#8ea3c8;flex:1 1 100%;line-height:1.5}
 .logs-modal{width:min(640px,100%)}
 .logs-text{width:100%;height:280px;resize:vertical;background:#0b1018;border:1px solid #2c3b51;border-radius:9px;color:#c9d6ea;font:11px/1.55 'Cascadia Code',Consolas,monospace;padding:11px;margin:14px 0}
 .logs-modal .modal-done{margin-top:0}

@@ -1,5 +1,10 @@
 # Звіт перевірки поточного зрізу
 
+## 0.2.30 — перенесення папки даних у папку програми
+
+- Vitest 125 passed (новий тест блоку папки даних у налаштуваннях); Python 542 passed (статус системи віддає data_dir); Node-security 35 passed (вказівник data-folder.txt, env до backend, IPC); typecheck/build OK.
+
+
 ## 0.2.29 — статуси поза event loop (фікс market:get timeout)
 
 - Python 542 passed (новий тест manifest_candle_counts; тести історії/Parquet/selfcheck/API без змін проходить); Vitest 124 passed (прогін показує інтервал); Node-security 35 passed (нові довгі маршрути статусів у тесті тайм-аутів); typecheck/build OK.

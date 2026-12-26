@@ -276,6 +276,7 @@ export type SystemStatus = {
   disk_free_gb: number | null;
   disk_total_gb: number | null;
   disk_drive?: string | null;
+  data_dir?: string;
   program_disk_free_gb?: number | null;
   program_disk_total_gb?: number | null;
   program_disk_drive?: string | null;
@@ -803,7 +804,7 @@ export type ProtectiveEvaluateResult = {
   cleaned: { symbol: string; reason: string }[];
   mode: string;
 };
-declare global { interface Window { marketApi?: { request: (path: string) => Promise<unknown>; post?: (path: string, body: unknown) => Promise<unknown>; setKeepAwake?: (enabled: boolean) => Promise<unknown> } } }
+declare global { interface Window { marketApi?: { request: (path: string) => Promise<unknown>; post?: (path: string, body: unknown) => Promise<unknown>; setKeepAwake?: (enabled: boolean) => Promise<unknown>; getDataDir?: () => Promise<{ current: string; source: string; defaultDir: string; pointerPath: string; programDir: string; programDataDir: string }>; migrateDataDir?: (mode: 'program' | 'custom' | 'default') => Promise<{ ok?: boolean; already?: boolean; cancelled?: boolean; target?: string; files?: number; bytes?: number; restarted?: boolean; current?: string }> } } }
 
 export function friendlyIpcError(error: unknown): Error {
   const message = error instanceof Error ? error.message : String(error ?? '');
