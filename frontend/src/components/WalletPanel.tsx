@@ -309,10 +309,10 @@ function PaperCycleSection() {
         <label>
           <span>Стратегія сигналу</span>
           <select value={signalStrategy} onChange={event => setSignalStrategy(event.target.value)} aria-label="Стратегія сигналу paper-циклу">
-            <option value="logistic">AI1 · logistic</option>
-            <option value="forest">AI2 · forest</option>
-            <option value="knn">AI3 · knn</option>
-            <option value="multi_1m5m">AI5 · multi 1m+5m</option>
+            <option value="logistic">AI1 · Genri (logistic)</option>
+            <option value="forest">AI2 · Orest (forest)</option>
+            <option value="knn">AI3 · Kum (k-NN)</option>
+            <option value="multi_1m5m">AI5 · Bliz (multi 1m+5m)</option>
           </select>
         </label>
         <button type="button" disabled={busy || !status} onClick={() => void save(!(settings?.enabled ?? false))}>

@@ -5,7 +5,12 @@
 
 
 
-## Останній реліз: 0.2.61 (ML-001: boosting AI6 + ізотонічне калібрування)
+## Останній реліз: 0.2.62 (імена моделей арени)
+
+- Моделі отримали імена: AI1 Genri (logistic), AI2 Orest (forest), AI3 Kum (k-NN), AI4 Krok (відстань), AI5 Bliz (1m+5m), AI6 Hrom (boosting) — в арені, селектах і поясненнях; технічні коди стратегій незмінні.
+- Перевірки: Python 696 / Vitest 137 / Node 36, build OK (Linux sandbox; Windows не верифіковано).
+
+## Попередній реліз: 0.2.61 (ML-001: boosting AI6 + ізотонічне калібрування)
 
 - Третя сімʼя моделей `boosting-stdlib-v1` (градієнтні дерева, детерміновано, stdlib): walk-forward, горизонти, per-bar арена AI6 і вид моделі бектесту. До Platt-калібрування додано ізотонічну регресію PAVA з чесним split-half вибором кращого методу в UI «Прогнози».
 - Перевірки: Python 696 / Vitest 137 / Node 36, build OK (Linux sandbox; Windows не верифіковано).

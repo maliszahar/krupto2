@@ -970,8 +970,8 @@ describe('0.1.62 topbar cleanup, sidebar settings/logs, auto dataset rebuild', (
     await act(async () => { logsButton.click(); });
     const area = container.querySelector<HTMLTextAreaElement>('.logs-text')!;
     expect(area).toBeTruthy();
-    expect(area.value).toContain('Версія: 0.2.61');
-    expect(container.querySelector('footer.footer')?.textContent).toContain('0.2.61'); // футер без застарілої 0.1.47
+    expect(area.value).toContain('Версія: 0.2.62');
+    expect(container.querySelector('footer.footer')?.textContent).toContain('0.2.62'); // футер без застарілої 0.1.47
     expect(area.value).toContain('Самоперевірка:');
     const copyButton = [...container.querySelectorAll<HTMLButtonElement>('button')]
       .find(button => button.textContent?.includes('Копіювати діагностику'))!;
@@ -2206,16 +2206,17 @@ describe('0.1.106 forecasts page (PRED-002 list)', () => {
     await renderApp();
     expect(mockedApi.predictionsArena).toHaveBeenCalled();
     expect(container.textContent).toContain('Арена моделей — хто краще вгадує');
-    expect(container.textContent).toContain('AI2 · Forest (дерева)');
-    expect(container.textContent).toContain('AI3 · k-NN (сусіди)');
-    expect(container.textContent).toContain('AI4 · Відстань (% ходу)');
-    expect(container.textContent).toContain('AI5 · 1m+5m (спільна)');
-    expect(container.textContent).toContain('AI6 · Boosting (градієнт)');
+    expect(container.textContent).toContain('AI1 · Genri (logistic)');
+    expect(container.textContent).toContain('AI2 · Orest (forest)');
+    expect(container.textContent).toContain('AI3 · Kum (k-NN)');
+    expect(container.textContent).toContain('AI4 · Krok (відстань %)');
+    expect(container.textContent).toContain('AI5 · Bliz (1m+5m спільна)');
+    expect(container.textContent).toContain('AI6 · Hrom (boosting)');
     expect(container.textContent).toContain('0.31%');
     expect(container.textContent).toContain('ПОМИЛКА ВІДСТАНІ');
     expect(container.textContent).toContain('0.42%');
     expect(container.textContent).toContain('★ найточніша');
-    expect(container.textContent).toContain('Попереду AI2 · Forest (дерева)');
+    expect(container.textContent).toContain('Попереду AI2 · Orest (forest)');
     expect(container.textContent).toContain('85.27% (80.4–89.2%)');
   });
 
