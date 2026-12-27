@@ -669,10 +669,11 @@ class PredictionLogStore:
         DIAG-001: окрім точного піна (size, mtime_ns, chain_head), v5-
         сайдкар, що покриває ПРЕФІКС журналу (дописування після останнього
         персисту, напр. перед аварійним завершенням), наздоганяється
-        інкрементно: префікс звіряється потоковим SHA-256 без парсингу,
-        далі валідується й застосовується лише хвіст. Будь-яка розбіжність
-        (зміна префікса, розрив ланцюга) — чесний fallback на повну
-        перебудову, як раніше."""
+        інкрементно: хвіст валідується й застосовується лише він;
+        префікс звіряється потоковим SHA-256 без парсингу лише у
+        підозрілих випадках і як fallback (DIAG-001e). Будь-яка
+        розбіжність (зміна префікса, розрив ланцюга) — чесний fallback
+        на повну перебудову, як раніше."""
         if self._agg_state is not None:
             if self._agg_state_stat == self._file_stat_key():
                 return True
@@ -704,11 +705,22 @@ class PredictionLogStore:
         has_prefix = payload.get("version") == 5 and isinstance(prefix_sha256, str) \
             and isinstance(covered_size, int) and not isinstance(covered_size, bool) \
             and 0 <= covered_size <= stat_key[0]
+        if has_prefix and covered_size == stat_key[0] \
+                and payload.get("mtime_ns") == stat_key[1] \
+                and payload.get("chain_head") == self._journal_tail_record_id():
+            # DIAG-001e (27.12): точний пін (size+mtime+chain_head) — той
+            # самий рівень довіри, що RA-16 для v4. Повний хеш префікса на
+            # цьому шляху читав сотні МБ із зайнятого під стартовим
+            # навантаженням диска й сам зривав IPC-таймаути status();
+            # хеш лишено підозрілому випадку «той самий розмір — інший
+            # mtime» прямо нижче. Хешер відкладено до першого persist'у.
+            self._agg_state = state
+            self._agg_state_stat = stat_key
+            self._clear_agg_failure()
+            return True
         if has_prefix and covered_size == stat_key[0]:
-            # DIAG-001: v5 із тим самим розміром — піниться вміст (SHA-256
-            # префікса), а не лише mtime: на ФС із грубою зернистістю часу
-            # (FAT/exFAT, деякі sandbox) перезапис того самого розміру
-            # лишає mtime_ns незмінним, і старий пін сліпнув до підміни.
+            # Той самий розмір, але mtime не збігається: можливий перезапис
+            # у межах грубої зернистості часу ФС — піниться вміст (SHA-256).
             hasher = self._verify_prefix(covered_size, prefix_sha256)
             if hasher is None:
                 return False  # вміст префікса змінено — повна перебудова
@@ -726,25 +738,38 @@ class PredictionLogStore:
             self._agg_state_stat = stat_key
             self._clear_agg_failure()
             return True
-        if has_prefix:
-            result = self._agg_catch_up(state, covered_size, prefix_sha256, stat_key)
-            if result:
-                self._clear_agg_failure()
-            else:
-                self._mark_agg_failed(stat_key)
-            return result
-        # DIAG-001 (27.12, таймаути status на холодному старті): legacy v4
-        # (або v5 без prefix_sha256) хешем префікса не звірити. Якщо журнал
-        # лише виріс від покритої межі, наздоганяємо за хеш-ланцюгом:
-        # останній запис префікса у файлі == chain_head сайдкара, а перший
-        # запис хвоста явно посилається на нього. Без цього перший
-        # status() після оновлення з 0.2.83 робив повний скан (620 тис.
-        # рядків) і не вкладався в IPC-таймаути 8/30 с.
+        # DIAG-001 (27.12, таймаути status на холодному старті): журнал
+        # лише виріс від покритої межі — спершу швидкий chain catch-up за
+        # хвостими (останній запис префікса == chain_head сайдкара, перший
+        # запис хвоста явно посилається на нього), без читання всього
+        # префікса. DIAG-001e: chain першим і для v5 — hash catch-up
+        # (повне читання префікса) лишився fallback'ом, коли ланцюг на
+        # межі розірвано (напр. пошкоджена перша лінія хвоста), а хеш
+        # префікса доступний. Без цього перший status() після оновлення
+        # робив повний скан (620 тис. рядків) і не вкладався в 8/30 с.
         chain_head = payload.get("chain_head")
         if isinstance(covered_size, int) and not isinstance(covered_size, bool) \
                 and isinstance(chain_head, str) \
                 and 0 <= covered_size < stat_key[0]:
-            result = self._agg_chain_catch_up(state, covered_size, chain_head, stat_key)
+            if self._agg_chain_catch_up(state, covered_size, chain_head, stat_key):
+                self._clear_agg_failure()
+                return True
+            if has_prefix:
+                fresh_state = self._agg_state_from_payload(payload)
+                if fresh_state is None:
+                    self._mark_agg_failed(stat_key)
+                    return False
+                result = self._agg_catch_up(
+                    fresh_state, covered_size, prefix_sha256, stat_key)
+                if result:
+                    self._clear_agg_failure()
+                else:
+                    self._mark_agg_failed(stat_key)
+                return result
+            self._mark_agg_failed(stat_key)
+            return False
+        if has_prefix:
+            result = self._agg_catch_up(state, covered_size, prefix_sha256, stat_key)
             if result:
                 self._clear_agg_failure()
             else:

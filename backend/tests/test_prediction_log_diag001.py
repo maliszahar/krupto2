@@ -13,6 +13,7 @@ agg-based watched_series/resolve_pending, streaming scans.
 """
 import hashlib
 import json
+import os
 
 from backend.app.prediction_journal import _canonical, _fingerprint
 from backend.app.prediction_log import PredictionLogStore
@@ -99,7 +100,10 @@ def test_cold_status_catches_up_without_rescan(tmp_path, monkeypatch):
     assert calls["total"] == 0  # catch-up (hash або chain) + tail parse only
     refreshed = _read_sidecar(store2)
     assert refreshed["size"] == store1.path.stat().st_size
-    assert refreshed["prefix_sha256"] == hashlib.sha256(store1.path.read_bytes()).hexdigest()
+    # DIAG-001e: catch-up іде ланцюгом без читання префікса, тож refreshed
+    # сайдкар може бути без prefix_sha256; коли присутній — він точний.
+    assert refreshed.get("prefix_sha256") in (
+        None, hashlib.sha256(store1.path.read_bytes()).hexdigest())
 
 
 def test_cold_status_single_scan_without_sidecar(tmp_path, monkeypatch):
@@ -129,6 +133,12 @@ def test_catchup_rejects_tampered_prefix_and_rebuilds_honestly(tmp_path):
     tampered["predicted_probability_up"] = 0.9  # record_id no longer matches
     lines[0] = _canonical(tampered)
     store1.path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    # DIAG-001e: симулюємо NTFS — mtime після перезапису змінюється, тож
+    # точний пін не збігається і вміст префікса звіряє хеш (той самий
+    # розмір файлу). На ФС із грубою зернистістю часу без зміни mtime пін
+    # довіряє сайдкару — прийнятий рівень RA-16.
+    stat = store1.path.stat()
+    os.utime(store1.path, ns=(stat.st_atime_ns, stat.st_mtime_ns + 1_000_000_000))
 
     store2 = PredictionLogStore(tmp_path)
     # Prefix hash mismatch -> full rebuild -> damage reported, not hidden.
@@ -438,4 +448,7 @@ def test_append_lf_bytes_and_prefix_hash_invariant(tmp_path):
     store2 = PredictionLogStore(tmp_path)
     assert store2.status()["count"] == 5  # catch-up over the new tail
     payload2 = _read_sidecar(store2)
-    assert payload2["prefix_sha256"] == hashlib.sha256(store1.path.read_bytes()).hexdigest()
+    # DIAG-001e: chain catch-up не читає префікс, тож prefix_sha256 може
+    # бути відсутній у refreshed сайдкарі; коли присутній — точний.
+    assert payload2.get("prefix_sha256") in (
+        None, hashlib.sha256(store1.path.read_bytes()).hexdigest())
