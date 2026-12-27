@@ -396,6 +396,35 @@ def test_inconsistent_journal_fallback_cached_not_rescanned(tmp_path, monkeypatc
     assert calls["records"] == 1
 
 
+def test_inconsistent_status_disk_cache_cold(tmp_path, monkeypatch):
+    # DIAG-001d: після рестарту status() несумісного журналу віддається з
+    # дискового кешу (той самий stat) без скану; підправлений кеш ігнорується.
+    store1 = PredictionLogStore(tmp_path)
+    store1.append_many([_pending(0)])
+    prediction_id = json.loads(
+        store1.path.read_text(encoding="utf-8").splitlines()[-1])["record_id"]
+    _craft_resolution(store1, prediction_id)
+    _craft_resolution(store1, prediction_id)  # дублікат -> несумісний журнал
+
+    store2 = PredictionLogStore(tmp_path)
+    assert store2.status() == {"count": 1, "pending": 0, "invalid_lines": 0}
+
+    store3 = PredictionLogStore(tmp_path)
+    calls = _count_scans(store3, monkeypatch)
+    assert store3.status() == {"count": 1, "pending": 0, "invalid_lines": 0}
+    assert calls["records"] == 0  # disk hit, no scan at cold start
+
+    cache_path = store3.path.with_suffix(".status.json")
+    payload = json.loads(cache_path.read_text(encoding="utf-8"))
+    payload["count"] = 999  # без перерахунку sha256 -> має ігноруватись
+    cache_path.write_text(json.dumps(payload), encoding="utf-8")
+
+    store4 = PredictionLogStore(tmp_path)
+    calls4 = _count_scans(store4, monkeypatch)
+    assert store4.status() == {"count": 1, "pending": 0, "invalid_lines": 0}
+    assert calls4["records"] == 1  # чесний перерахунок після ігнору кешу
+
+
 def test_append_lf_bytes_and_prefix_hash_invariant(tmp_path):
     store1 = PredictionLogStore(tmp_path)
     store1.append_many([_record(bar_index=i) for i in range(3)])

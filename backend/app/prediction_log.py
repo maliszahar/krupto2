@@ -188,6 +188,9 @@ class PredictionLogStore:
         # status/arena/per-symbol/latest рахуються з інкрементних лічильників,
         # які переживають рестарт (стаття звіряється за stat файлу).
         self._agg_path = self._path.with_suffix(".agg.json")
+        # DIAG-001d: дисковий кеш fallback-status() (лише для несумісного
+        # журналу): після рестарту статус віддається O(1) без скану.
+        self._status_cache_path = self._path.with_suffix(".status.json")
         self._agg_state: dict | None = None
         self._agg_state_stat: tuple[int, int] | None = None
         self._agg_last_persist = 0.0  # монотонний час останнього запису сайдкара
@@ -608,6 +611,57 @@ class PredictionLogStore:
         if self._agg_failed_stat is not None \
                 and self._agg_failed_stat == self._file_stat_key():
             self._fallback_cache[key] = (self._agg_failed_stat, copy.deepcopy(value))
+            if key == "status":
+                self._persist_disk_status(value)
+
+    def _load_disk_status(self):
+        """Caller holds _lock. Кешований status() із диска для того самого
+        stat журналу, або None. Хіт одразу маркує stat несумісним, щоб
+        append/status не ганяли catch-up і скан у цій сесії."""
+        stat_key = self._file_stat_key()
+        if stat_key == (-1, -1):
+            return None
+        try:
+            payload = json.loads(self._status_cache_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        if not isinstance(payload, dict):
+            return None
+        try:
+            body = {key: value for key, value in payload.items() if key != "sha256"}
+            if _fingerprint(body) != payload.get("sha256"):
+                return None  # вміст кешу підправлено — не довіряємо
+            if payload["size"] != stat_key[0] or payload["mtime_ns"] != stat_key[1]:
+                return None  # журнал змінився від моменту кешування
+            result = {"count": int(payload["count"]),
+                      "pending": int(payload["pending"]),
+                      "invalid_lines": int(payload["invalid_lines"])}
+        except (KeyError, TypeError, ValueError):
+            return None
+        if result["count"] < 0 or result["pending"] < 0 or result["invalid_lines"] < 0 \
+                or result["pending"] > result["count"]:
+            return None
+        self._agg_failed_stat = stat_key
+        self._agg_failed_sidecar_stat = self._sidecar_file_stat()
+        self._fallback_cache["status"] = (stat_key, copy.deepcopy(result))
+        return result
+
+    def _persist_disk_status(self, result: dict) -> None:
+        """Caller holds _lock. Best-effort запис кешу status() під failed-stat."""
+        if self._agg_failed_stat is None:
+            return
+        payload = {"size": self._agg_failed_stat[0], "mtime_ns": self._agg_failed_stat[1],
+                   "count": result["count"], "pending": result["pending"],
+                   "invalid_lines": result["invalid_lines"]}
+        payload["sha256"] = _fingerprint(payload)
+        tmp_path = self._status_cache_path.parent / (self._status_cache_path.name + ".tmp")
+        try:
+            tmp_path.write_text(
+                json.dumps(payload, ensure_ascii=False, separators=(",", ":")),
+                encoding="utf-8")
+            os.replace(tmp_path, self._status_cache_path)
+        except OSError:
+            pass
 
     def _ensure_agg_state(self) -> bool:
         """True when incremental counters are usable. Caller holds _lock.
@@ -1834,6 +1888,11 @@ class PredictionLogStore:
             cached = self._fallback_result("status")
             if cached is not None:
                 return cached
+            # DIAG-001d: холодний старт — дисковий кеш того самого stat
+            # віддає статус без скану взагалі (і без хешу/catch-up).
+            disk = self._load_disk_status()
+            if disk is not None:
+                return disk
             state, records, invalid = self._agg_ready_state()
             if state is not None:
                 return {"count": state["status_count"],

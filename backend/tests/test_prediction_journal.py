@@ -221,3 +221,35 @@ def test_status_served_from_stat_cache_until_file_changes(tmp_path, monkeypatch)
     assert validations["count"] == 2  # both records re-validated
     with pytest.raises(PredictionJournalError, match="пошкоджені рядки"):
         store.append(_record("ADAUSDT"))
+
+
+def test_status_disk_cache_cold_start_without_validation(tmp_path, monkeypatch):
+    # DIAG-001d: свіжий екземпляр віддає status() із дискового кешу
+    # (той самий stat) без жодної валідації записів.
+    store1 = PredictionJournalStore(tmp_path)
+    store1.append(_record())
+    store1.append(_record("ETHUSDT"))
+    assert store1.status()["count"] == 2  # persist disk cache
+
+    validations = {"count": 0}
+    original_valid = PredictionJournalStore._record_valid
+
+    def counting(record):
+        validations["count"] += 1
+        return original_valid(record)
+
+    monkeypatch.setattr(PredictionJournalStore, "_record_valid", staticmethod(counting))
+    store2 = PredictionJournalStore(tmp_path)
+    status = store2.status()
+    assert status["count"] == 2 and status["invalid_lines"] == 0
+    assert status["records"][-1]["symbol"] == "ETHUSDT"
+    assert validations["count"] == 0  # disk cache hit, no scan
+
+    # Підправлений кеш (count без перерахунку sha256) ігнорується: чесний скан.
+    cache_path = tmp_path / "prediction_journal" / "journal.status.json"
+    payload = json.loads(cache_path.read_text(encoding="utf-8"))
+    payload["count"] = 999
+    cache_path.write_text(json.dumps(payload), encoding="utf-8")
+    store3 = PredictionJournalStore(tmp_path)
+    assert store3.status()["count"] == 2
+    assert validations["count"] == 2

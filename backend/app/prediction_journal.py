@@ -270,6 +270,9 @@ class PredictionJournalStore:
         self._cache_stat: tuple[int, int] | None = None
         self._cache_records: list[dict] | None = None
         self._cache_invalid: int = 0
+        # DIAG-001d: дисковий статус-кеш (count/invalid/хвіст): холодний
+        # старт віддає status() без повного скану журналу арени.
+        self._status_cache_path = self._path.with_suffix(".status.json")
 
     @property
     def path(self) -> Path:
@@ -385,6 +388,10 @@ class PredictionJournalStore:
             else:
                 self._cache_records = None
                 self._cache_stat = None
+            # DIAG-001d: дисковий статус-кеш оновлюємо тим самим записом —
+            # холодний старт після цього append'у не сканує журнал.
+            self._persist_disk_status(
+                len(records) + 1, invalid, [*records, stored][-_MAX_STATUS_RECORDS:])
             return stored
 
     def per_symbol_runs(self) -> dict[str, int]:
@@ -427,9 +434,72 @@ class PredictionJournalStore:
             }
         return latest
 
+    def _load_disk_status(self):
+        """Caller holds _lock. (count, invalid, tail) із дискового кешу для
+        поточного stat журналу, або None (нема кешу/застарів/підправлено)."""
+        stat_key = self._file_stat_key()
+        if stat_key == (-1, -1):
+            return None
+        try:
+            payload = json.loads(self._status_cache_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        if not isinstance(payload, dict):
+            return None
+        try:
+            body = {key: value for key, value in payload.items() if key != "sha256"}
+            if _fingerprint(body) != payload.get("sha256"):
+                return None  # вміст кешу підправлено — не довіряємо
+            if payload["size"] != stat_key[0] or payload["mtime_ns"] != stat_key[1]:
+                return None  # журнал змінився від моменту кешування
+            count = int(payload["count"])
+            invalid = int(payload["invalid_lines"])
+            tail = payload["tail"]
+        except (KeyError, TypeError, ValueError):
+            return None
+        if count < 0 or invalid < 0 or not isinstance(tail, list) \
+                or len(tail) != min(_MAX_STATUS_RECORDS, count) \
+                or any(not isinstance(record, dict) for record in tail):
+            return None
+        return count, invalid, tail
+
+    def _persist_disk_status(self, count: int, invalid: int, tail: list[dict]) -> None:
+        """Caller holds _lock. Best-effort запис дискового статус-кешу."""
+        stat_key = self._file_stat_key()
+        payload = {"size": stat_key[0], "mtime_ns": stat_key[1],
+                   "count": count, "invalid_lines": invalid, "tail": tail}
+        payload["sha256"] = _fingerprint(payload)
+        tmp_path = self._status_cache_path.parent / (self._status_cache_path.name + ".tmp")
+        try:
+            tmp_path.write_text(
+                json.dumps(payload, ensure_ascii=False, separators=(",", ":")),
+                encoding="utf-8")
+            os.replace(tmp_path, self._status_cache_path)
+        except OSError:
+            pass
+
     def status(self, limit: int = _MAX_STATUS_RECORDS) -> dict:
         with self._lock:
+            # DIAG-001d: пам'ять (stat-кеш) або диск (той самий stat) —
+            # status() без перечитування/валідації всього журналу.
+            if self._cache_records is not None \
+                    and self._cache_stat == self._file_stat_key():
+                return {
+                    "count": len(self._cache_records),
+                    "invalid_lines": self._cache_invalid,
+                    "records": self._cache_records[-limit:] if limit > 0 else [],
+                }
+            disk = self._load_disk_status()
+            if disk is not None:
+                count, invalid, tail = disk
+                return {
+                    "count": count,
+                    "invalid_lines": invalid,
+                    "records": tail[-limit:] if limit > 0 else [],
+                }
             records, invalid = self._read_records()
+            self._persist_disk_status(
+                len(records), invalid, records[-_MAX_STATUS_RECORDS:])
         return {
             "count": len(records),
             "invalid_lines": invalid,
