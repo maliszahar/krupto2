@@ -118,34 +118,55 @@ test('local backend requests connect directly to loopback and parse bounded JSON
   }
 });
 
-test('single-instance lock prevents a second Main process and focuses the owner on relaunch', () => {
-  const secondaryEvents = [];
+test('single-instance: a newer launch makes the old instance quit and then takes over', async () => {
+  const { takeOverSingleInstance } = require('../desktop/single-instance.cjs');
   let quitCalls = 0;
   const lockedApp = {
     requestSingleInstanceLock: () => false,
     quit: () => { quitCalls += 1; },
-    on: (event, handler) => secondaryEvents.push([event, handler]),
+    on: () => { throw new Error('secondary must not attach a listener'); },
   };
+  // Owner still running: registration reports false and does NOT quit the newcomer.
   assert.equal(registerSingleInstance(lockedApp, () => {}), false);
-  assert.equal(quitCalls, 1);
-  assert.equal(secondaryEvents.length, 0);
+  assert.equal(quitCalls, 0);
 
-  let focused = 0;
+  // Lock released after the old instance quits (3rd poll): newcomer takes over.
+  let polls = 0;
+  const events = [];
+  const takingApp = {
+    requestSingleInstanceLock: () => { polls += 1; return polls >= 3; },
+    on: (event, handler) => events.push([event, handler]),
+  };
+  const acquired = await takeOverSingleInstance(takingApp, () => {}, { intervalMs: 1, sleep: async () => {} });
+  assert.equal(acquired, true);
+  assert.equal(polls, 3);
+  assert.equal(events[0][0], 'second-instance');
+
+  // Old instance never quits: newcomer gives up after the deadline instead of running two copies.
+  let t = 0;
+  const stuckApp = { requestSingleInstanceLock: () => false, on: () => {} };
+  const gaveUp = await takeOverSingleInstance(stuckApp, () => {}, {
+    timeoutMs: 1000, intervalMs: 100, now: () => t, sleep: async ms => { t += ms; },
+  });
+  assert.equal(gaveUp, false);
+
+  // Old instance: a second-instance event means "a newer launch wants the screen" -> quit.
+  let oldQuit = 0;
   const ownerEvents = [];
   const ownerApp = {
     requestSingleInstanceLock: () => true,
-    quit: () => { quitCalls += 1; },
+    quit: () => { oldQuit += 1; },
     on: (event, handler) => ownerEvents.push([event, handler]),
   };
-  assert.equal(registerSingleInstance(ownerApp, () => { focused += 1; }), true);
-  assert.equal(ownerEvents[0][0], 'second-instance');
+  assert.equal(registerSingleInstance(ownerApp, () => ownerApp.quit()), true);
   ownerEvents[0][1]();
-  assert.equal(focused, 1);
+  assert.equal(oldQuit, 1);
 
   const main = fs.readFileSync(new URL('../desktop/main.cjs', import.meta.url), 'utf8');
-  assert.match(main, /registerSingleInstance\(app/);
-  assert.match(main, /Secondary Main process rejected by single-instance lock; exiting/);
-  assert.match(main, /if \(ownsSingleInstanceLock\)\s*\{\s*app\.whenReady\(\)/);
+  assert.match(main, /registerSingleInstance\(app, replacedByNewerLaunch\)/);
+  assert.match(main, /takeOverSingleInstance\(app, replacedByNewerLaunch\)/);
+  assert.match(main, /function startApplication\(\)/);
+  assert.match(main, /if \(ownsSingleInstanceLock\)\s*\{\s*startApplication\(\);/);
   assert.doesNotMatch(main, /tokenPath|session\.token|writeFileSync\(.*token/i);
 });
 

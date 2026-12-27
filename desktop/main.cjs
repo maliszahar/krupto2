@@ -7,7 +7,7 @@ const net = require('node:net');
 const os = require('node:os');
 const { isAllowedApiRoute, isAllowedWalletPostBody, isAllowedRiskPostBody, isAllowedProtectivePostBody, isAllowedHistoryPostBody, isAllowedPaperCyclePostBody, isAllowedRecoveryPostBody, isAllowedResourcesPostBody, isAllowedInstrumentsPostBody, isAllowedStoragePostBody, isAllowedLimitOrderPostBody, isAllowedLabPostBody, isAllowedSignalsPostBody, isAllowedNavigation, restartDelayMs, buildDevelopmentCsp, readinessRequestSignature, verifyBackendReadiness, formatLocalApiError } = require('./security.cjs');
 const { requestLocalBackend } = require('./local-backend.cjs');
-const { registerSingleInstance } = require('./single-instance.cjs');
+const { registerSingleInstance, takeOverSingleInstance } = require('./single-instance.cjs');
 const { waitForBoundPort } = require('./process-ready.cjs');
 const { createFailureThresholdMonitor } = require('./backend-watchdog.cjs');
 const { ownedChildHasExited, terminateOwnedChild } = require('./owned-child.cjs');
@@ -143,18 +143,20 @@ function dataDirInfo() {
   if (pointer) return { current: pointer, source: 'pointer', defaultDir, pointerPath: dataDirPointerPath, programDir: projectRoot, programDataDir: path.join(projectRoot, 'data') };
   return { current: defaultDir, source: 'default', defaultDir, pointerPath: dataDirPointerPath, programDir: projectRoot, programDataDir: path.join(projectRoot, 'data') };
 }
+// Declared before the first logBackend() call below (TDZ fix: it was used at line ~155).
+let backendLogDirReady = false;
 const backendLogPath = path.join(userDataPath, 'backend-start.log');
 app.setName('Crypto AI Scalper Pro  2 Z');
-const ownsSingleInstanceLock = registerSingleInstance(app, () => {
-  if (!mainWindow || mainWindow.isDestroyed()) return;
-  if (mainWindow.isMinimized()) mainWindow.restore();
-  mainWindow.show();
-  mainWindow.focus();
-});
-if (!ownsSingleInstanceLock) {
-  logBackend('Secondary Main process rejected by single-instance lock; exiting.');
+// A newer launch asks this instance to close: it quits (backend stops via
+// before-quit), which releases the lock for the newer launch to take over.
+function replacedByNewerLaunch() {
+  logBackend('A newer launch asked this instance to close; shutting down this instance.');
+  app.quit();
 }
-let backendLogDirReady = false;
+const ownsSingleInstanceLock = registerSingleInstance(app, replacedByNewerLaunch);
+if (!ownsSingleInstanceLock) {
+  logBackend('Another instance is running; asking it to close and waiting for the lock.');
+}
 function logBackend(message) {
   try {
     // 0.2.46: каталог логу створюємо один раз, а не mkdirSync на кожен рядок.
@@ -719,7 +721,7 @@ ipcMain.handle('wallet:post', async (event, route, body) => {
   }
 });
 
-if (ownsSingleInstanceLock) {
+function startApplication() {
   app.whenReady().then(async () => {
   try {
     await startBackend();
@@ -729,6 +731,19 @@ if (ownsSingleInstanceLock) {
     dialog.showErrorBox('Crypto AI Scalper Pro  2 Z — не вдалося запустити', `${error.message}\n\nДокладний журнал: ${backendLogPath}`);
     app.quit();
   }
+  });
+}
+if (ownsSingleInstanceLock) {
+  startApplication();
+} else {
+  takeOverSingleInstance(app, replacedByNewerLaunch).then(acquired => {
+    if (acquired) {
+      logBackend('Previous instance closed; this launch takes over.');
+      startApplication();
+    } else {
+      logBackend('Previous instance did not close within 20 s; exiting this launch.');
+      app.quit();
+    }
   });
 }
 app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
