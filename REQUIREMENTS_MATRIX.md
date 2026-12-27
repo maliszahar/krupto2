@@ -5,7 +5,7 @@
 | ID | Пріоритет / етап | Критерій приймання | Статус | Доказ / обмеження |
 |---|---|---|---|---|
 | SYS-001 | P0 / 00 | Описати доступ і обмеження середовища | IMPLEMENTED | HARDWARE_PROFILE.md; sandbox Linux |
-| SYS-002 | P0 / 01 | Стартова архітектура Electron/React/Python (scope: 0.1.14 source-build startup/single-instance/cleanup) | VERIFIED | `docs/testing/evidence/WINDOWS_ACCEPTANCE_2026-12-22.md`: два Windows source-build 0.1.14 прогони пройшли startup/single-instance/cleanup. Не підтверджує installer/ACL чи інші Windows gates. |
+| SYS-002 | P0 / 01 | Стартова архітектура Electron/React/Python (scope: 0.1.14 source-build startup/single-instance/cleanup) | VERIFIED | `docs/testing/evidence/WINDOWS_ACCEPTANCE_2026-12-22.md`: два Windows source-build 0.1.14 прогони пройшли startup/single-instance/cleanup. Не підтверджує installer/ACL чи інші Windows gates. Для збірки 0.2.72 доказу VERIFIED немає (AUDIT C-02): статус діє лише для 0.1.14. |
 | UI-001 | P0 / 01 | Українська dark UI з простими поясненнями | IMPLEMENTED | frontend/src/App.tsx, styles.css |
 | UI-002 | P0 / 01 | Початкова допомога та безпечний банер | IMPLEMENTED | модалка й постійний disclaimer |
 | SEC-001 | P0 / 01 | Electron context isolation, sandbox, nodeIntegration off | IMPLEMENTED | desktop/main.cjs |
@@ -110,15 +110,16 @@
 | UI-006 | P0 / 02 | Старі candle responses не підміняють вибрані symbol/interval | TESTED | selection/version guards + frontend tests |
 | SYS-004 | P0 / 02 | poll interval відокремлений від stale threshold | TESTED | `/api/system/status` schema test |
 | SYS-005 | P0 / 02 | Невдалий quote cycle не зупиняє наступне опитування | TESTED | failure-then-recovery snapshot test |
-| SYS-006 | P0 / 01 | Electron supervises backend with capped exponential restart (scope: helper + crash→restart, 0.1.14) | VERIFIED | Helper tests cover 1–16 s/5 attempts; two Windows source-build 0.1.14 runs injected a crash into the revalidated app-owned Uvicorn child and confirmed replacement PID plus authenticated readiness; see `docs/testing/evidence/WINDOWS_ACCEPTANCE_2026-12-22.md`. Does not cover installer, repeated failure exhaustion, or soak. |
+| SYS-006 | P0 / 01 | Electron supervises backend with capped exponential restart (scope: helper + crash→restart, 0.1.14) | VERIFIED | Helper tests cover 1–16 s/5 attempts; two Windows source-build 0.1.14 runs injected a crash into the revalidated app-owned Uvicorn child and confirmed replacement PID plus authenticated readiness; see `docs/testing/evidence/WINDOWS_ACCEPTANCE_2026-12-22.md`. Does not cover installer, repeated failure exhaustion, or soak. Для збірки 0.2.72 доказу VERIFIED немає (AUDIT C-02): статус діє лише для 0.1.14. |
 | SEC-006 | P0 / 01 | Відхиляти неперевірені origin, new windows deny-by-default | TESTED | exact-origin tests; Electron runtime UNVERIFIED |
 | TIME-002 | P0 / 02 | Kline closure uses Binance server clock, not local wall clock | TESTED | fake exchange-time regression test |
 | DOC-003 | P0 / усі | Вимоги унікальні, статуси допустимі, підсумок матриці generated | TESTED | `python3 scripts/check_requirements.py` |
 | UI-007 | P0 / 01 | Збереження робочого простору (монета, інтервал, меню, сторінка) після перезапуску | TESTED | `frontend/src/lib/presentation.ts` validate-on-load; Vitest round-trip/fallback/storage-error tests (0.1.15); Windows/Electron runtime UNVERIFIED |
 | UI-008 | P0 / 01 | Описи елементів меню після 3 с наведення мишки | IMPLEMENTED | `has-tooltip` CSS (transition-delay 3s на hover, миттєво на focus) + `data-tooltip` у пунктів меню/кнопок; Vitest перевіряє атрибути й наявність 3s-delay правила; візуально на Windows ще не підтверджено |
+| DUR-001 | P0 / 06 | Стан безпеки (ризики, захисні ордери, лімітні ордери, режим комісій) пишеться атомарно з fsync до rename | TESTED | `backend/app/durable_io.py` (`atomic_write_text`: fsync файлу до `os.replace`, fsync каталогу на POSIX); застосовано в `risk.py`, `protective.py`, `limit_orders.py`, `fee_settings.py`; `backend/tests/test_durable_io.py` (6 тестів, 3 з них падають на старому коді). Відновлення після реального відключення живлення НЕ відтворено; Windows-поведінка fsync каталогу не перевірена (UNVERIFIED) |
 
 Підсумок нижче генерується та перевіряється `scripts/check_requirements.py`; не редагуйте його вручну.
 
 <!-- generated-requirements-summary:start -->
-**Згенеровано перевіркою:** 103 унікальних ID. IMPLEMENTED 16; TESTED 51; IN_PROGRESS 15; NOT_STARTED 0; DEFERRED 17; BLOCKED 2; VERIFIED 2.
+**Згенеровано перевіркою:** 104 унікальних ID. IMPLEMENTED 16; TESTED 52; IN_PROGRESS 15; NOT_STARTED 0; DEFERRED 17; BLOCKED 2; VERIFIED 2.
 <!-- generated-requirements-summary:end -->

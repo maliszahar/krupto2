@@ -1,5 +1,14 @@
 # Поточний стан проєкту
 
+## Незарелізовано: DUR-001 — атомарний fsync-запис стану безпеки (після 0.2.72)
+
+- Версію не піднімано (`package.json` лишається 0.2.72): зміна ще не пройшла реліз-процедуру.
+- Новий модуль `backend/app/durable_io.py` (`atomic_write_text`): запис у тимчасовий файл, `fsync` файлу, `os.replace`, `fsync` каталогу на POSIX.
+- Застосовано до `risk.json`, `protective.json`, лімітних ордерів та `fee_settings.json`. Раніше без fsync: після відключення живлення могли втратитися аварійні перемикачі.
+- Не змінено: `paper_cycle.json` (уже з fsync), SQLite-Ledger (WAL + synchronous FULL), історія/маніфести Parquet, `resources.py`, `main.py` (запис конфігів) — див. KNOWN_ISSUES.
+- Перевірки: Python **730** (724 старих + 6 нових), Vitest 140, Node 36, typecheck і build — OK на Linux sandbox. Нові тести падають на старому коді (3/6), тож вони ловлять регресію.
+- Не перевірено: реальне відключення живлення, поведінка fsync каталогу на Windows.
+
 
 
 

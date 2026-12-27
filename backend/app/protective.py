@@ -16,12 +16,12 @@ checked against the Stage 06 risk-per-trade limit by the API layer.
 from __future__ import annotations
 
 import json
-import os
 import threading
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
+from .durable_io import atomic_write_text
 
 STOP_LOSS = "STOP_LOSS"
 TAKE_PROFIT = "TAKE_PROFIT"
@@ -112,10 +112,7 @@ class ProtectiveStore:
                 for order in sorted(orders.values(), key=lambda item: item.symbol)
             ],
         }
-        self._path.parent.mkdir(parents=True, exist_ok=True)
-        tmp_path = self._path.with_suffix(".json.tmp")
-        tmp_path.write_text(json.dumps(payload, indent=2, sort_keys=True), encoding="utf-8")
-        os.replace(tmp_path, self._path)
+        atomic_write_text(self._path, json.dumps(payload, indent=2, sort_keys=True))
 
     def list_orders(self) -> tuple[ProtectiveOrder, ...]:
         with self._lock:

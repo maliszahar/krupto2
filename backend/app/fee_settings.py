@@ -10,10 +10,10 @@ in the traded asset (engine semantics) and the trade payload says so.
 from __future__ import annotations
 
 import json
-import os
 import threading
 from dataclasses import dataclass, replace
 from pathlib import Path
+from .durable_io import atomic_write_text
 
 USDT = "USDT"
 BNB = "BNB"
@@ -60,10 +60,5 @@ class FeeSettingsStore:
     def set_mode(self, mode: str) -> FeeSettings:
         settings = FeeSettings(mode=mode)  # валідація в dataclass
         with self._lock:
-            self._path.parent.mkdir(parents=True, exist_ok=True)
-            tmp_path = self._path.with_suffix(".json.tmp")
-            tmp_path.write_text(
-                json.dumps({"mode": settings.mode}, indent=2, sort_keys=True),
-                encoding="utf-8")
-            os.replace(tmp_path, self._path)
+            atomic_write_text(self._path, json.dumps({"mode": settings.mode}, indent=2, sort_keys=True))
             return replace(settings)
