@@ -932,6 +932,8 @@ def test_universe_discovers_all_trading_usdt_pairs_and_excludes_leverage():
         _exchange_row("HALTUSDT", "HALT", status="BREAK"),
         _exchange_row("USDPAIR", "USDPAIR", quote="USD"),
         _exchange_row("NONSPOTUSDT", "NONSPOT", spot=False),
+        # 0.2.67: SNDKBUSDT прибрано з універсу за проханням користувача.
+        _exchange_row("SNDKBUSDT", "SNDKB"),
     ]
 
     async def run():
@@ -1148,6 +1150,9 @@ def test_universe_tickers_filters_usdt_skips_broken_and_caches():
                  "quoteVolume": "999"},
                 {"symbol": "BROKENUSDT", "lastPrice": "oops", "priceChangePercent": "1",
                  "quoteVolume": "1"},
+                # 0.2.67: виключена пара не потрапляє і в тікери сканера.
+                {"symbol": "SNDKBUSDT", "lastPrice": "10", "priceChangePercent": "1",
+                 "quoteVolume": "777"},
             ])
 
     async def run():

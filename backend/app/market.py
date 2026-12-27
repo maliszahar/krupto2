@@ -16,6 +16,11 @@ BASE_URL = "https://api.binance.com"
 # Featured five keep the dashboard polling snapshot small; any other
 # USDT pair (Stage 07 universe) is reachable per-symbol on demand.
 SYMBOLS = ("BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT")
+# 0.2.67 (за проханням користувача): пара прибрана з універсу застосунку —
+# у неї немає спот-історії/Parquet, тож датасет і самоперевірка вічно
+# попереджали про неї дарма. Список порожній за замовчуванням не буде:
+# сюди додаються лише пари, які користувач явно попросив прибрати.
+EXCLUDED_UNIVERSE_SYMBOLS = frozenset({"SNDKBUSDT"})
 _USDT_PAIR_PATTERN = re.compile(r"^[A-Z0-9]{2,20}USDT$")
 
 
@@ -685,7 +690,8 @@ class BinancePublicClient:
                 continue
             if base.endswith(("UP", "DOWN", "BULL", "BEAR")):
                 continue
-            if isinstance(symbol, str) and is_usdt_pair(symbol):
+            if isinstance(symbol, str) and is_usdt_pair(symbol) \
+                    and symbol not in EXCLUDED_UNIVERSE_SYMBOLS:
                 symbols.append(symbol)
         return tuple(sorted(symbols))
 
@@ -832,7 +838,8 @@ class MarketService:
                 if not isinstance(item, dict):
                     continue
                 symbol = item.get("symbol")
-                if not isinstance(symbol, str) or not is_usdt_pair(symbol):
+                if not isinstance(symbol, str) or not is_usdt_pair(symbol) \
+                        or symbol in EXCLUDED_UNIVERSE_SYMBOLS:
                     continue
                 try:
                     float(item["lastPrice"])
