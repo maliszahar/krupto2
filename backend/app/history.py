@@ -95,6 +95,8 @@ class HistoryStore:
         # не перечитують незмінні файли цілком кожні 30 с; індексів у RAM
         # тримаємо щонайбільше _MAX_INDEXES (витіснення найстаршого).
         self._sha_cache: dict[tuple[str, int, int], str] = {}
+        # DIAG-001i: окремий лок кешу хешів — status() хешує без _lock.
+        self._sha_lock = threading.Lock()
         # DIAG-001h: знімок files маніфесту за (size, mtime_ns) файла —
         # file_sha256 кличе його на кожну серію в parquet-статусі.
         self._manifest_cache_key: tuple[int, int] | None = None
@@ -461,8 +463,9 @@ class HistoryStore:
         # перехешовував сотні файлів (586 МБ) і тримав lock історії.
         if file_stat is not None:
             _key = (str(path), file_stat.st_size, file_stat.st_mtime_ns)
-            self._sha_cache = {k: v for k, v in self._sha_cache.items() if k[0] != _key[0]}
-            self._sha_cache[_key] = digest
+            with self._sha_lock:
+                self._sha_cache = {k: v for k, v in self._sha_cache.items() if k[0] != _key[0]}
+                self._sha_cache[_key] = digest
 
     # -- queries -------------------------------------------------------------
 
@@ -575,21 +578,40 @@ class HistoryStore:
         return files
 
     def _sha256_of(self, path: Path) -> str | None:
-        """Кешований SHA-256 (AUD-11): перерахунок лише коли size/mtime змінились."""
-        if not path.exists():
-            return None
-        stat = path.stat()
-        cache_key = (str(path), stat.st_size, stat.st_mtime_ns)
-        cached = self._sha_cache.get(cache_key)
-        if cached is not None:
-            return cached
-        digest = hashlib.sha256()
-        with path.open("rb") as handle:
-            for chunk in iter(lambda: handle.read(65536), b""):
-                digest.update(chunk)
-        result = digest.hexdigest()
-        self._sha_cache = {k: v for k, v in self._sha_cache.items() if k[0] != cache_key[0]}
-        self._sha_cache[cache_key] = result
+        """Кешований SHA-256 (AUD-11): перерахунок лише коли size/mtime змінились.
+
+        DIAG-001i: викликачі можуть не тримати _lock (status) — кеш під
+        окремим _sha_lock, а хешування поза ним. Якщо файл змінився під
+        час читання, digest не кешується під старий stat (повторна
+        спроба — чесний новий stat)."""
+        for _attempt in range(2):
+            try:
+                stat = path.stat()
+            except OSError:
+                return None
+            cache_key = (str(path), stat.st_size, stat.st_mtime_ns)
+            with self._sha_lock:
+                cached = self._sha_cache.get(cache_key)
+            if cached is not None:
+                return cached
+            digest = hashlib.sha256()
+            try:
+                with path.open("rb") as handle:
+                    for chunk in iter(lambda: handle.read(65536), b""):
+                        digest.update(chunk)
+            except OSError:
+                return None
+            result = digest.hexdigest()
+            try:
+                stat_after = path.stat()
+            except OSError:
+                return result
+            if (stat_after.st_size, stat_after.st_mtime_ns) != (stat.st_size, stat.st_mtime_ns):
+                continue  # файл змінився під час читання — перечитати свіжий
+            with self._sha_lock:
+                self._sha_cache = {k: v for k, v in self._sha_cache.items() if k[0] != cache_key[0]}
+                self._sha_cache[cache_key] = result
+            return result
         return result
 
     def candle_count(self, symbol: str, interval: str) -> int:
@@ -622,93 +644,111 @@ class HistoryStore:
             return int(gaps[0]) if gaps else None
 
     def status(self) -> dict:
+        # DIAG-001i: знімок маніфесту — під локом, хешування файлів — БЕЗ
+        # лока. Раніше перший статус після рестарту тримав _lock на весь
+        # час хешування історії (legacy без пінів — усі файли), і запис
+        # свічок графіка чекав за ним до таймауту оболонки (30 с), хоча
+        # Binance відповідав за частки секунди. Піни дописуються у свіжий
+        # маніфест лише якщо запис не змінився за час звірки.
         with self._lock:
             try:
                 manifest = self._load_manifest()
             except HistoryError as exc:
                 self.last_error = str(exc)
                 raise
-            entries = []
-            total_candles = 0
-            total_bytes = 0
-            all_checksums_ok = True
-            manifest_dirty = False  # DIAG-001h: дописали mtime_ns піни
             featured_keys = [(symbol, interval) for symbol in SYMBOLS for interval in INTERVALS_MS]
             extra_keys = sorted({
                 (str(entry.get("symbol")), str(entry.get("interval")))
                 for entry in manifest["files"].values()
             } - set(featured_keys))
+            snapshot = []
             for symbol, interval in featured_keys + extra_keys:
-                key = f"{symbol}_{interval}"
-                entry = manifest["files"].get(key)
-                path = self._file_for(symbol, interval)
-                if entry is None:
-                    entries.append({
-                        "symbol": symbol, "interval": interval, "candles": 0,
-                        "first_open_time_ms": None, "last_open_time_ms": None,
-                        "gaps_total": 0, "gaps": [], "conflicts": 0,
-                        "bytes": 0, "sha256": None, "checksum_ok": True,
-                    })
-                    continue
-                # 0.2.29: кешований SHA-256 за (size, mtime) — статус не
-                # перечитує всі файли історії при кожному виклику.
-                # DIAG-001h: збіг точного піна (bytes + mtime_ns із
-                # маніфесту) — без читання файла взагалі (переживає
-                # рестарт процесу); після успішної повної звірки хешем
-                # записуємо пін у маніфест для наступних разів.
-                try:
-                    _stat = path.stat()
-                except OSError:
-                    _stat = None
-                if _stat is not None and entry.get("mtime_ns") == _stat.st_mtime_ns \
-                        and int(entry.get("bytes", -1)) == _stat.st_size:
-                    checksum_ok = True
-                else:
-                    checksum_ok = self._sha256_of(path) == entry.get("sha256")
-                    if checksum_ok and _stat is not None:
-                        entry["mtime_ns"] = _stat.st_mtime_ns
-                        entry["bytes"] = _stat.st_size
-                        manifest_dirty = True
-                all_checksums_ok = all_checksums_ok and checksum_ok
-                total_candles += int(entry.get("candles", 0))
-                total_bytes += int(entry.get("bytes", 0))
+                entry = manifest["files"].get(f"{symbol}_{interval}")
+                snapshot.append((
+                    symbol, interval,
+                    dict(entry) if isinstance(entry, dict) else entry,
+                    self._file_for(symbol, interval),
+                ))
+        entries = []
+        total_candles = 0
+        total_bytes = 0
+        all_checksums_ok = True
+        verified_pins = []
+        for symbol, interval, entry, path in snapshot:
+            if entry is None:
                 entries.append({
-                    "symbol": symbol, "interval": interval,
-                    "candles": int(entry.get("candles", 0)),
-                    "first_open_time_ms": entry.get("first_open_time_ms"),
-                    "last_open_time_ms": entry.get("last_open_time_ms"),
-                    "gaps_total": int(entry.get("gaps_total", 0)),
-                    "gaps": list(entry.get("gaps", []))[:MAX_STORED_GAPS],
-                    "conflicts": int(entry.get("conflicts", 0)),
-                    "bytes": int(entry.get("bytes", 0)),
-                    "sha256": entry.get("sha256"),
-                    "checksum_ok": checksum_ok,
+                    "symbol": symbol, "interval": interval, "candles": 0,
+                    "first_open_time_ms": None, "last_open_time_ms": None,
+                    "gaps_total": 0, "gaps": [], "conflicts": 0,
+                    "bytes": 0, "sha256": None, "checksum_ok": True,
                 })
-            if self.last_error is None and not all_checksums_ok:
-                self.last_error = "Контрольна сума файлу історії не збігається з маніфестом."
-            # STOR-001 (0.4.0): резерв/бюджет — числа для панелі й самоперевірки.
-            free_bytes = self.free_bytes()
-            reserve_ok = None if free_bytes is None else free_bytes >= self._min_free_bytes
-            budget_used_pct = (
-                round(total_bytes / self._disk_limit_bytes * 100, 1)
-                if self._disk_limit_bytes else None)
-            if manifest_dirty:
-                # DIAG-001h: один запис маніфесту з усіма новими пінами;
-                # невдача не ламає статус (наступний виклик перехешує).
-                try:
-                    self._save_manifest(manifest)
-                except OSError:
-                    pass
-            return {
-                "entries": entries,
-                "total_candles": total_candles,
-                "total_bytes": total_bytes,
-                "disk_limit_bytes": self._disk_limit_bytes,
-                "min_free_bytes": self._min_free_bytes,
-                "free_bytes": free_bytes,
-                "reserve_ok": reserve_ok,
-                "budget_used_pct": budget_used_pct,
-                "all_checksums_ok": all_checksums_ok,
-                "supported_intervals": sorted(INTERVALS_MS),
-                "last_error": self.last_error,
-            }
+                continue
+            # 0.2.29/DIAG-001h: кеш за (size, mtime) або точний пін із
+            # маніфесту — без читання файла; після повної звірки хешем
+            # записуємо пін для наступних рестартів.
+            try:
+                _stat = path.stat()
+            except OSError:
+                _stat = None
+            if _stat is not None and entry.get("mtime_ns") == _stat.st_mtime_ns \
+                    and int(entry.get("bytes", -1)) == _stat.st_size:
+                checksum_ok = True
+            else:
+                checksum_ok = self._sha256_of(path) == entry.get("sha256")
+                if checksum_ok and _stat is not None:
+                    verified_pins.append((
+                        f"{symbol}_{interval}", _stat.st_mtime_ns,
+                        _stat.st_size, entry.get("sha256")))
+            all_checksums_ok = all_checksums_ok and checksum_ok
+            total_candles += int(entry.get("candles", 0))
+            total_bytes += int(entry.get("bytes", 0))
+            entries.append({
+                "symbol": symbol, "interval": interval,
+                "candles": int(entry.get("candles", 0)),
+                "first_open_time_ms": entry.get("first_open_time_ms"),
+                "last_open_time_ms": entry.get("last_open_time_ms"),
+                "gaps_total": int(entry.get("gaps_total", 0)),
+                "gaps": list(entry.get("gaps", []))[:MAX_STORED_GAPS],
+                "conflicts": int(entry.get("conflicts", 0)),
+                "bytes": int(entry.get("bytes", 0)),
+                "sha256": entry.get("sha256"),
+                "checksum_ok": checksum_ok,
+            })
+        if self.last_error is None and not all_checksums_ok:
+            self.last_error = "Контрольна сума файлу історії не збігається з маніфестом."
+        if verified_pins:
+            with self._lock:
+                current = self._load_manifest()
+                changed = False
+                for key, mtime_ns, size, sha in verified_pins:
+                    cur = current["files"].get(key)
+                    if cur is not None and cur.get("sha256") == sha \
+                            and (cur.get("mtime_ns") != mtime_ns
+                                 or int(cur.get("bytes", -1)) != size):
+                        cur["mtime_ns"] = mtime_ns
+                        cur["bytes"] = size
+                        changed = True
+                if changed:
+                    try:
+                        self._save_manifest(current)
+                    except OSError:
+                        pass
+        # STOR-001 (0.4.0): резерв/бюджет — числа для панелі й самоперевірки.
+        free_bytes = self.free_bytes()
+        reserve_ok = None if free_bytes is None else free_bytes >= self._min_free_bytes
+        budget_used_pct = (
+            round(total_bytes / self._disk_limit_bytes * 100, 1)
+            if self._disk_limit_bytes else None)
+        return {
+            "entries": entries,
+            "total_candles": total_candles,
+            "total_bytes": total_bytes,
+            "disk_limit_bytes": self._disk_limit_bytes,
+            "min_free_bytes": self._min_free_bytes,
+            "free_bytes": free_bytes,
+            "reserve_ok": reserve_ok,
+            "budget_used_pct": budget_used_pct,
+            "all_checksums_ok": all_checksums_ok,
+            "supported_intervals": sorted(INTERVALS_MS),
+            "last_error": self.last_error,
+        }

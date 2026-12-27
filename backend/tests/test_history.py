@@ -209,3 +209,56 @@ def test_status_mtime_pin_survives_restart_without_rehash(tmp_path, monkeypatch)
     # file_sha256 так само йде через пін.
     assert fresh.file_sha256("BTCUSDT", "1m") == manifest_after["files"]["BTCUSDT_1m"]["sha256"]
     assert reads["count"] == 0
+
+
+def test_status_hashing_does_not_block_appends(tmp_path, monkeypatch):
+    # DIAG-001i: status() хешує файли БЕЗ лока історії — append свічок
+    # графіка не чекає на повну хеш-звірку (раніше тримав _lock, і
+    # відповідь свічок зривала 30-с таймаут оболонки на старті).
+    import threading
+    import time as _time
+
+    store = HistoryStore(tmp_path)
+    store.append_candles("BTCUSDT", "1m", [_candle(BASE)], received_at=RECEIVED)
+    # Legacy без піна: статус мусить хешувати файл сам.
+    manifest_path = tmp_path / "history" / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    del manifest["files"]["BTCUSDT_1m"]["mtime_ns"]
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+    original = HistoryStore._sha256_of
+    slept = {"done": False}
+
+    def slow(self, path):
+        if path.name == "BTCUSDT_1m.jsonl" and not slept["done"]:
+            slept["done"] = True
+            _time.sleep(1.5)
+        return original(self, path)
+
+    monkeypatch.setattr(HistoryStore, "_sha256_of", slow)
+    reopened = HistoryStore(tmp_path)
+    result = {}
+
+    def run_status():
+        result["status"] = reopened.status()
+
+    thread = threading.Thread(target=run_status)
+    thread.start()
+    _time.sleep(0.3)  # статус уже всередині повільного хешу
+    started = _time.monotonic()
+    reopened.append_candles("BTCUSDT", "1m", [_candle(BASE + STEP)], received_at=RECEIVED)
+    append_elapsed = _time.monotonic() - started
+    thread.join(timeout=10)
+    assert not thread.is_alive()
+    assert slept["done"] is True
+    assert append_elapsed < 1.0  # append НЕ чекав на хешування статусу
+    entry = next(
+        e for e in result["status"]["entries"]
+        if e["symbol"] == "BTCUSDT" and e["interval"] == "1m"
+    )
+    # Знімок статусу — до append (1 свічка); checksum_ok тут не assert'имо:
+    # файл змінився під час звірки, тож хеш очікувано не збігся зі знімком.
+    assert entry["candles"] == 1
+    # Append встиг у manifest під час звірки: пін зі знімка не застосовано
+    # поверх нового запису, а нова свічка в історії є.
+    assert reopened.watermark("BTCUSDT", "1m") == BASE + STEP

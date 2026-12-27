@@ -256,7 +256,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         await service.client.close()
 
 
-app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.2.78", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.2.79", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
 logger = logging.getLogger(__name__)
 
@@ -1291,9 +1291,12 @@ async def market_scanner(period: str = Query("7d"), refresh: bool = False):
 async def candles(symbol: str, interval: str = Query("1m"), limit: int = Query(100, ge=10, le=500)):
     try:
         snapshot = await service.client._get_candle_snapshot(symbol.upper(), interval, limit)
-        # 0.2.29: запис закритих свічок графіка — у потоці (лок історії
-        # під час автоматики не повинен тримати відповідь ринку).
-        await asyncio.to_thread(_persist_chart_candles, symbol.upper(), interval, snapshot.get("candles") or [])
+        # DIAG-001i: запис закритих свічок — фоном, відповідь НЕ чекає на
+        # лок історії. Раніше await у потоці: поки перший статус/selfcheck
+        # хешував історію під локом, запис чекав, і графік висів на
+        # «Завантажуємо свічки» до 30-с таймауту оболонки, хоча Binance
+        # відповідав за ~0,4 с. Persist лишається best-effort.
+        _schedule_chart_persist(symbol.upper(), interval, snapshot.get("candles") or [])
         return {
             "symbol": symbol.upper(),
             "interval": interval,
@@ -3578,6 +3581,32 @@ async def _limit_background_loop() -> None:
 
 
 # --- Історія свічок: API (Stage 07, крок 1) ---
+
+# DIAG-001i: фонові записи свічок графіка з coalescing за серією —
+# поки один запис чекає лок історії, наступні поллінги графіка (15 с)
+# не плодять черги дублікатів: свіжий знімок кожен поллінг перекриває
+# попередній, тож пропущене підхопить наступний вхід.
+_chart_persist_pending: set[tuple[str, str]] = set()
+_chart_persist_tasks: set[asyncio.Task] = set()
+
+
+def _schedule_chart_persist(symbol: str, interval: str, candles) -> None:
+    if not candles:
+        return
+    key = (symbol, interval)
+    if key in _chart_persist_pending:
+        return
+    _chart_persist_pending.add(key)
+    task = asyncio.create_task(
+        asyncio.to_thread(_persist_chart_candles, symbol, interval, candles))
+
+    def _done(done_task: asyncio.Task, _key=key) -> None:
+        _chart_persist_pending.discard(_key)
+        _chart_persist_tasks.discard(done_task)
+
+    _chart_persist_tasks.add(task)
+    task.add_done_callback(_done)
+
 
 def _persist_chart_candles(symbol: str, interval: str, candles) -> None:
     """Best-effort capture of closed chart candles into the history store.

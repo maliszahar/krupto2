@@ -225,9 +225,17 @@ def test_chart_candles_persist_closed_ones(history_client, monkeypatch):
     monkeypatch.setattr(main_module.service.client, "_get_candle_snapshot", fake_snapshot_client)
     (response,) = call([("GET", "/api/market/candles/BTCUSDT?interval=1m&limit=100", {"headers": AUTH})])
     assert response.status_code == 200, response.text
-    (status,) = call([("GET", "/api/history/status", {"headers": AUTH})])
-    entry = next(item for item in status.json()["entries"]
-                 if item["symbol"] == "BTCUSDT" and item["interval"] == "1m")
+    # DIAG-001i: запис свічок графіка — фоновий (відповідь не чекає лок
+    # історії); чекаємо, доки фонова задача допише, з дедлайном.
+    entry = None
+    deadline = time.monotonic() + 5.0
+    while time.monotonic() < deadline:
+        (status,) = call([("GET", "/api/history/status", {"headers": AUTH})])
+        entry = next(item for item in status.json()["entries"]
+                     if item["symbol"] == "BTCUSDT" and item["interval"] == "1m")
+        if entry["candles"] == 1:
+            break
+        time.sleep(0.05)
     assert entry["candles"] == 1  # лише закрита свічка
 
 
