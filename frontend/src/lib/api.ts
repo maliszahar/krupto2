@@ -790,11 +790,25 @@ export type ModelArenaRow = {
   return_profit_factor?: number | null;
   confidence_level?: ConfidenceLevel | null;
   by_interval?: Record<string, { scored: number; accuracy_pct: number | null }>;
+  // DIAG-001q (0.2.87): глобальне лідерство за монетами + загальний чемпіон.
+  global_score?: number | null; global_rank?: number | null;
+  global_first_places?: number | null; global_top3?: number | null;
+  global_top5?: number | null; global_top10?: number | null;
+  global_coins?: number | null; global_avg_rank?: number | null;
+  global_mean_accuracy_pct?: number | null;
+  global_stability?: number | null; global_stability_cv?: number | null;
+  champion_score?: number | null; champion_rank?: number | null;
+  first_place_coins?: {symbol: string; interval: string | null; horizon_bars: number; accuracy_pct: number; lower95: number}[];
 };
 export type ModelArenaReport = {
   models: ModelArenaRow[];
   leaders?: string[];
   joint_ready?: boolean;
+  // DIAG-001q (0.2.87): підсумок глобального порівняння за монетами.
+  global_summary?: {
+    ready: boolean; common_coins: number; insufficient_coins: string[];
+    min_scored: number; leaders: string[]; champion_leaders: string[];
+  };
   generated_at?: string;
 };
 // DIAG-001k (0.2.82): матриця «модель × монета».

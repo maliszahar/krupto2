@@ -49,7 +49,7 @@ from .fee_settings import FeeSettingsError, FeeSettingsStore
 from .history import INTERVALS_MS as HISTORY_INTERVALS_MS
 from .history import HistoryError, HistoryStore
 from .backtest import BacktestError, evaluate_parquet_backtest, evaluate_parquet_backtest_model
-from .coin_stats import build_coin_statistics
+from .coin_stats import attach_champion_scores, build_coin_statistics, global_coin_leaderboard
 from .stats_math import wilson_ci95_pct
 from .paper_cycle import (PaperCycleError, PaperCycleStore, build_funnel,
                             decide_action, hold_reason)
@@ -257,7 +257,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         await service.client.close()
 
 
-app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.2.86", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.2.87", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
 logger = logging.getLogger(__name__)
 
@@ -4543,14 +4543,46 @@ async def predictions_arena():
                     "scored": scored_i,
                     "accuracy_pct": round(100.0 * correct_i / scored_i, 2) if scored_i else None,
                 }
+    # DIAG-001q (0.2.87): глобальне лідерство за монетами (спільний набір
+    # монет, ранг за Wilson LB) + загальний чемпіон (50% pooled точність
+    # за LB + 50% глобальний бал). Обидва рейтинги лишаються окремо.
+    global_board = global_coin_leaderboard(
+        joint.get("cells", []) if joint.get("ready") else [],
+        [row["strategy"] for row in rows])
+    global_models = global_board.get("models", {})
+    global_ready = bool(global_board.get("ready"))
+    for row in rows:
+        entry = global_models.get(row["strategy"], {})
+        row["global_score"] = entry.get("global_score") if global_ready else None
+        row["global_rank"] = entry.get("global_rank") if global_ready else None
+        row["global_first_places"] = entry.get("first_places") if global_ready else None
+        row["global_top3"] = entry.get("top3") if global_ready else None
+        row["global_top5"] = entry.get("top5") if global_ready else None
+        row["global_top10"] = entry.get("top10") if global_ready else None
+        row["global_coins"] = entry.get("coins_compared") if global_ready else None
+        row["global_avg_rank"] = entry.get("avg_rank") if global_ready else None
+        row["global_mean_accuracy_pct"] = entry.get("mean_accuracy_pct") if global_ready else None
+        row["global_stability"] = entry.get("stability") if global_ready else None
+        row["global_stability_cv"] = entry.get("stability_cv") if global_ready else None
+        row["first_place_coins"] = entry.get("first_place_coins", []) if global_ready else []
+    attach_champion_scores(rows, global_models if global_ready else {})
     rows.sort(key=lambda row: (
         row["accuracy_pct"] is None,
         -(row["accuracy_pct"] or 0.0),
         -row["scored"],
         row["strategy"],
     ))
+    champion_leaders = [row["strategy"] for row in rows if row.get("champion_rank") == 1]
     return {"models": rows, "leaders": _arena_leaders(rows),
             "joint_ready": bool(joint.get("ready")),
+            "global_summary": {
+                "ready": global_ready,
+                "common_coins": global_board.get("common_coins", 0),
+                "insufficient_coins": global_board.get("insufficient_coins", []),
+                "min_scored": global_board.get("min_scored", 100),
+                "leaders": global_board.get("leaders", []) if global_ready else [],
+                "champion_leaders": champion_leaders,
+            },
             "generated_at": datetime.now(timezone.utc).isoformat()}
 
 

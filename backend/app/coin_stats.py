@@ -10,6 +10,7 @@ any source simply do not appear.
 """
 from __future__ import annotations
 
+import math
 from datetime import datetime, timezone
 from typing import Any
 
@@ -189,3 +190,203 @@ def build_coin_statistics(*, history_status: dict, parquet_status: dict,
         "invalid_lines": invalid_lines or {},
         "generated_at": datetime.now(timezone.utc).isoformat(),
     }
+
+
+# DIAG-001q (0.2.87): ваги глобального рейтингу «лідер за монетами» —
+# задано користувачем: перші місця 30%, TOP-3 25%, TOP-10 15%,
+# середнє місце 15%, стабільність 15%. Показники вкладені (1 місце
+# входить у TOP-3/TOP-10) навмисно: вага відображає престижність
+# місця, а середнє місце + стабільність врівноважують кілька випадкових
+# перемог на поодиноких монетах.
+GLOBAL_RATING_WEIGHTS = {"first_places": 0.30, "top3": 0.25, "top10": 0.15,
+                         "average_rank": 0.15, "stability": 0.15}
+
+
+def _minmax_norm(value, values, invert: bool = False):
+    """Мінімакс-нормалізація значення в [0, 1] за рядом моделей.
+
+    Однакові значення в усіх (max == min) → нейтральні 0.5: різниці не
+    вигадуємо. None у вході → None на виході."""
+    if value is None:
+        return None
+    present = [v for v in values if v is not None]
+    if not present:
+        return None
+    low, high = min(present), max(present)
+    if high == low:
+        return 0.5
+    norm = (float(value) - low) / (high - low)
+    return 1.0 - norm if invert else norm
+
+
+def global_coin_leaderboard(cells, strategies, min_scored: int = 100) -> dict:
+    """Глобальне лідерство моделей за монетами (DIAG-001q, 0.2.87).
+
+    Чесне порівняння: для кожної монети вибирається ОДНА когорта
+    (інтервал × горизонт), де ВСІ моделі мають ≥ min_scored перевірених
+    прогнозів, — когорта з найбільш збалансованою доказовою базою
+    (max за мінімальним scored серед моделей). Монети без такої когорти
+    — «недостатньо даних», окремим списком. Ранг моделі на монеті — за
+    нижньою межею Wilson 95% ДІ точності (статистично достовірна
+    перевага, а не сирий відсоток): нічия за межею — спільне місце.
+    Кількість прогнозів переваги не дає: кожна монета важить однаково,
+    середня точність — невзвешена середня по монетах. Глобальний бал —
+    зважена сума мінімакс-нормалізованих компонентів (ваги вище), де
+    менше середнє місце та вища стабільність дають вищий бал.
+    Стабільність — 1/(1+CV) точностей по монетах (CV = σ/μ)."""
+    strategies = [s for s in (strategies or []) if isinstance(s, str) and s]
+    strategy_set = set(strategies)
+    cohorts: dict = {}
+    symbols_seen: set[str] = set()
+    for cell in cells or []:
+        if not isinstance(cell, dict):
+            continue
+        symbol = cell.get("symbol")
+        strategy = cell.get("strategy")
+        if not isinstance(symbol, str) or not symbol or strategy not in strategy_set:
+            continue
+        symbols_seen.add(symbol)
+        scored = _positive_int(cell.get("scored"))
+        correct = min(_positive_int(cell.get("correct")), scored)
+        key = (symbol, cell.get("interval"), cell.get("horizon_bars"))
+        agg = cohorts.setdefault(key, {}).setdefault(strategy, [0, 0])
+        agg[0] += scored
+        agg[1] += correct
+    chosen: dict[str, tuple] = {}
+    for (symbol, interval, horizon), by_strategy in sorted(
+            cohorts.items(), key=lambda item: (item[0][0], str(item[0][1]),
+                                               _positive_int(item[0][2]))):
+        if any(s not in by_strategy or by_strategy[s][0] < min_scored
+               for s in strategy_set):
+            continue
+        balanced = (min(by_strategy[s][0] for s in strategies),
+                    sum(by_strategy[s][0] for s in strategies))
+        current = chosen.get(symbol)
+        if current is None or balanced > current[0]:
+            chosen[symbol] = (balanced, (interval, horizon), by_strategy)
+    common = sorted(chosen)
+    insufficient = sorted(symbols_seen - set(common))
+    ranks_by: dict[str, list] = {s: [] for s in strategies}
+    accuracy_by: dict[str, list] = {s: [] for s in strategies}
+    first_coins: dict[str, list] = {s: [] for s in strategies}
+    for symbol in common:
+        _balanced, (interval, horizon), by_strategy = chosen[symbol]
+        entries = []
+        for strategy in strategies:
+            scored, correct = by_strategy[strategy]
+            accuracy = 100.0 * correct / scored
+            ci = wilson_ci95_pct(correct, scored)
+            entries.append((strategy, accuracy, ci[0] if ci else 0.0))
+        for strategy, accuracy, lower in entries:
+            rank = 1 + sum(1 for _s, _a, other in entries if other > lower + 1e-9)
+            ranks_by[strategy].append(rank)
+            accuracy_by[strategy].append(accuracy)
+            if rank == 1:
+                first_coins[strategy].append({
+                    "symbol": symbol, "interval": interval,
+                    "horizon_bars": horizon,
+                    "accuracy_pct": round(accuracy, 2), "lower95": lower})
+    models: dict[str, dict] = {}
+    for strategy in strategies:
+        ranks = ranks_by[strategy]
+        accuracies = accuracy_by[strategy]
+        if accuracies:
+            mean_accuracy = sum(accuracies) / len(accuracies)
+            if len(accuracies) > 1 and mean_accuracy > 0:
+                variance = sum((a - mean_accuracy) ** 2 for a in accuracies) / len(accuracies)
+                stability_cv = math.sqrt(variance) / mean_accuracy
+            else:
+                stability_cv = 0.0
+            stability = 1.0 / (1.0 + stability_cv)
+        else:
+            mean_accuracy = stability_cv = stability = None
+        models[strategy] = {
+            "coins_compared": len(ranks),
+            "first_places": sum(1 for r in ranks if r == 1),
+            "top3": sum(1 for r in ranks if r <= 3),
+            "top5": sum(1 for r in ranks if r <= 5),
+            "top10": sum(1 for r in ranks if r <= 10),
+            "avg_rank": round(sum(ranks) / len(ranks), 3) if ranks else None,
+            "mean_accuracy_pct": (round(mean_accuracy, 2)
+                                  if mean_accuracy is not None else None),
+            "stability_cv": round(stability_cv, 4) if stability_cv is not None else None,
+            "stability": round(stability, 4) if stability is not None else None,
+            "first_place_coins": sorted(first_coins[strategy],
+                                        key=lambda c: c["symbol"]),
+            "global_score": None,
+            "global_rank": None,
+        }
+    leaders: list[str] = []
+    if common and strategies:
+        series = {
+            "first_places": [models[s]["first_places"] for s in strategies],
+            "top3": [models[s]["top3"] for s in strategies],
+            "top10": [models[s]["top10"] for s in strategies],
+            "avg_rank": [models[s]["avg_rank"] for s in strategies],
+            "stability": [models[s]["stability"] for s in strategies],
+        }
+        raw_scores = {}
+        for strategy in strategies:
+            entry = models[strategy]
+            norms = {
+                "first_places": _minmax_norm(entry["first_places"], series["first_places"]),
+                "top3": _minmax_norm(entry["top3"], series["top3"]),
+                "top10": _minmax_norm(entry["top10"], series["top10"]),
+                "average_rank": _minmax_norm(entry["avg_rank"], series["avg_rank"], invert=True),
+                "stability": _minmax_norm(entry["stability"], series["stability"]),
+            }
+            if any(v is None for v in norms.values()):
+                continue
+            raw_scores[strategy] = 100.0 * sum(
+                GLOBAL_RATING_WEIGHTS[name] * norms[name] for name in GLOBAL_RATING_WEIGHTS)
+        for strategy, score in raw_scores.items():
+            models[strategy]["global_score"] = round(score, 2)
+        present = [models[s]["global_score"] for s in raw_scores]
+        for strategy in raw_scores:
+            models[strategy]["global_rank"] = 1 + sum(
+                1 for v in present if v > models[strategy]["global_score"] + 1e-9)
+        if present:
+            best = max(present)
+            leaders = [s for s in strategies
+                       if models[s]["global_score"] is not None
+                       and abs(models[s]["global_score"] - best) <= 1e-9]
+    return {
+        "ready": bool(common),
+        "min_scored": min_scored,
+        "weights": dict(GLOBAL_RATING_WEIGHTS),
+        "common_coins": len(common),
+        "insufficient_coins": insufficient,
+        "models": models,
+        "leaders": leaders,
+    }
+
+
+def attach_champion_scores(rows, global_models) -> list:
+    """«Загальний чемпіон» (DIAG-001q): 50% нормалізованої нижньої межі
+    Wilson загальної (pooled) точності моделі + 50% глобального балу.
+    Обидва компоненти лишаються видимими окремо в інтерфейсі — чемпіон
+    їх не приховує, а лише поєднує. Мутує рядки арени на місці."""
+    lowers = {}
+    for row in rows or []:
+        strategy = row.get("strategy")
+        if not isinstance(strategy, str):
+            continue
+        ci = wilson_ci95_pct(_positive_int(row.get("correct")),
+                             _positive_int(row.get("scored")))
+        lowers[strategy] = ci[0] if ci else None
+    norms = {s: _minmax_norm(v, lowers.values()) for s, v in lowers.items()}
+    for row in rows or []:
+        strategy = row.get("strategy")
+        entry = (global_models or {}).get(strategy, {}) if isinstance(strategy, str) else {}
+        global_score = entry.get("global_score")
+        accuracy_norm = norms.get(strategy)
+        row["champion_score"] = (
+            round(50.0 * accuracy_norm + 0.5 * float(global_score), 2)
+            if accuracy_norm is not None and global_score is not None else None)
+        row["champion_rank"] = None
+    present = [r["champion_score"] for r in rows or [] if r.get("champion_score") is not None]
+    for row in rows or []:
+        if row.get("champion_score") is not None:
+            row["champion_rank"] = 1 + sum(
+                1 for v in present if v > row["champion_score"] + 1e-9)
+    return rows

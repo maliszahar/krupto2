@@ -76,6 +76,8 @@ const LONG_RUNNING_API_ROUTES = new Set([
   // журнали (кеш лічильників далі робить його миттєвим) — 30 с на цьому
   // шляху давали стіну тайм-аутів у живому логу 0.2.84.
   '/api/predictions/status',
+  // DIAG-001q (0.2.87): арена віддає ще й глобальний рейтинг із першими місцями.
+  '/api/predictions/arena',
 ]);
 function isLongRunningApiRoute(route) {
   return LONG_RUNNING_API_ROUTES.has(String(route).split('?')[0]);

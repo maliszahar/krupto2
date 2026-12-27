@@ -993,8 +993,8 @@ describe('0.1.62 topbar cleanup, sidebar settings/logs, auto dataset rebuild', (
     await act(async () => { logsButton.click(); });
     const area = container.querySelector<HTMLTextAreaElement>('.logs-text')!;
     expect(area).toBeTruthy();
-    expect(area.value).toContain('Версія: 0.2.86');
-    expect(container.querySelector('footer.footer')?.textContent).toContain('0.2.86'); // футер без застарілої 0.1.47
+    expect(area.value).toContain('Версія: 0.2.87');
+    expect(container.querySelector('footer.footer')?.textContent).toContain('0.2.87'); // футер без застарілої 0.1.47
     expect(area.value).toContain('Самоперевірка:');
     const copyButton = [...container.querySelectorAll<HTMLButtonElement>('button')]
       .find(button => button.textContent?.includes('Копіювати діагностику'))!;
@@ -2511,6 +2511,56 @@ describe('0.1.106 forecasts page (PRED-002 list)', () => {
     expect(container.textContent).toContain('★ найточніша');
     expect(container.textContent).toContain('Попереду AI2 · Orest (forest)');
     expect(container.textContent).toContain('85.27% (80.4–89.2%)');
+  });
+
+  it('switches arena to global leaderboard and lists first-place coins (DIAG-001q)', async () => {
+    localStorage.setItem('crypto-ai-scalper.workspace.v1', JSON.stringify({
+      symbol: 'BTCUSDT', interval: '1m', sidebarOpen: true, page: 'Битва AI',
+    }));
+    mockedApi.predictionsList.mockResolvedValue(listReport as never);
+    // Orest найточніший pooled, Genri — глобальний лідер за монетами.
+    const base = {predictions: 300, resolved: 300, scored: 300, correct: 180,
+      pending: 0, coins: 120, brier: 0.2, log_loss: 0.6};
+    mockedApi.predictionsArena.mockResolvedValue({
+      models: [
+        {...base, strategy: 'forest', model_version: 'forest-stdlib-v1', correct: 255,
+         accuracy_pct: 85.0, accuracy_ci95: [80.0, 89.0],
+         global_score: 40.0, global_rank: 3, global_first_places: 5, global_top3: 30,
+         global_top5: 45, global_top10: 80, global_coins: 120, global_avg_rank: 3.4,
+         global_mean_accuracy_pct: 55.1, global_stability: 0.8, global_stability_cv: 0.25,
+         champion_score: 62.0, champion_rank: 2, first_place_coins: []},
+        {...base, strategy: 'logistic', model_version: 'logistic-stdlib-v1', correct: 180,
+         accuracy_pct: 60.0, accuracy_ci95: [56.0, 64.0],
+         global_score: 92.5, global_rank: 1, global_first_places: 48, global_top3: 88,
+         global_top5: 105, global_top10: 118, global_coins: 120, global_avg_rank: 1.6,
+         global_mean_accuracy_pct: 58.4, global_stability: 0.93, global_stability_cv: 0.075,
+         champion_score: 71.3, champion_rank: 1,
+         first_place_coins: [{symbol: 'BTCUSDT', interval: '1m', horizon_bars: 5,
+                              accuracy_pct: 61.2, lower95: 55.1}]},
+      ],
+      leaders: ['forest'],
+      global_summary: {ready: true, common_coins: 120,
+                       insufficient_coins: ['THINUSDT'], min_scored: 100,
+                       leaders: ['logistic'], champion_leaders: ['logistic']},
+    } as never);
+    await renderApp();
+    expect(container.textContent).toContain('ГЛОБАЛЬНИЙ БАЛ');
+    expect(container.textContent).toContain('Перші місця за монетами');
+    expect(container.textContent).toContain('BTCUSDT (1m ×5, 61.2%)');
+    expect(container.textContent).toContain('Монети з недостатніми даними (1)');
+    expect(container.textContent).toContain('★ глобальний лідер');
+    const arenaRows = () => [...container.querySelectorAll('tbody tr')]
+      .filter(row => /AI[1-7] ·/.test(row.textContent ?? ''));
+    expect(arenaRows()[0].textContent).toContain('Orest'); // режим точності: pooled
+    const globalButton = [...container.querySelectorAll('button')]
+      .find(button => button.textContent === 'Глобальне лідерство');
+    expect(globalButton).toBeTruthy();
+    await act(async () => { globalButton?.click(); });
+    expect(arenaRows()[0].textContent).toContain('Genri'); // глобальне лідерство
+    const championButton = [...container.querySelectorAll('button')]
+      .find(button => button.textContent === 'Загальний чемпіон');
+    await act(async () => { championButton?.click(); });
+    expect(arenaRows()[0].textContent).toContain('Genri');
   });
 
   it('shows the model+coin matrix with best model by Wilson lower bound (DIAG-001k)', async () => {

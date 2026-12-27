@@ -50,6 +50,7 @@ test('candle HTTP operation budget is shorter than Electron IPC timeout', () => 
   assert.match(main, /Local backend response too large: route=\$\{route\}/);
   assert.match(main, /Local backend rejected route:/);
   assert.match(main, /'\/api\/predictions\/status'/);
+  assert.match(main, /'\/api\/predictions\/arena'/);
   // 0.2.69: SIG-001 скан топ-сигналів тренує моделі по монетах; 8 с IPC-тайм-ауту
   // рвав запит на машині користувача (лог 0.2.68) — маршрут довгий.
   assert.match(main, /'\/api\/signals\/top'/);

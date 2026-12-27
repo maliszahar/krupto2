@@ -9,7 +9,9 @@ import asyncio
 import pytest
 from httpx import ASGITransport, AsyncClient
 
-from backend.app.coin_stats import build_coin_statistics
+from backend.app.coin_stats import (
+    attach_champion_scores, build_coin_statistics, global_coin_leaderboard,
+)
 from backend.app.stats_math import (
     adjusted_ci95_pct, bonferroni_z, ci_excludes_pct, wilson_ci95_pct,
 )
@@ -374,3 +376,99 @@ def test_coin_row_extended_fields_and_confidence_levels():
     assert eth["accuracy_pct"] == 92.0
     assert eth["confidence_level"]["key"] == "insufficient"
     assert report["totals"]["flat_actual"] == 505
+
+
+def _cell(symbol, strategy, correct, scored, interval="1m", horizon=5):
+    return {"symbol": symbol, "strategy": strategy, "interval": interval,
+            "horizon_bars": horizon, "scored": scored, "correct": correct}
+
+
+def test_global_leaderboard_stable_model_beats_lucky_one():
+    # DIAG-001q (0.2.87): модель, що стабільно займає високі місця на
+    # багатьох монетах, має випереджати модель із однією щасливою перемогою.
+    cells = []
+    for i in range(10):
+        symbol = f"COIN{i}USDT"
+        cells.append(_cell(symbol, "stable", 60, 100))            # 60% всюди
+        cells.append(_cell(symbol, "lucky", 90 if i == 0 else 40, 100))
+    board = global_coin_leaderboard(cells, ["stable", "lucky"])
+    assert board["ready"] and board["common_coins"] == 10
+    stable, lucky = board["models"]["stable"], board["models"]["lucky"]
+    assert stable["first_places"] == 9 and lucky["first_places"] == 1
+    assert stable["top3"] == lucky["top3"] == 10
+    assert stable["avg_rank"] < lucky["avg_rank"]
+    assert stable["stability_cv"] == 0.0 and lucky["stability_cv"] > 0.2
+    assert stable["global_score"] > lucky["global_score"]
+    assert stable["global_rank"] == 1 and board["leaders"] == ["stable"]
+    assert len(stable["first_place_coins"]) == 9
+    assert all(c["symbol"] != "COIN0USDT" for c in stable["first_place_coins"])
+
+
+def test_global_leaderboard_ranks_by_wilson_lower_bound():
+    # Сира точність вища в малої вибірки (60/100=60% > 58%), але нижня
+    # межа Wilson вища у великої (580/1000) — ранг за статистикою, не за %.
+    cells = [
+        _cell("AAAUSDT", "small", 60, 100),
+        _cell("AAAUSDT", "big", 580, 1000),
+        _cell("BBBUSDT", "small", 55, 100),
+        _cell("BBBUSDT", "big", 55, 100),  # тотожні: спільне перше місце
+    ]
+    board = global_coin_leaderboard(cells, ["small", "big"])
+    assert board["models"]["big"]["first_places"] == 2
+    assert board["models"]["small"]["first_places"] == 1  # лише нічия BBB
+    aaa = [c for c in board["models"]["big"]["first_place_coins"]
+           if c["symbol"] == "AAAUSDT"]
+    assert aaa and aaa[0]["accuracy_pct"] == 58.0
+
+
+def test_global_leaderboard_excludes_insufficient_coins():
+    cells = [
+        _cell("OKUSDT", "a", 60, 200), _cell("OKUSDT", "b", 50, 200),
+        _cell("THINUSDT", "a", 90, 200), _cell("THINUSDT", "b", 9, 10),
+    ]
+    board = global_coin_leaderboard(cells, ["a", "b"])
+    assert board["common_coins"] == 1
+    assert board["insufficient_coins"] == ["THINUSDT"]
+    assert board["models"]["a"]["coins_compared"] == 1
+
+
+def test_global_leaderboard_picks_balanced_cohort_per_coin():
+    # Одна монета — один контекст: когорта з найбільшим мінімальним
+    # scored серед моделей (3m: 500/500), а не роз unbalanced 1m (100/1000).
+    cells = [
+        _cell("XYZUSDT", "a", 90, 100, interval="1m"),
+        _cell("XYZUSDT", "b", 400, 1000, interval="1m"),
+        _cell("XYZUSDT", "a", 300, 500, interval="3m"),
+        _cell("XYZUSDT", "b", 250, 500, interval="3m"),
+    ]
+    board = global_coin_leaderboard(cells, ["a", "b"])
+    firsts_a = board["models"]["a"]["first_place_coins"]
+    assert len(firsts_a) == 1 and firsts_a[0]["interval"] == "3m"
+
+
+def test_global_leaderboard_no_common_coins_is_honest_not_ready():
+    cells = [_cell("ONLYUSDT", "a", 60, 200)]
+    board = global_coin_leaderboard(cells, ["a", "b"])
+    assert board["ready"] is False and board["common_coins"] == 0
+    assert board["insufficient_coins"] == ["ONLYUSDT"]
+    assert board["models"]["a"]["global_score"] is None
+    assert board["models"]["b"]["mean_accuracy_pct"] is None
+
+
+def test_champion_score_blends_pooled_lb_and_global():
+    # a: найкраща pooled-точність, слабке глобальне лідерство;
+    # b: сильне глобальне лідерство, середня pooled; c: найгірша pooled.
+    rows = [
+        {"strategy": "a", "correct": 900, "scored": 1000},
+        {"strategy": "b", "correct": 600, "scored": 1000},
+        {"strategy": "c", "correct": 400, "scored": 1000},
+    ]
+    global_models = {"a": {"global_score": 0.0}, "b": {"global_score": 100.0},
+                     "c": {"global_score": 50.0}}
+    attach_champion_scores(rows, global_models)
+    by_strategy = {row["strategy"]: row for row in rows}
+    # Норми pooled LB: a=1, c=0, b між ними (~0.45) → чемпіон b (~72) > a (50) > c (25).
+    assert by_strategy["b"]["champion_rank"] == 1
+    assert by_strategy["a"]["champion_score"] == 50.0
+    assert by_strategy["c"]["champion_score"] == 25.0
+    assert by_strategy["b"]["champion_score"] > 60.0
