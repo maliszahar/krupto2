@@ -262,3 +262,39 @@ def test_status_hashing_does_not_block_appends(tmp_path, monkeypatch):
     # Append встиг у manifest під час звірки: пін зі знімка не застосовано
     # поверх нового запису, а нова свічка в історії є.
     assert reopened.watermark("BTCUSDT", "1m") == BASE + STEP
+
+
+def test_incremental_manifest_digest_matches_file_bytes(tmp_path):
+    """DIAG-001k: manifest sha/bytes — з інкрементного хешера індексу;
+    після кількох append'ів (і рестарту store) digest == SHA-256 файла,
+    а статус звіряється піном без перехешування."""
+    store = _store(tmp_path)
+    store.append_candles("BTCUSDT", "1m", [_candle(BASE), _candle(BASE + STEP)], received_at=RECEIVED)
+    later = datetime.fromtimestamp((BASE + 20 * STEP) / 1000, tz=timezone.utc)
+    store.append_candles("BTCUSDT", "1m", [_candle(BASE + 2 * STEP)], received_at=later)
+    # рестарт: новий інстанс — хешер стартує від фактичних байтів диска
+    reopened = _store(tmp_path)
+    reopened.append_candles("BTCUSDT", "1m", [_candle(BASE + 3 * STEP)], received_at=later)
+    raw = (tmp_path / "history" / "BTCUSDT_1m.jsonl").read_bytes()
+    manifest = json.loads((tmp_path / "history" / "manifest.json").read_text(encoding="utf-8"))
+    entry = manifest["files"]["BTCUSDT_1m"]
+    assert entry["bytes"] == len(raw)
+    assert entry["sha256"] == hashlib.sha256(raw).hexdigest()
+    status = reopened.status()
+    item = next(e for e in status["entries"] if e["symbol"] == "BTCUSDT" and e["interval"] == "1m")
+    assert item["candles"] == 4 and item["checksum_ok"] is True
+
+
+def test_conflicts_only_refresh_keeps_digest(tmp_path):
+    """DIAG-001k: пакет лише з конфліктом (без нових рядків) перераховує
+    маніфест із того самого інкрементного хешера — digest не змінюється."""
+    store = _store(tmp_path)
+    store.append_candles("BTCUSDT", "1m", [_candle(BASE)], received_at=RECEIVED)
+    report = store.append_candles("BTCUSDT", "1m", [_candle(BASE, close="101")], received_at=RECEIVED)
+    assert report.added == 0 and report.conflicts == 1
+    raw = (tmp_path / "history" / "BTCUSDT_1m.jsonl").read_bytes()
+    manifest = json.loads((tmp_path / "history" / "manifest.json").read_text(encoding="utf-8"))
+    entry = manifest["files"]["BTCUSDT_1m"]
+    assert entry["candles"] == 1 and entry["conflicts"] == 1
+    assert entry["bytes"] == len(raw)
+    assert entry["sha256"] == hashlib.sha256(raw).hexdigest()

@@ -290,3 +290,32 @@ def test_append_uses_disk_status_cache_without_rescan(tmp_path, monkeypatch):
     store4._status_cache_path.unlink(missing_ok=True)
     assert store4.status()["count"] == 4
     assert first["seq"] == 1
+
+
+def test_symbols_snapshot_matches_separate_reads(tmp_path):
+    """DIAG-001k: symbols_snapshot (runs/latest/invalid одним читанням)
+    тотожний трьом окремим методам."""
+    from backend.app.prediction_journal import build_backtest_record
+
+    store = PredictionJournalStore(tmp_path)
+    store.append(_record("BTCUSDT"))
+    store.append(_record("ETHUSDT"))
+    store.append(_record("BTCUSDT"))
+    store.append(build_backtest_record({
+        "symbol": "BTCUSDT", "interval": "1m", "strategy": "momentum_walkforward",
+        "model": "logistic", "horizon_bars": 5, "total_return_pct": -9.6,
+        "final_equity": 9039.82, "trades": 61, "wins": 24,
+    }, app_version="0.2.81"))
+    store.append(build_backtest_record({
+        "symbol": "BTCUSDT", "interval": "1m", "strategy": "momentum_walkforward",
+        "model": "logistic", "horizon_bars": 5, "total_return_pct": 11.3,
+        "final_equity": 11130.15, "trades": 63, "wins": 38,
+    }, app_version="0.2.81"))
+
+    runs, latest, invalid = store.symbols_snapshot()
+    assert runs == store.per_symbol_runs()
+    assert latest == store.latest_backtests_by_symbol()
+    assert invalid == store.status()["invalid_lines"] == 0
+    assert runs == {"BTCUSDT": 4, "ETHUSDT": 1}
+    assert latest["BTCUSDT"]["total_return_pct"] == 11.3
+    assert "ETHUSDT" not in latest

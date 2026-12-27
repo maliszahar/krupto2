@@ -256,7 +256,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         await service.client.close()
 
 
-app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.2.80", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.2.81", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
 logger = logging.getLogger(__name__)
 
@@ -4512,17 +4512,29 @@ async def coin_statistics():
 
     Composed live from the four stores' own aggregates; a coin appears
     only when some source actually holds data for it.
+
+    DIAG-001k: сховища збираються ПАРАЛЕЛЬНО (asyncio.gather), а журнал
+    експериментів віддає runs/latest/invalid одним читанням
+    (``symbols_snapshot``). Раніше шість послідовних очікувань на
+    холодному старті (хеш історії + сайдкар журналу прогнозів + три
+    читання журналу експериментів) сумувалися понад 30-с бюджет
+    оболонки — сторінка «Статистика монет» висіла на «Збираємо
+    статистику…».
     """
-    history_status = await asyncio.to_thread(_get_history_store().status)
-    parquet_status = await asyncio.to_thread(_get_parquet_store().status)
-    prediction_stats = await asyncio.to_thread(_get_prediction_log().per_symbol_stats)
-    journal_runs = await asyncio.to_thread(_get_prediction_journal().per_symbol_runs)
-    # STAT-001 (0.1.105): newest backtest summary per coin from the same journal.
-    last_backtests = await asyncio.to_thread(
-        _get_prediction_journal().latest_backtests_by_symbol)
+    prediction_log = _get_prediction_log()
+    prediction_journal = _get_prediction_journal()
+    (history_status, parquet_status, prediction_stats,
+     journal_snapshot, prediction_status) = await asyncio.gather(
+        asyncio.to_thread(_get_history_store().status),
+        asyncio.to_thread(_get_parquet_store().status),
+        asyncio.to_thread(prediction_log.per_symbol_stats),
+        asyncio.to_thread(prediction_journal.symbols_snapshot),
+        asyncio.to_thread(prediction_log.status),
+    )
+    journal_runs, last_backtests, journal_invalid = journal_snapshot
     invalid_lines = {
-        "predictions": (await asyncio.to_thread(_get_prediction_log().status))["invalid_lines"],
-        "journal": (await asyncio.to_thread(_get_prediction_journal().status))["invalid_lines"],
+        "predictions": prediction_status["invalid_lines"],
+        "journal": journal_invalid,
     }
     return build_coin_statistics(
         history_status=history_status, parquet_status=parquet_status,

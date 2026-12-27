@@ -425,6 +425,20 @@ class PredictionJournalStore:
                 records_count + 1, invalid, (tail + [stored])[-_MAX_STATUS_RECORDS:])
             return stored
 
+    def _symbol_runs_and_latest(self, records: list[dict]) -> tuple[dict[str, int], dict[str, dict]]:
+        """(лічильник прогонів, останній backtest) по символах за один прохід."""
+        runs: dict[str, int] = {}
+        latest: dict[str, dict] = {}
+        for record in records:
+            symbol = record.get("symbol")
+            if isinstance(symbol, str) and symbol:
+                runs[symbol] = runs.get(symbol, 0) + 1
+                if record.get("kind") == "backtest_run":
+                    latest[symbol] = {
+                        field: record.get(field) for field in self.BACKTEST_SUMMARY_FIELDS
+                    }
+        return runs, latest
+
     def per_symbol_runs(self) -> dict[str, int]:
         """Evaluation-run counts per symbol over the WHOLE journal (0.1.93).
 
@@ -433,12 +447,21 @@ class PredictionJournalStore:
         """
         with self._lock:
             records, _invalid = self._read_records()
-        runs: dict[str, int] = {}
-        for record in records:
-            symbol = record.get("symbol")
-            if isinstance(symbol, str) and symbol:
-                runs[symbol] = runs.get(symbol, 0) + 1
+        runs, _latest = self._symbol_runs_and_latest(records)
         return runs
+
+    def symbols_snapshot(self) -> tuple[dict[str, int], dict[str, dict], int]:
+        """DIAG-001k: (runs, latest_backtests, invalid) одним читанням журналу.
+
+        Сторінка «Статистика монет» раніше тричі читала журнал (runs +
+        latest + status-invalid) — на холодному старті кожне читання
+        валідне, і сумарний час саме це і був. Тепер одне читання під
+        локом віддає всі три агрегати.
+        """
+        with self._lock:
+            records, invalid = self._read_records()
+        runs, latest = self._symbol_runs_and_latest(records)
+        return runs, latest, invalid
 
     # STAT-001 (0.1.105): fields of a journal backtest_run shown per coin.
     BACKTEST_SUMMARY_FIELDS = (
@@ -453,16 +476,7 @@ class PredictionJournalStore:
         """Newest backtest_run summary per symbol over the WHOLE journal."""
         with self._lock:
             records, _invalid = self._read_records()
-        latest: dict[str, dict] = {}
-        for record in records:
-            if record.get("kind") != "backtest_run":
-                continue
-            symbol = record.get("symbol")
-            if not (isinstance(symbol, str) and symbol):
-                continue
-            latest[symbol] = {
-                field: record.get(field) for field in self.BACKTEST_SUMMARY_FIELDS
-            }
+        _runs, latest = self._symbol_runs_and_latest(records)
         return latest
 
     def _load_disk_status(self):

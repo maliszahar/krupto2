@@ -34,6 +34,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
+from typing import Any
 
 from .market import SYMBOLS, is_usdt_pair
 
@@ -78,6 +79,16 @@ def _decimal_text(value: object) -> str:
 class _FileIndex:
     records: dict[int, tuple[str, str, str, str, str]]  # open_time -> (o,h,l,c,v) texts
     conflicts: int = 0
+    # DIAG-001k: інкрементний SHA-256 файла та його поточний розмір.
+    # Хешер стартує від фактичних байтів файла при завантаженні індексу,
+    # далі його годують лише власні append'и під _lock — digest у
+    # маніфесті без перечитування всього JSONL на кожен пакет (раніше
+    # _refresh_manifest_entry читав+хешував весь файл під локом, і під
+    # автозбором 529 монет _lock історії тримався секундами, ставлячи на
+    # чергу status()/статистику). None = ще не ініціалізовано → fallback
+    # на повне читання.
+    sha_hasher: Any = None
+    file_bytes: int = 0
 
 
 _UNAVAILABLE_TTL_MS = 7 * 24 * 3600 * 1000  # 7 днів
@@ -260,9 +271,17 @@ class HistoryStore:
             return index
         index = _FileIndex(records={})
         path = self._file_for(symbol, interval)
+        # DIAG-001k: файл читаємо байтами один раз — і парсимо, і стартуємо
+        # інкрементний хешер від фактичних байтів диска.
+        index.sha_hasher = hashlib.sha256()
+        index.file_bytes = 0
+        line_no = 0
         if path.exists():
             try:
-                for line_no, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
+                data = path.read_bytes()
+                index.sha_hasher = hashlib.sha256(data)
+                index.file_bytes = len(data)
+                for line_no, line in enumerate(data.decode("utf-8").splitlines(), start=1):
                     if not line.strip():
                         continue
                     record = json.loads(line)
@@ -402,8 +421,15 @@ class HistoryStore:
             )
         self._root.mkdir(parents=True, exist_ok=True)
         path = self._file_for(symbol, interval)
-        with path.open("a", encoding="utf-8") as handle:
-            handle.write(lines)
+        # DIAG-001k: бінарний append — записані байти == encoded на всіх ОС
+        # (текстовий режим на Windows перекладає \n → \r\n, і тоді digest
+        # інкрементного хешера розійшовся б із диском). Хешер/розмір
+        # індексу годуємо тими самими байтами одразу після запису.
+        with path.open("ab") as handle:
+            handle.write(encoded)
+        if index.sha_hasher is not None:
+            index.sha_hasher.update(encoded)
+            index.file_bytes += len(encoded)
         for record in new_records:
             index.records[record["open_time_ms"]] = (
                 record["open"], record["high"], record["low"], record["close"], record["volume"],
@@ -421,7 +447,17 @@ class HistoryStore:
     def _refresh_manifest_entry(self, manifest: dict, symbol: str, interval: str, index: _FileIndex) -> None:
         key = f"{symbol}_{interval}"
         path = self._file_for(symbol, interval)
-        data = path.read_bytes() if path.exists() else b""
+        # DIAG-001k: digest/розмір — з інкрементного хешера індексу (він
+        # стартував від байтів диска й бачив усі наші append'и), без
+        # перечитування всього файла. Fallback — старе повне читання
+        # (індекс без хешера: ручні/тестові конструкції).
+        if index.sha_hasher is not None:
+            digest = index.sha_hasher.copy().hexdigest()
+            data_len = index.file_bytes
+        else:
+            data = path.read_bytes() if path.exists() else b""
+            digest = hashlib.sha256(data).hexdigest()
+            data_len = len(data)
         times = sorted(index.records)
         gaps: list[int] = []
         gaps_total = 0
@@ -435,7 +471,6 @@ class HistoryStore:
                         gaps.append(expected)
                     expected += step
                 expected = open_time + step
-        digest = hashlib.sha256(data).hexdigest()
         # DIAG-001h: mtime_ns у маніфесті — точний пін для статусів:
         # status()/file_sha256 звіряють файл за size+mtime без читання
         # (раніше перший статус після рестарту перехешовувал усі 1,4 ГБ
@@ -453,7 +488,7 @@ class HistoryStore:
             "gaps_total": gaps_total,
             "gaps": gaps,
             "conflicts": index.conflicts,
-            "bytes": len(data),
+            "bytes": data_len,
             "sha256": digest,
             "mtime_ns": file_stat.st_mtime_ns if file_stat is not None else None,
             "updated_at": datetime.now(timezone.utc).isoformat(),
