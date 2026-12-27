@@ -50,6 +50,11 @@ test('candle HTTP operation budget is shorter than Electron IPC timeout', () => 
   assert.match(main, /'\/api\/notifications',/);
   assert.match(main, /'\/api\/system\/storage',/);
   assert.match(main, /'\/api\/system\/storage\/cleanup',/);
+  // 0.2.72: старт масового тренування, лабораторія та ручний paper-прохід —
+  // довгі маршрути (8-секундний бюджет рвав їх під навантаженням).
+  assert.match(main, /'\/api\/history\/per-bar-all',/);
+  assert.match(main, /'\/api\/lab\/race',/);
+  assert.match(main, /'\/api\/paper-cycle\/run-once',/);
   // 0.2.30: папка даних біля програми — вказівник data-folder.txt + env у backend.
   assert.match(main, /data-folder\.txt/);
   assert.match(main, /CRYPTO_AI_SCALPER_DATA_DIR: dataDirInfo\(\)\.current/);

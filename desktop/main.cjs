@@ -57,6 +57,15 @@ const LONG_RUNNING_API_ROUTES = new Set([
   // 0.2.71: звіт сховища сканує дані на диску — за логом рвався за 8 с на холодному кеші.
   '/api/system/storage',
   '/api/system/storage/cleanup',
+  // 0.2.72: СТАРТ масового тренування (POST) — сканує статус історії по сотнях
+  // серій і під навантаженням не вкладався у 8 с («Error occurred in handler
+  // for 'wallet:post': …/api/history/per-bar-all, 8000 мс» у користувача);
+  // статус-опитування давно довге, а старт лишився коротким.
+  '/api/history/per-bar-all',
+  // 0.2.72: гонка лабораторії рахується в запиті до кінця — той самий клас.
+  '/api/lab/race',
+  // 0.2.72: ручний прохід paper-циклу по всіх watched-серіях — може йти довше за 8 с.
+  '/api/paper-cycle/run-once',
 ]);
 function isLongRunningApiRoute(route) {
   return LONG_RUNNING_API_ROUTES.has(String(route).split('?')[0]);
