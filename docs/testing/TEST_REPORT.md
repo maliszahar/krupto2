@@ -5,6 +5,10 @@
 
 
 
+## 0.2.56 — поповнення віртуального балансу гаманця (WALLET-001 top-up)
+
+- Python 677 passed; Vitest 135 passed; Node-security 35 passed; typecheck/build OK. Нові регресії `backend/tests/test_wallet_topup.py` (7): поповнення збільшує готівку та EQUITY:TOPUP на суму, replay тим самим ключем і сумою — no-op, той самий ключ з іншою сумою — WalletError-конфлікт без зміни балансу, накопичення кількох поповнень, угоди після поповнення працюють (журнал знає PAPER_TOPUP), відмова до ініціалізації та на нуль/мінус/float/порожній ключ; API: 409 до створення рахунку, щасливий шлях (cash 1500, topups_total 500), replay без подвоєння, конфлікт суми 409, битий запит 422, без токена 401. Vitest: форма поповнення в панелі гаманця кличе API з сумою та ідемпотентним ключем.
+
 ## 0.2.55 — спільне ядро симуляції simulation-v1: Decimal backtest і paper venue (BACKTEST-001; перенумеровано з 0.9.0)
 
 - Python 670 passed; Vitest 134 passed; Node-security 35 passed; typecheck/build OK (frontend лише версія). Нові регресії `backend/tests/test_simulation.py` (6): сигнал виконується за наступним відкриттям (еталонні числа Decimal вручну), callable-сигнали еквівалентні dict, неоднозначна бар'єрна свічка закривається за стопом, start_index ігнорує ранні сигнали, порожній ряд/позамежний start_index — відмова, PaperWalletVenue на тих самих барах дає ідентичний звіт із InMemoryVenue і лишає журнальні ключі sim-&lt;run&gt;-buy/sell-*. Існуючі 19 тестів backtest збережено без зміни числових очікувань, крім маркера arithmetic (float64 -> decimal) і примітки про точність (float64 лишається лише джерелом вхідних цін).

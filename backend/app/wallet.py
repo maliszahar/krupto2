@@ -30,7 +30,9 @@ OPENING_KEY = "paper-wallet:spot:opening:v1"
 OPENING_KIND = "PAPER_OPENING"
 TRADE_BUY_KIND = "PAPER_BUY"
 TRADE_SELL_KIND = "PAPER_SELL"
+TOPUP_KIND = "PAPER_TOPUP"  # WALLET-001 (0.2.56): поповнення віртуального балансу
 TRADE_KINDS = frozenset({TRADE_BUY_KIND, TRADE_SELL_KIND})
+JOURNAL_KINDS = TRADE_KINDS | {TOPUP_KIND}
 # Featured five (dashboard polling). Paper trades accept any USDT pair
 # (Stage 07 universe expansion); positions are derived from the journal.
 SUPPORTED_TRADE_SYMBOLS = ("BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT")
@@ -152,6 +154,7 @@ class SpotWalletSnapshot:
     # FEE-001 (0.7.0): скільки BNB списано на комісії (USDT-еквівалент уже
     # сидить у trading_fees_paid_usdt через memo угод, див. snapshot()).
     bnb_fees_paid: Decimal = Decimal("0")
+    topups_total_usdt: Decimal = Decimal("0")  # WALLET-001 (0.2.56)
 
 
 class SpotPaperWallet:
@@ -202,7 +205,7 @@ class SpotPaperWallet:
         if len(opening) != 1 or opening[0].kind != OPENING_KIND or entries[0].idempotency_key != OPENING_KEY:
             raise WalletError("Журнал містить невідомі записи; wallet snapshot заблоковано.")
         for entry in entries[1:]:
-            if entry.kind not in TRADE_KINDS:
+            if entry.kind not in JOURNAL_KINDS:
                 raise WalletError("Журнал містить невідомі записи; wallet snapshot заблоковано.")
         return True
 
@@ -235,6 +238,50 @@ class SpotPaperWallet:
                 raise WalletError(str(exc)) from exc
             if not opening_exists:
                 self._create_snapshot(after_write=True)
+            return self.snapshot()
+
+    def top_up(self, amount_usdt: Decimal, idempotency_key: str) -> SpotWalletSnapshot:
+        """WALLET-001 (0.2.56): поповнити віртуальний USDT-баланс того самого журналу.
+
+        Ідемпотентно за ключем: повтор із тією самою сумою повертає поточний
+        snapshot без другого списання; той самий ключ з іншою сумою — чесний
+        конфлікт. Проводка дзеркальна початковій: CASH debit / EQUITY:TOPUP
+        credit, журнал лишається збалансованим.
+        """
+        amount = self._require_positive_decimal(amount_usdt, "Сума поповнення")
+        if not isinstance(idempotency_key, str) or not idempotency_key.strip():
+            raise WalletError("Поповнення потребує ідемпотентного ключа.")
+        key_text = idempotency_key.strip()
+        entry_key = f"paper-topup:{key_text}"
+        with self._lock:
+            entries = self._ledger.entries()
+            if not self._require_known_journal(entries):
+                raise WalletError("Віртуальний рахунок ще не створено; спочатку задайте початковий баланс.")
+            existing = next((e for e in entries if e.idempotency_key == entry_key), None)
+            if existing is not None:
+                try:
+                    previous = Decimal(str(json.loads(existing.memo).get("amount") or "0"))
+                except (TypeError, ValueError, ArithmeticError):
+                    previous = None
+                if previous != amount:
+                    raise WalletError(
+                        "Ключ цього поповнення вже використано з іншою сумою; "
+                        "повтор не застосовано, щоб не подвоїти баланс мовчки.")
+                return self.snapshot()
+            self._create_snapshot()
+            memo = json.dumps({"amount": format(amount, "f"), "key": key_text},
+                              separators=(",", ":"), sort_keys=True)
+            try:
+                self._ledger.post(
+                    entry_key, TOPUP_KIND,
+                    [
+                        Posting(_CASH_ACCOUNT, AccountType.ASSET, "USDT", debit=amount),
+                        Posting("EQUITY:TOPUP", AccountType.EQUITY, "USDT", credit=amount),
+                    ],
+                    memo=memo,
+                )
+            except LedgerError as exc:
+                raise WalletError(str(exc)) from exc
             return self.snapshot()
 
     def _positions_from_balances(self, balances, base_fees_by_symbol=None,
@@ -312,6 +359,14 @@ class SpotPaperWallet:
                                                         + Decimal(str(memo.get("fee_base") or "0")))
                 except (ArithmeticError, ValueError):
                     continue
+            topups_total_usdt = Decimal("0")
+            for entry in entries:
+                if entry.kind != TOPUP_KIND:
+                    continue
+                try:
+                    topups_total_usdt += Decimal(str(json.loads(entry.memo).get("amount") or "0"))
+                except (TypeError, ValueError, ArithmeticError):
+                    continue
             positions = self._positions_from_balances(balances, base_fees_by_symbol, bnb_fees_paid)
             realized_income = balances.get((_REALIZED_INCOME_ACCOUNT, "USDT"), Decimal("0"))
             realized_loss = balances.get((_REALIZED_LOSS_ACCOUNT, "USDT"), Decimal("0"))
@@ -336,6 +391,7 @@ class SpotPaperWallet:
                 net_result_closed_usdt=net_result_closed,
                 buy_fees_open_usdt=open_buy_fees,
                 bnb_fees_paid=bnb_fees_paid,
+                topups_total_usdt=topups_total_usdt,
             )
 
 

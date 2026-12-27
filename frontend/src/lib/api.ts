@@ -368,6 +368,7 @@ export type WalletStatus = {
   buy_fees_open_usdt: string;
   fee_payment_mode?: string;
   bnb_fees_paid?: string;
+  topups_total_usdt?: string;
   fee_assumptions: {
     maker_rate: string;
     taker_rate: string;
@@ -1012,6 +1013,8 @@ export const api = {
     get<ScannerReport>(`/api/market/scanner?period=${period}${refresh ? '&refresh=true' : ''}`),
   candles: (symbol:string, interval:string) => get<CandleSnapshot>(`/api/market/candles/${symbol}?interval=${interval}&limit=90`),
   walletStatus: () => get<WalletStatus>('/api/wallet/status'),
+  walletTopup: (amountUsdt: string, idempotencyKey: string) =>
+    post<WalletStatus>('/api/wallet/topup', {amount_usdt: amountUsdt, idempotency_key: idempotencyKey}),
   feeSettings: () => get<FeeSettings>('/api/wallet/fee-settings'),
   setFeeSettings: (mode: string) => post<FeeSettings>('/api/wallet/fee-settings', {mode}),
   walletSnapshots: () => get<WalletSnapshots>('/api/wallet/snapshots'),

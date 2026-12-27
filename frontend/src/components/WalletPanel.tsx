@@ -359,6 +359,11 @@ export function WalletPanel({symbols, activeSymbol, onTradeSymbolChange, onOpenC
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [amount, setAmount] = useState('1000');
+  // WALLET-001 (0.2.56): поповнення віртуального балансу (ідемпотентний ключ).
+  const [topupAmount, setTopupAmount] = useState('1000');
+  const [busyTopup, setBusyTopup] = useState(false);
+  const [topupNote, setTopupNote] = useState<string | null>(null);
+  const topupKeyRef = useRef(crypto.randomUUID());
   const [side, setSide] = useState<'BUY' | 'SELL'>('BUY');
   const [tradeSymbol, setTradeSymbolState] = useState(
     () => (activeSymbol && isTradeSymbol(activeSymbol) ? activeSymbol : 'BTCUSDT'),
@@ -868,6 +873,27 @@ export function WalletPanel({symbols, activeSymbol, onTradeSymbolChange, onOpenC
     }
   };
 
+  const executeTopup = async () => {
+    const value = normalizeAmount(topupAmount);
+    if (!AMOUNT_PATTERN.test(value) || !(Number(value) > 0)) {
+      setTopupNote('Сума має бути додатним числом у USDT, наприклад 1000 або 500.50.');
+      return;
+    }
+    setBusyTopup(true);
+    setTopupNote(null);
+    try {
+      const next = await api.walletTopup(value, topupKeyRef.current);
+      topupKeyRef.current = crypto.randomUUID();
+      setStatus(next);
+      setTopupNote(`Поповнено на ${fmt(value, 2)} USDT (віртуальні, журнал доповнено).`);
+      void loadRisk();
+    } catch (cause) {
+      setTopupNote(errorText(cause, 'Не вдалося поповнити віртуальний рахунок.'));
+    } finally {
+      setBusyTopup(false);
+    }
+  };
+
   const selectedPosition = status?.positions.find(position => position.symbol === tradeSymbol);
   const orderFor = (symbol: string) => orders.find(order => order.symbol === symbol);
   // Нереалізований результат позиції за останньою ціною: USDT і % від собівартості.
@@ -939,6 +965,24 @@ export function WalletPanel({symbols, activeSymbol, onTradeSymbolChange, onOpenC
 
       {status && status.initialized && (
         <>
+
+          <div className="wallet-topup">
+            <label className="wallet-amount">
+              <span>Поповнення віртуального балансу, USDT</span>
+              <input
+                type="text"
+                inputMode="decimal"
+                value={topupAmount}
+                onChange={event => setTopupAmount(event.target.value)}
+                aria-label="Сума поповнення віртуального рахунку в USDT"
+              />
+            </label>
+            <button type="button" className="wallet-create-btn" onClick={() => void executeTopup()} disabled={busyTopup}>
+              {busyTopup ? 'Поповнюємо…' : 'Поповнити рахунок'}
+            </button>
+            <small>Віртуальні USDT у той самий журнал (EQUITY:TOPUP); повтор із тим самим ключем не подвоює суму.{status.topups_total_usdt && Number(status.topups_total_usdt) !== 0 ? ` Поповнено загалом: ${fmt(status.topups_total_usdt, 2)} USDT.` : ''}</small>
+            {topupNote && <p className="wallet-result">{topupNote}</p>}
+          </div>
 
           {status.positions.length > 0 && (
             <div className="wallet-positions">

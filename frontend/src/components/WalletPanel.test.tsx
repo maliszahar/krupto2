@@ -11,6 +11,7 @@ vi.mock('../lib/api', async importOriginal => {
     ...actual,
     api: {
       walletStatus: vi.fn(),
+      walletTopup: vi.fn(),
       setFeeSettings: vi.fn(),
       walletInitialize: vi.fn(),
       walletBuy: vi.fn(),
@@ -484,5 +485,27 @@ describe('WalletPanel fee payment mode (FEE-001, 0.7.0)', () => {
     await act(async () => { bnbButton!.click(); });
 
     expect(mockedApi.setFeeSettings).toHaveBeenCalledWith('BNB');
+  });
+});
+
+describe('WalletPanel top-up (WALLET-001, 0.2.56)', () => {
+  it('tops up the virtual balance with the entered amount and an idempotency key', async () => {
+    mockedApi.walletTopup.mockResolvedValue({
+      ...statusWithBnbPosition, cash_usdt: '10900', available_usdt: '10900',
+      topups_total_usdt: '1000',
+    } as never);
+    await act(async () => { root.render(<WalletPanel />); });
+
+    const topupButton = [...container.querySelectorAll<HTMLButtonElement>('button')]
+      .find(button => button.textContent === 'Поповнити рахунок');
+    expect(topupButton).toBeTruthy();
+    await act(async () => { topupButton!.click(); });
+
+    expect(mockedApi.walletTopup).toHaveBeenCalledTimes(1);
+    const [amount, key] = mockedApi.walletTopup.mock.calls[0] as unknown as [string, string];
+    expect(amount).toBe('1000');
+    expect(typeof key).toBe('string');
+    expect(key.length).toBeGreaterThan(0);
+    expect(container.textContent).toContain('Поповнено на 1,000.00 USDT');
   });
 });

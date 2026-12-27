@@ -234,7 +234,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         await service.client.close()
 
 
-app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.2.55", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.2.56", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
 logger = logging.getLogger(__name__)
 
@@ -464,6 +464,11 @@ class WalletInitializeRequest(BaseModel):
     amount_usdt: str
 
 
+class WalletTopupRequest(BaseModel):
+    amount_usdt: str
+    idempotency_key: str
+
+
 class WalletBuyRequest(BaseModel):
     symbol: str
     amount_usdt: str
@@ -539,6 +544,7 @@ def _wallet_payload(snapshot: SpotWalletSnapshot, fee_mode: str = "USDT") -> dic
         "buy_fees_open_usdt": format(snapshot.buy_fees_open_usdt, "f"),
         "fee_payment_mode": fee_mode,
         "bnb_fees_paid": format(snapshot.bnb_fees_paid, "f"),
+        "topups_total_usdt": format(snapshot.topups_total_usdt, "f"),
         "fee_assumptions": {
             "maker_rate": format(policy.maker_rate, "f"),
             "taker_rate": format(policy.taker_rate, "f"),
@@ -1335,6 +1341,20 @@ async def wallet_initialize(payload: WalletInitializeRequest):
             detail="Віртуальний рахунок створено, але не вдалося зберегти якорі модуля ризиків. "
                    "Перевірте файл risk.json у каталозі даних програми.",
         ) from exc
+    return _wallet_payload(snapshot, _current_fee_mode())
+
+
+@app.post("/api/wallet/topup")
+async def wallet_topup(payload: WalletTopupRequest):
+    """WALLET-001 (0.2.56): ідемпотентне поповнення віртуального балансу."""
+    amount = _parse_trade_amount(payload.amount_usdt, "Сума поповнення")
+    key = _parse_trade_key(payload.idempotency_key)
+    try:
+        snapshot = await asyncio.to_thread(_get_wallet().top_up, amount, key)
+    except WalletError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except OSError as exc:
+        raise HTTPException(status_code=503, detail="Не вдалося записати локальний журнал віртуального гаманця.") from exc
     return _wallet_payload(snapshot, _current_fee_mode())
 
 
