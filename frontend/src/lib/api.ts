@@ -885,6 +885,54 @@ export type BacktestReport = {
   journal?: {seq: number; record_id: string};
   journal_error?: string;
 };
+// LAB-001 (0.2.64): лабораторія змагань режимів на віртуальних грошах.
+export type LabModeResult = {
+  name: string;
+  final_equity: number;
+  net_pct: number;
+  fees_paid: number;
+  trades: number;
+  wins: number;
+  losses: number;
+  win_rate_pct: number | null;
+  max_drawdown_pct: number;
+  exposure_pct: number;
+  best_day_usdt: number;
+  best_week_usdt: number;
+  best_month_usdt: number;
+};
+export type LabComboVotes = {
+  trend: number;
+  momentum: number;
+  rsi_rule: number;
+  sr_bounce: number;
+  candle_pattern: number;
+  volume_breakout: number;
+  whale_flow: number;
+  logistic: number;
+  forest: number;
+  boosting: number;
+  combo: number;
+  bar_index: number;
+  open_time_ms: number | null;
+};
+export type LabRaceReport = {
+  symbol: string;
+  interval: string;
+  mode: string;
+  lab_version?: string;
+  budget_usdt: number;
+  horizon_bars: number;
+  fee_rate_each_side: number;
+  bars: number;
+  labeled_rows: number;
+  excluded_flat: number;
+  excluded_gap_rows: number;
+  start_bar: number;
+  modes: LabModeResult[];
+  leaders: { total: string | null; day: string | null; week: string | null; month: string | null };
+  combo_votes: LabComboVotes | null;
+};
 export type BaselineReport = {
   mode?: string;
   folds_count?: number;
@@ -1116,6 +1164,8 @@ export const api = {
       {symbol, interval, horizon, backtest_model: true, backtest_model_kind: modelKind,
         ...(barriers?.stopLossPct !== undefined ? {backtest_stop_loss_pct: barriers.stopLossPct} : {}),
         ...(barriers?.takeProfitPct !== undefined ? {backtest_take_profit_pct: barriers.takeProfitPct} : {})}),
+  labRace: (symbol:string, interval:string, budgetUsdt=10000, horizon=5) =>
+    post<LabRaceReport>('/api/lab/race', {symbol, interval, budget_usdt: budgetUsdt, horizon}),
   historyParquetExport: (symbol:string, interval:string) =>
     post<HistoryParquetExportResult>('/api/history/parquet', {symbol, interval}),
 };

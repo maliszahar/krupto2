@@ -46,6 +46,7 @@ vi.mock('./lib/api', async importOriginal => {
       historyTripleBarrierModel: vi.fn(),
       historyBacktest: vi.fn(),
       historyBacktestModel: vi.fn(),
+      labRace: vi.fn(),
       walletStatus: vi.fn(),
       walletSell: vi.fn(),
       walletLimitOrders: vi.fn(),
@@ -970,8 +971,8 @@ describe('0.1.62 topbar cleanup, sidebar settings/logs, auto dataset rebuild', (
     await act(async () => { logsButton.click(); });
     const area = container.querySelector<HTMLTextAreaElement>('.logs-text')!;
     expect(area).toBeTruthy();
-    expect(area.value).toContain('Версія: 0.2.63');
-    expect(container.querySelector('footer.footer')?.textContent).toContain('0.2.63'); // футер без застарілої 0.1.47
+    expect(area.value).toContain('Версія: 0.2.64');
+    expect(container.querySelector('footer.footer')?.textContent).toContain('0.2.64'); // футер без застарілої 0.1.47
     expect(area.value).toContain('Самоперевірка:');
     const copyButton = [...container.querySelectorAll<HTMLButtonElement>('button')]
       .find(button => button.textContent?.includes('Копіювати діагностику'))!;
@@ -2066,6 +2067,55 @@ describe('0.1.111 backtest barriers (BACKTEST-003 stop/TP %)', () => {
   });
 });
 
+
+describe('0.2.64 competition lab (LAB-001 virtual-money race)', () => {
+  it('runs the race with budget/horizon and renders standings, leaders and COMBO votes', async () => {
+    localStorage.setItem('crypto-ai-scalper.workspace.v1', JSON.stringify({
+      symbol: 'BTCUSDT', interval: '1m', sidebarOpen: true, page: 'Стан системи',
+    }));
+    mockedApi.historyDatasetStatus.mockResolvedValue({
+      datasets: [{dataset_id: 'abc', interval: '1m', as_of_ms: null, built_at: '2026-12-21T10:00:00Z', status: 'OK', series_count: 5, ok_count: 5, degraded_count: 0, invalid_count: 0, error_count: 0, total_rows: 10000, total_missing_steps: 0, total_feature_rows: 9900}],
+      count: 1,
+    } as never);
+    const modeRow = (name: string, final: number, net: number) => ({
+      name, final_equity: final, net_pct: net, fees_paid: 12.5, trades: 3, wins: 2,
+      losses: 1, win_rate_pct: 66.67, max_drawdown_pct: 0.5, exposure_pct: 30.0,
+      best_day_usdt: 50.0, best_week_usdt: 80.0, best_month_usdt: final - 10000,
+    });
+    mockedApi.labRace.mockResolvedValue({
+      symbol: 'BTCUSDT', interval: '1m', mode: 'lab_race', lab_version: 'lab-stdlib-v1',
+      budget_usdt: 10000, horizon_bars: 5, fee_rate_each_side: 0.001, bars: 900,
+      labeled_rows: 895, excluded_flat: 0, excluded_gap_rows: 0, start_bar: 447,
+      modes: [modeRow('combo', 10102.77, 1.03), modeRow('sr_bounce', 8868.57, -11.31)],
+      leaders: {total: 'combo', day: 'combo', week: 'combo', month: 'combo'},
+      combo_votes: {trend: -1, momentum: -1, rsi_rule: 1, sr_bounce: 0, candle_pattern: 0,
+        volume_breakout: 0, whale_flow: 0, logistic: -1, forest: -1, boosting: -1,
+        combo: -1, bar_index: 894, open_time_ms: 1700053640000},
+    } as never);
+    await renderApp();
+    const setInput = (label: string, value: string) => {
+      const input = container.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!;
+      expect(input).not.toBeNull();
+      const setter = Object.getOwnPropertyDescriptor(
+        window.HTMLInputElement.prototype, 'value')?.set!;
+      setter.call(input, value);
+      input.dispatchEvent(new Event('input', {bubbles: true}));
+    };
+    setInput('Бюджет лабораторії, USDT', '5000');
+    setInput('Горизонт лабораторії, свічок', '10');
+    const button = [...container.querySelectorAll<HTMLButtonElement>('button')]
+      .find(candidate => candidate.textContent?.includes('Запустити лабораторію'))!;
+    expect(button).toBeTruthy();
+    await act(async () => { button.click(); });
+    expect(mockedApi.labRace).toHaveBeenCalledWith('BTCUSDT', '1m', 5000, 10);
+    expect(container.textContent).toContain('COMBO (голосування)');
+    expect(container.textContent).toContain('лідер загалом');
+    expect(container.textContent).toContain('Відскок від рівнів S/R');
+    expect(container.textContent).toContain('Лідери: загалом — COMBO (голосування)');
+    expect(container.textContent).toContain('підсумок — вниз');
+    expect(container.textContent).toContain('справжній гаманець не задіяно');
+  });
+});
 
 describe('0.1.106 forecasts page (PRED-002 list)', () => {
   const listReport = {

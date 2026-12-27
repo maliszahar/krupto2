@@ -191,7 +191,8 @@ def run_simulation(venue: Venue, bars: list[Bar],
                    *, start_index: int = 0,
                    fee_rate: Decimal, initial_cash: Decimal,
                    stop_loss_pct: Decimal | None = None,
-                   take_profit_pct: Decimal | None = None) -> dict:
+                   take_profit_pct: Decimal | None = None,
+                   collect_equity: bool = False) -> dict:
     """All-in long/flat цикл: сигнал на закритті -> угода за наступним відкриттям.
 
     Бар'єри SL/TP (як у попередньому float-ядрі): перевіряються за high/low
@@ -221,6 +222,7 @@ def run_simulation(venue: Venue, bars: list[Bar],
     entry_price = Decimal("0")
     peak_equity = initial_cash
     max_drawdown = Decimal("0")
+    equity_curve: list[list] = []
     pending: bool | None = None
 
     def sell_all(price: Decimal) -> None:
@@ -278,6 +280,8 @@ def run_simulation(venue: Venue, bars: list[Bar],
             drawdown = (peak_equity - equity) / peak_equity
             if drawdown > max_drawdown:
                 max_drawdown = drawdown
+        if collect_equity:
+            equity_curve.append([bar.index, round(float(equity), 2)])
 
     liquidated_at_end = venue.quantity() > 0
     if liquidated_at_end:
@@ -291,7 +295,7 @@ def run_simulation(venue: Venue, bars: list[Bar],
         bh_final = bh_qty * bars[-1].close * (Decimal("1") - fee_rate)
 
 
-    return {
+    report = {
         "initial_cash": round(float(initial_cash), 2),
         "final_equity": round(float(final_cash), 2),
         "total_return_pct": round(float(final_cash / initial_cash - 1) * 100, 2),
@@ -309,3 +313,6 @@ def run_simulation(venue: Venue, bars: list[Bar],
         "liquidated_at_end": liquidated_at_end,
         "simulation_kernel": SIMULATION_KERNEL_VERSION,
     }
+    if collect_equity:
+        report["equity_curve"] = equity_curve
+    return report

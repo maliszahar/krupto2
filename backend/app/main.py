@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import math
 import hmac
 import os
 from pathlib import Path
@@ -55,6 +56,7 @@ from .baselines import (BaselineError, evaluate_parquet, evaluate_parquet_horizo
                         evaluate_history_live_predictions, evaluate_parquet_live_predictions,
                         evaluate_parquet_per_bar,
                         evaluate_parquet_triple_barrier, evaluate_parquet_triple_barrier_model)
+from .lab import LabError, evaluate_parquet_lab_race
 from .labels import LabelError
 from .prediction_journal import (
     PredictionJournalError,
@@ -235,7 +237,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         await service.client.close()
 
 
-app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.2.63", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.2.64", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
 logger = logging.getLogger(__name__)
 
@@ -3788,6 +3790,13 @@ async def _exchange_now_ms() -> int:
         return int(datetime.now(timezone.utc).timestamp() * 1000)
 
 
+class LabRaceRequest(BaseModel):
+    symbol: str
+    interval: str
+    budget_usdt: float = 10000.0
+    horizon: int = 5
+
+
 class HistoryBaselinesRequest(BaseModel):
     # strict: bool/float/str must not coerce into horizon/folds silently.
     model_config = ConfigDict(strict=True)
@@ -4203,6 +4212,42 @@ def _run_per_bar_bulk(symbols: list[str], interval: str, horizon: int) -> None:
             _per_bar_bulk_state["running"] = False
             _per_bar_bulk_state["current"] = None
             _per_bar_bulk_state["finished_at"] = datetime.now(timezone.utc).isoformat()
+
+
+@app.post("/api/lab/race")
+async def lab_race(payload: LabRaceRequest):
+    """LAB-001 (0.2.64): змагання режимів на однаковому віртуальному бюджеті.
+
+    Ізольовано від справжнього гаманця (in-memory Decimal-портфелі):
+    кожен режим торгує на тій самій історії з комісією paper-гаманця.
+    """
+    symbol = payload.symbol.strip().upper()
+    interval = payload.interval.strip()
+    if not is_usdt_pair(symbol):
+        raise HTTPException(
+            status_code=400,
+            detail=f"Непідтримуваний символ: {payload.symbol!r}. Потрібна одна USDT-пара (напр. BTCUSDT), не ALL.",
+        )
+    if interval not in HISTORY_INTERVALS_MS:
+        raise HTTPException(
+            status_code=422,
+            detail="Інтервал історії підтримується лише 1m, 3m, 5m, 15m або 1h (Stage 07 крок 1).",
+        )
+    if not isinstance(payload.horizon, int) or isinstance(payload.horizon, bool) \
+            or not 1 <= payload.horizon <= 60:
+        raise HTTPException(status_code=422, detail="Горизонт лабораторії має бути цілим від 1 до 60 барів.")
+    budget = payload.budget_usdt
+    if isinstance(budget, bool) or not math.isfinite(budget) or not 0 < budget <= 10_000_000:
+        raise HTTPException(status_code=422, detail="Бюджет лабораторії має бути додатним числом (до 10 000 000).")
+    _enforce_ram_guard()
+    try:
+        return await asyncio.to_thread(
+            _run_heavy, evaluate_parquet_lab_race, _get_parquet_store(), symbol, interval,
+            budget_usdt=budget, horizon=payload.horizon)
+    except (BaselineError, LabError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except ParquetError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 @app.post("/api/history/per-bar-all")

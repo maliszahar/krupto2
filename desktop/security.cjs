@@ -83,6 +83,7 @@ const ALLOWED_POST_API_ROUTES = [
   /^\/api\/wallet\/limit-orders\/evaluate$/,
   /^\/api\/wallet\/limit-orders\/[0-9a-f]{32}\/cancel$/, // id = uuid4().hex
   /^\/api\/notifications\/test$/, // NOTIFY-001 (0.6.0): тестове сповіщення (порожнє тіло)
+  /^\/api\/lab\/race$/, // LAB-001 (0.2.64): лабораторія змагань режимів
 ];
 
 const RISK_EMERGENCY_ACTIONS = new Set([
@@ -203,6 +204,28 @@ function isAllowedWalletPostBody(route, body) {
 }
 
 // STOR-001 (0.4.0): очистка — лише булеві apply/include_unpinned_parquet.
+const LAB_INTERVALS = new Set(['1m', '3m', '5m', '15m', '1h']);
+
+// LAB-001 (0.2.64): лабораторія змагань — символ/інтервал обовʼязкові,
+// бюджет — додатне скінченне число (JSON number) або десятковий рядок,
+// горизонт — ціле 1..60; жодних інших полів.
+function isAllowedLabPostBody(route, body) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return false;
+  if (route !== '/api/lab/race') return false;
+  const keys = Object.keys(body);
+  if (!keys.every(key => key === 'symbol' || key === 'interval' || key === 'budget_usdt' || key === 'horizon')) return false;
+  if (!isUsdtPairSymbol(body.symbol)) return false;
+  if (!LAB_INTERVALS.has(body.interval)) return false;
+  if ('budget_usdt' in body) {
+    const budget = body.budget_usdt;
+    const budgetOk = (typeof budget === 'number' && Number.isFinite(budget) && budget > 0 && budget <= 10000000)
+      || isWalletAmount(budget);
+    if (!budgetOk) return false;
+  }
+  if ('horizon' in body && (!Number.isInteger(body.horizon) || body.horizon < 1 || body.horizon > 60)) return false;
+  return true;
+}
+
 function isAllowedStoragePostBody(route, body) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) return false;
   if (route !== '/api/system/storage/cleanup') return false;
@@ -457,4 +480,4 @@ function restartDelayMs(attemptIndex) {
   return Math.min(16000, 1000 * (2 ** attemptIndex));
 }
 
-module.exports = { isAllowedApiRoute, isAllowedPostApiRoute, isAllowedWalletPostBody, isAllowedRiskPostBody, isAllowedProtectivePostBody, isAllowedHistoryPostBody, isAllowedPaperCyclePostBody, isAllowedRecoveryPostBody, isAllowedResourcesPostBody, isAllowedInstrumentsPostBody, isAllowedStoragePostBody, isAllowedLimitOrderPostBody, isAllowedNavigation, restartDelayMs, buildDevelopmentCsp, parseUvicornBoundPort, readinessMatchesSpawnedProcess, readinessRequestSignature, readinessResponseProof, verifyBackendReadiness, formatLocalApiError };
+module.exports = { isAllowedApiRoute, isAllowedPostApiRoute, isAllowedWalletPostBody, isAllowedRiskPostBody, isAllowedProtectivePostBody, isAllowedHistoryPostBody, isAllowedPaperCyclePostBody, isAllowedRecoveryPostBody, isAllowedResourcesPostBody, isAllowedInstrumentsPostBody, isAllowedStoragePostBody, isAllowedLimitOrderPostBody, isAllowedLabPostBody, isAllowedNavigation, restartDelayMs, buildDevelopmentCsp, parseUvicornBoundPort, readinessMatchesSpawnedProcess, readinessRequestSignature, readinessResponseProof, verifyBackendReadiness, formatLocalApiError };

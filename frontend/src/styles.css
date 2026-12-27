@@ -169,3 +169,8 @@
 .notify-body b{font-size:12px}.notify-body small{font-size:11px;color:#9fb0c3;line-height:1.45}
 .notify-close{background:none;border:0;color:#8190a4;font-size:16px;line-height:1;cursor:pointer;padding:0 2px}
 .notify-close:hover{color:#fff}
+.lab-wrap{overflow-x:auto}
+.lab-table td.up{color:#3fae6a}
+.lab-table td.down{color:#e05a5a}
+.lab-badge{display:inline-block;margin-left:6px;padding:1px 6px;border-radius:999px;background:#23405c;color:#9fd0ff;font-size:10px;font-weight:700;white-space:nowrap}
+.lab-leader td{background:rgba(63,174,106,.08)}
