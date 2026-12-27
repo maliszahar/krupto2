@@ -774,3 +774,9 @@
 - Тільки відкриті Spot REST endpoints; event time для ціни/Bid/Ask не підтверджений.
 - Немає WebSocket, ML/backtest/Futures (Stage 08+, NOT_STARTED у матриці). Paper wallet, risk-гейт, захисні SL/TP (фоновий цикл), історія/Parquet/датасет/ознаки реалізовані (Stage 05–07, sandbox TESTED; Windows — USER PROVIDED за чеклистом).
 - Публічне preview — лише frontend, не запускає backend і не проксить токен.
+
+## START-001 (закриття вікна START.bat)
+- `scripts/START.bat`: при нормальному завершенні програми (код 0) вікно консолі закривається одразу, без `pause`. Помилка (код ≠ 0) лишає вікно відкритим для читання повідомлення.
+- Перевірка: `backend/tests/test_requirements.py` (5 passed), `npm test` (exit 0). Реальне закриття вікна на Windows — UNVERIFIED.
+- Розслідування таймаутів з логу 27.12: GIL-конкуренція підтверджена мікро-бенчмарком (loop ~73 тіки/3 с при фоновому CPU проти ~300 ідеальних), але зв'язок із 30-секундними таймаутами користувача НЕ доведено. Глобальний `sys.setswitchinterval` не змінено.
+- Зупинка dev-сервера при закритті вікна: у коді `scripts/dev.mjs` шлях є (`stopOnExit` → `shutdown` → `viteServer.close()`). Залишок Vite у користувача найімовірніше від старого процесу (порт 5173 був зайнятий). UNVERIFIED.
