@@ -39,9 +39,11 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import heapq
 import json
 import math
 import os
+import random
 import threading
 import time
 from datetime import datetime, timezone
@@ -62,6 +64,12 @@ PREDICTION_LOG_VERSION = "per-bar-predictions-v2"
 # піки сканів) — процес бекенду сягав 14,2 ГБ RAM; стелю знижено до
 # 100 тис., а гарячі шляхи (status/stats/recent) ідуть потоково.
 _RECORDS_CACHE_MAX = 100_000
+# DIAG-001j (27.12): recent_predictions із інкрементного стану — межі
+# утримуваних агрегатів сторінки «Битва AI»: вибірка пар для калібрування
+# (reservoir; на журналі користувача повний fit на ~3 млн пар — хвилини
+# чистого Python на кожен запит) і останні рядки прогнозів для видачі.
+_PAIR_SAMPLE_CAP = 30_000
+_RECENT_ROWS_CAP = 2_000
 # DIAG-001g (27.12): поріг потокового хешування префікса в persist —
 # до цього розміру відсутній інкрементний хешер добудовується одним
 # проходом без парсингу (bounded вартість під локом); на гігантському
@@ -218,6 +226,8 @@ class PredictionLogStore:
         self._agg_failed_stat: tuple[int, int] | None = None
         self._agg_failed_sidecar_stat: tuple[int, int] | None = None
         self._fallback_cache: dict[str, tuple[tuple[int, int], object]] = {}
+        # DIAG-001j: memo калібрування recent за лічильником пар (fit — секунди).
+        self._calibration_memo: tuple[int, object] | None = None
 
     def _agg_get(self, key, stat_key):
         with self._agg_lock:
@@ -252,7 +262,15 @@ class PredictionLogStore:
                 "series": set(),
                 # RA-16: record_id останнього застосованого запису (голова
                 # хеш-ланцюга); сайдкар пінить її разом із хешем вмісту.
-                "chain_head": ""}
+                "chain_head": "",
+                # DIAG-001j: інкрементні агрегати сторінки recent —
+                # bins надійності, reservoir вибірка пар для калібрування,
+                # останні рядки (dict за record_id + купа для витіснення),
+                # seq — позиція в журналі серед валідних записів.
+                # None у стані зі старого сайдкара (невідомо → rebuild).
+                "seq": 0, "pair_seen": 0,
+                "reliability_bins": [{"count": 0, "predicted_sum": 0.0, "up_count": 0} for _ in range(10)],
+                "pair_sample": [], "recent_rows": {}, "_recent_heap": []}
 
     @staticmethod
     def _agg_entry_model() -> dict:
@@ -314,7 +332,89 @@ class PredictionLogStore:
             entry["return_scored"] += 1
             entry["return_abs_error_sum"] += abs(float(predicted_return_raw) - float(actual_return_raw))
 
+    @staticmethod
+    def _bar_sort_float(bar_open) -> float:
+        """Ключ сортування recent за часом свічки (як у _recent_streaming)."""
+        return float(bar_open) if isinstance(bar_open, (int, float)) else -1.0
+
+    def _agg_record_outcome(self, state: dict, probability_raw, actual) -> None:
+        """DIAG-001j: один scored-результат — у bins і вибірку пар recent.
+
+        Викликається РОВНО раз на результат (не на entry): inline у
+        _agg_apply_prediction та resolution у _agg_apply_resolution.
+        None-агрегати старого стану — тихо пропускаємо (rebuild дасть повні)."""
+        if actual not in ("UP", "DOWN"):
+            return
+        if isinstance(probability_raw, bool) or not isinstance(probability_raw, (int, float)):
+            return
+        probability = float(probability_raw)
+        bins = state.get("reliability_bins")
+        if bins is not None:
+            bucket = bins[min(9, max(0, int(probability * 10)))]
+            bucket["count"] += 1
+            bucket["predicted_sum"] += probability
+            if actual == "UP":
+                bucket["up_count"] += 1
+        sample = state.get("pair_sample")
+        if sample is not None:
+            pair_seen = int(state.get("pair_seen", 0)) + 1
+            state["pair_seen"] = pair_seen
+            pair = (probability, 1 if actual == "UP" else 0)
+            if len(sample) < _PAIR_SAMPLE_CAP:
+                sample.append(pair)
+            else:
+                rng = state.get("_pair_rng")
+                if rng is None:
+                    rng = random.Random(987654321 + pair_seen)
+                    state["_pair_rng"] = rng
+                j = rng.randrange(pair_seen)
+                if j < len(sample):
+                    sample[j] = pair
+
+    def _agg_remember_recent_row(self, state: dict, record: dict) -> None:
+        """DIAG-001j: рядок прогнозу в обмежений recent-буфер стану.
+
+        Витіснення — найменший (bar_time, seq) через купу; резолюція
+        пізніше патчить actual/correct/resolved на місці."""
+        rows = state.get("recent_rows")
+        if rows is None:
+            return
+        record_id = record.get("record_id")
+        if not isinstance(record_id, str):
+            return
+        actual = record.get("actual_direction")
+        position = int(state.get("seq", 0))
+        rows[record_id] = {
+            "record_id": record_id,
+            "symbol": record.get("symbol"),
+            "interval": record.get("interval"),
+            "horizon_bars": record.get("horizon_bars"),
+            "bar_index": record.get("bar_index"),
+            "bar_open_time_ms": record.get("bar_open_time_ms"),
+            "predicted_direction": record.get("predicted_direction"),
+            "predicted_probability_up": record.get("predicted_probability_up"),
+            "predicted_return_pct": record.get("predicted_return_pct"),
+            "actual_return_pct": record.get("actual_return_pct"),
+            "actual_direction": actual,
+            "correct": record.get("correct") if actual is not None else None,
+            "resolved": actual is not None,
+            "strategy": record.get("strategy"),
+            "model_version": record.get("model_version"),
+            "recorded_at": record.get("recorded_at"),
+            "_pos": position,
+        }
+        heap = state.get("_recent_heap")
+        if heap is None:
+            heap = state["_recent_heap"] = []
+        heapq.heappush(heap, (self._bar_sort_float(record.get("bar_open_time_ms")), position, record_id))
+        while len(rows) > _RECENT_ROWS_CAP and heap:
+            _bar, old_position, old_id = heapq.heappop(heap)
+            current = rows.get(old_id)
+            if current is not None and current.get("_pos") == old_position:
+                del rows[old_id]
+
     def _agg_apply_prediction(self, state: dict, record: dict) -> None:
+        state["seq"] = int(state.get("seq", 0)) + 1
         state["status_count"] += 1
         if state.get("series") is not None:
             series_symbol = record.get("symbol")
@@ -360,6 +460,8 @@ class PredictionLogStore:
                 "bar_key": self._bar_key(record),
             }
         else:
+            self._agg_record_outcome(
+                state, record.get("predicted_probability_up"), actual)
             self._agg_apply_outcome(
                 model_entry, record.get("predicted_probability_up"),
                 record.get("predicted_return_pct"), record.get("actual_return_pct"),
@@ -391,10 +493,12 @@ class PredictionLogStore:
             strategy_name = record.get("strategy")
             if isinstance(strategy_name, str) and strategy_name:
                 state["latest_by_strategy"][(key[0], key[1], key[2], strategy_name)] = latest_entry
+        self._agg_remember_recent_row(state, record)
         state["chain_head"] = record.get("record_id") or state.get("chain_head", "")
 
     def _agg_apply_resolution(self, state: dict, record: dict) -> bool:
         """Apply one resolution delta; False = state inconsistent, drop it."""
+        state["seq"] = int(state.get("seq", 0)) + 1
         pid = record.get("prediction_record_id")
         ess = state["pending_index"].pop(pid, None)
         if ess is None or state["status_pending"] <= 0:
@@ -406,6 +510,7 @@ class PredictionLogStore:
         if model_entry is None:
             return False
         model_entry["pending"] -= 1
+        self._agg_record_outcome(state, ess.get("probability"), actual)
         self._agg_apply_outcome(model_entry, ess["probability"], ess["predicted_return_pct"],
                                 ess["actual_return_pct"], actual, correct,
                                 bar_key=ess.get("bar_key"))
@@ -417,6 +522,14 @@ class PredictionLogStore:
                 self._agg_apply_outcome(symbol_entry, ess["probability"],
                                         ess["predicted_return_pct"], ess["actual_return_pct"],
                                         actual, correct, bar_key=ess.get("bar_key"))
+        # DIAG-001j: рядок recent (якщо ще в буфері) отримує результат.
+        rows = state.get("recent_rows")
+        if rows is not None:
+            row = rows.get(pid)
+            if row is not None:
+                row["actual_direction"] = actual
+                row["correct"] = correct
+                row["resolved"] = True
         state["chain_head"] = record.get("record_id") or state.get("chain_head", "")
         return True
 
@@ -487,6 +600,16 @@ class PredictionLogStore:
             "pending_index": state["pending_index"],
             "series": (sorted([list(series) for series in state["series"]])
                        if state.get("series") is not None else None),
+            # DIAG-001j: інкрементні агрегати recent (bins/вибірка/рядки).
+            # None у payload = старий сайдкар без полів → rebuild наживо.
+            "seq": int(state.get("seq", 0)),
+            "pair_seen": int(state.get("pair_seen", 0)),
+            "reliability_bins": ([dict(b) for b in state["reliability_bins"]]
+                                 if state.get("reliability_bins") is not None else None),
+            "pair_sample": ([[p, y] for p, y in state["pair_sample"]]
+                            if state.get("pair_sample") is not None else None),
+            "recent_rows": ([dict(r) for r in state["recent_rows"].values()]
+                            if state.get("recent_rows") is not None else None),
         }
         if prefix_sha256 is not None:
             payload["prefix_sha256"] = prefix_sha256
@@ -548,6 +671,42 @@ class PredictionLogStore:
                 # v4 або v5 без series: серії невідомі — watched_series
                 # перерахує їх з журналу і встановить повний стан.
                 state["series"] = None
+            # DIAG-001j: інкрементні агрегати recent із сайдкара.
+            # Відсутні поля (старий сайдкар) — None: recent один раз
+            # перебудує стан потоковим сканом.
+            state["seq"] = int(payload.get("seq", 0))
+            state["pair_seen"] = int(payload.get("pair_seen", 0))
+            bins_payload = payload.get("reliability_bins")
+            if isinstance(bins_payload, list) and len(bins_payload) == 10:
+                state["reliability_bins"] = [
+                    {"count": int(b.get("count", 0)),
+                     "predicted_sum": float(b.get("predicted_sum", 0.0)),
+                     "up_count": int(b.get("up_count", 0))}
+                    for b in bins_payload
+                ]
+            else:
+                state["reliability_bins"] = None
+            sample_payload = payload.get("pair_sample")
+            if isinstance(sample_payload, list) and len(sample_payload) <= _PAIR_SAMPLE_CAP:
+                state["pair_sample"] = [(float(p), int(y)) for p, y in sample_payload]
+            else:
+                state["pair_sample"] = None
+            rows_payload = payload.get("recent_rows")
+            if isinstance(rows_payload, list) and len(rows_payload) <= _RECENT_ROWS_CAP:
+                restored_rows = {}
+                for row in rows_payload:
+                    if isinstance(row, dict) and isinstance(row.get("record_id"), str):
+                        restored_rows[row["record_id"]] = row
+                state["recent_rows"] = restored_rows
+                state["_recent_heap"] = [
+                    (self._bar_sort_float(row.get("bar_open_time_ms")),
+                     int(row.get("_pos", 0)) if isinstance(row.get("_pos"), int) else 0,
+                     record_id)
+                    for record_id, row in restored_rows.items()
+                ]
+                heapq.heapify(state["_recent_heap"])
+            else:
+                state["recent_rows"] = None
         except (KeyError, TypeError, ValueError, AttributeError):
             return None
         return state
@@ -1849,18 +2008,141 @@ class PredictionLogStore:
         # Знімок append-only файлу: конкурентний append під час проходу
         # робить результат старшим на один батч; кешування за stat у
         # recent_predictions такий результат не затвердить.
+        # DIAG-001j: основний шлях — інкрементний стан (totals/bins/рядки
+        # з агрегату, калібрування з вибірки ≤30 тис. пар): на журналі
+        # 3,9 млн записів повний прохід + fit на всіх парах — хвилини.
         with self._lock:
             stat_key = self._file_stat_key()
             if self._cache_valid and self._records_cache is not None \
                     and self._cache_stat == stat_key:
                 records = list(self._records_cache)
                 invalid = self._cache_invalid
+                snapshot = None
             else:
                 records = None
                 invalid = 0
+                snapshot, records, invalid = self._recent_agg_snapshot_locked(limit)
+        if snapshot is not None:
+            return self._recent_finish(snapshot)
         if records is not None:
             return self._recent_from_list(records, invalid, limit)
         return self._recent_streaming(limit)
+
+    def _recent_agg_snapshot_locked(self, limit: int):
+        """Caller holds _lock. (snapshot|None, fallback_records|None, invalid).
+
+        Стан із legacy-сайдкара (без DIAG-001j полів) один раз перебудо-
+        вується потоковим сканом і встановлюється — далі recent завжди
+        із стану. Несумісний журнал —records на чесний fallback."""
+        state, records, invalid = self._agg_ready_state()
+        if state is not None and (state.get("reliability_bins") is None
+                                  or state.get("pair_sample") is None
+                                  or state.get("recent_rows") is None):
+            scan_stat = self._file_stat_key()
+            keys, scan_invalid, hasher, new_state = self._scan_and_build()
+            if new_state is not None and self._file_stat_key() == scan_stat:
+                self._keys_cache = keys
+                self._cache_stat = scan_stat
+                self._cache_invalid = scan_invalid
+                self._cache_valid = True
+                self._records_cache = None
+                self._install_agg_state(new_state, hasher)
+                state = new_state
+            else:
+                state = None
+                records = None  # потоковий dispatcher зробить чесний прохід
+        if state is None:
+            return None, records, invalid
+        return self._recent_snapshot(state, limit), None, invalid
+
+    def _recent_snapshot(self, state: dict, limit: int) -> dict:
+        """Caller holds _lock: знімок агрегатів recent із живого стану."""
+        per_model = state["per_model"]
+        per_symbol = state["per_symbol"]
+        rows = state["recent_rows"]
+        ranked = sorted(
+            rows.values(),
+            key=lambda r: (self._bar_sort_float(r.get("bar_open_time_ms")),
+                           int(r.get("_pos", 0)) if isinstance(r.get("_pos"), int) else 0),
+            reverse=True,
+        )
+        top_rows = []
+        if limit > 0:
+            for row in ranked[:limit]:
+                top_rows.append({k: v for k, v in row.items() if k != "_pos"})
+        return {
+            "count": state["status_count"], "pending": state["status_pending"],
+            "invalid": state["invalid"],
+            "resolved": sum(e["resolved"] for e in per_model.values()),
+            "scored": sum(e["scored"] for e in per_model.values()),
+            "correct": sum(e["correct"] for e in per_model.values()),
+            "brier_sum": sum(e["brier_sum"] for e in per_model.values()),
+            "log_loss_sum": sum(e["log_loss_sum"] for e in per_model.values()),
+            "prob_scored": sum(e["prob_scored"] for e in per_model.values()),
+            "effective_bars": sum(len(e.get("scored_bars") or ()) for e in per_symbol.values()),
+            "symbols_scored": sum(1 for e in per_symbol.values() if e["scored"] > 0),
+            "bins": [dict(b) for b in state["reliability_bins"]],
+            "sample": list(state["pair_sample"]),
+            "pair_seen": int(state.get("pair_seen", 0)),
+            "rows": top_rows,
+        }
+
+    def _recent_finish(self, snapshot: dict) -> dict:
+        """Збірка результату recent зі знімка; калібрування — поза локом,
+        memo за лічильником пар (fit на вибірці ≤30 тис. — ~3 с перший раз,
+        далі лише коли пара реально додалася)."""
+        pair_seen = snapshot["pair_seen"]
+        memo = self._calibration_memo
+        if memo is not None and memo[0] == pair_seen:
+            calibration = memo[1]
+        else:
+            calibration = calibration_correction(snapshot["sample"])
+            self._calibration_memo = (pair_seen, calibration)
+        scored = snapshot["scored"]
+        correct = snapshot["correct"]
+        effective_bars = snapshot["effective_bars"]
+        symbols_scored = snapshot["symbols_scored"]
+        return {
+            "predictions": snapshot["rows"],
+            "totals": {
+                "count": snapshot["count"],
+                "pending": snapshot["pending"],
+                "resolved": snapshot["resolved"],
+                "scored": scored,
+                "correct": correct,
+                "accuracy_pct": (round(100.0 * correct / scored, 2)
+                                 if scored else None),
+                "effective_bars": effective_bars,
+                "accuracy_ci95": (
+                    effective_ci95_pct(correct, scored, effective_bars)
+                    if effective_bars else wilson_ci95_pct(correct, scored)),
+                "accuracy_ci95_adjusted": (
+                    effective_adjusted_ci95_pct(
+                        correct, scored, effective_bars, symbols_scored)
+                    if effective_bars else adjusted_ci95_pct(
+                        correct, scored, symbols_scored)),
+                "symbols_scored": symbols_scored,
+                "brier": (round(snapshot["brier_sum"] / snapshot["prob_scored"], 4)
+                          if snapshot["prob_scored"] else None),
+                "log_loss": (round(snapshot["log_loss_sum"] / snapshot["prob_scored"], 4)
+                             if snapshot["prob_scored"] else None),
+            },
+            "reliability": [
+                {
+                    "bin": index,
+                    "low_pct": index * 10,
+                    "high_pct": (index + 1) * 10,
+                    "count": bucket["count"],
+                    "predicted_pct": (round(100.0 * bucket["predicted_sum"] / bucket["count"], 1)
+                                      if bucket["count"] else None),
+                    "actual_pct": (round(100.0 * bucket["up_count"] / bucket["count"], 1)
+                                   if bucket["count"] else None),
+                }
+                for index, bucket in enumerate(snapshot["bins"])
+            ],
+            "calibration_correction": calibration,
+            "invalid_lines": snapshot["invalid"],
+        }
 
     def _recent_streaming(self, limit: int = 100) -> dict:
         """Той самий результат, що _recent_from_list, але одним

@@ -507,3 +507,76 @@ def test_append_lf_bytes_and_prefix_hash_invariant(tmp_path):
     # бути відсутній у refreshed сайдкарі; коли присутній — точний.
     assert payload2.get("prefix_sha256") in (
         None, hashlib.sha256(store1.path.read_bytes()).hexdigest())
+
+
+def test_recent_from_agg_state_without_rescan(tmp_path, monkeypatch):
+    # DIAG-001j: сторінка «Битва AI» на великому журналі обслуговується
+    # інкрементним станом (totals/bins/рядки + вибірка калібрування),
+    # без повного проходу файлу на кожен запит.
+    store1 = PredictionLogStore(tmp_path)
+    store1.append_many([
+        _record(bar_index=0, actual_direction="DOWN", correct=False,
+                predicted_probability_up=0.8),
+        _pending(1),
+        _record(bar_index=2, actual_direction="UP", correct=True,
+                predicted_probability_up=0.6),
+    ])
+    pending_id = json.loads(
+        store1.path.read_text(encoding="utf-8").splitlines()[1])["record_id"]
+    _craft_resolution(store1, pending_id, outcome="UP")
+
+    store2 = PredictionLogStore(tmp_path)
+    calls = _count_scans(store2, monkeypatch)
+    first = store2._recent_predictions_from_records(limit=10)
+    assert first["totals"]["count"] == 3
+    assert first["totals"]["resolved"] == 3
+    assert first["totals"]["correct"] == 2
+    assert first["predictions"][0]["bar_index"] == 2
+    rows = {row["record_id"]: row for row in first["predictions"]}
+    assert rows[pending_id]["actual_direction"] == "UP"
+    assert rows[pending_id]["resolved"] is True
+    scans_after_first = calls["total"]
+    # Другий виклик: стан готовий — жодного нового скану журналу.
+    second = store2._recent_predictions_from_records(limit=10)
+    assert calls["total"] == scans_after_first
+    assert second == first
+    # І потокова чесна логіка дає той самий результат.
+    records, invalid = store2._read_records()
+    assert first == store2._recent_from_list(records, invalid, limit=10)
+
+
+def test_recent_legacy_sidecar_rebuilds_incremental_fields(tmp_path):
+    # DIAG-001j: сайдкар до цієї версії (без bins/sample/rows) — recent
+    # один раз перебудує стан і запише повний сайдкар; далі без сканів.
+    store1 = PredictionLogStore(tmp_path)
+    store1.append_many([_record(bar_index=i) for i in range(5)])
+    store1.status()  # встановлює v5-сайдкар із новими полями
+
+    def strip_new_fields(payload):
+        for field in ("reliability_bins", "pair_sample", "recent_rows", "seq", "pair_seen"):
+            payload.pop(field, None)
+
+    _rewrite_sidecar(store1, strip_new_fields)
+    store2 = PredictionLogStore(tmp_path)
+    result = store2._recent_predictions_from_records(limit=10)
+    assert result["totals"]["count"] == 5
+    assert result["totals"]["scored"] == 5
+    payload = _read_sidecar(store2)
+    assert payload["reliability_bins"] is not None
+    assert payload["pair_sample"] is not None
+    assert payload["recent_rows"] is not None
+    assert payload["pair_seen"] == 5
+
+
+def test_pair_sample_reservoir_is_bounded(tmp_path):
+    # DIAG-001j: вибірка калібрування не росте за межу (інакше fit на
+    # повному журналі користувача — хвилини на кожен запит сторінки).
+    from backend.app.prediction_log import _PAIR_SAMPLE_CAP
+
+    store = PredictionLogStore(tmp_path)
+    state = store._agg_empty_state(0)
+    for index in range(_PAIR_SAMPLE_CAP + 5_000):
+        store._agg_record_outcome(state, 0.3 + (index % 7) * 0.05, "UP" if index % 3 else "DOWN")
+    assert len(state["pair_sample"]) == _PAIR_SAMPLE_CAP
+    assert state["pair_seen"] == _PAIR_SAMPLE_CAP + 5_000
+    assert sum(b["count"] for b in state["reliability_bins"]) == _PAIR_SAMPLE_CAP + 5_000

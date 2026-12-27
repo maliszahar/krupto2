@@ -746,6 +746,26 @@ describe('App overview wheel fallback pagination (0.1.53)', () => {
     expect(container.querySelectorAll('tbody tr').length).toBe(30);
     expect(container.textContent).toContain('Показано 30 з 30');
   });
+
+  it('shows a manual "show more" button and does not auto-expand without scrolling (DIAG-001j)', async () => {
+    localStorage.setItem('crypto-ai-scalper.workspace.v1', JSON.stringify({
+      symbol: 'BTCUSDT', interval: '1m', sidebarOpen: true, page: 'Панель керування',
+    }));
+    mockedApi.universe.mockResolvedValue({
+      symbols: Array.from({length: 25}, (_, i) => `COIN${i}USDT`),
+      count: 25, featured: ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'XRPUSDT'],
+      source: 'BINANCE_EXCHANGEINFO', discovered_at: '2026-12-23T00:00:00+00:00', error: null,
+    } as never);
+    await renderApp();
+    // Без скролу/подій таблиця лишається на перших 20 — жодного авто-розгортання.
+    expect(container.querySelectorAll('tbody tr').length).toBe(20);
+    const button = [...container.querySelectorAll('button')]
+      .find(candidate => candidate.textContent?.includes('Показати ще'));
+    expect(button).toBeTruthy();
+    await act(async () => { button!.click(); });
+    expect(container.querySelectorAll('tbody tr').length).toBe(30);
+    expect(container.textContent).toContain('Показано 30 з 30');
+  });
 });
 
 describe('App data preparation guide (0.1.54)', () => {
@@ -972,8 +992,8 @@ describe('0.1.62 topbar cleanup, sidebar settings/logs, auto dataset rebuild', (
     await act(async () => { logsButton.click(); });
     const area = container.querySelector<HTMLTextAreaElement>('.logs-text')!;
     expect(area).toBeTruthy();
-    expect(area.value).toContain('Версія: 0.2.79');
-    expect(container.querySelector('footer.footer')?.textContent).toContain('0.2.79'); // футер без застарілої 0.1.47
+    expect(area.value).toContain('Версія: 0.2.80');
+    expect(container.querySelector('footer.footer')?.textContent).toContain('0.2.80'); // футер без застарілої 0.1.47
     expect(area.value).toContain('Самоперевірка:');
     const copyButton = [...container.querySelectorAll<HTMLButtonElement>('button')]
       .find(button => button.textContent?.includes('Копіювати діагностику'))!;
