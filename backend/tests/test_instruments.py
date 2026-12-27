@@ -255,3 +255,14 @@ def test_selfcheck_instruments_row(tmp_path, monkeypatch):
                              "snapshots": 2, "invalid_lines": 0}))
     row = next(c for c in known["checks"] if c["id"] == "instruments")
     assert row["status"] == "ok" and "600" in row["detail"]
+
+
+def test_instruments_auto_sync_due_rules():
+    # 0.2.71: порожній реєстр або снапшот віком >= доби -> потрібен автосинк;
+    # свіжий снапшот -> ні; битий timestamp -> так (чесна повторна спроба).
+    due = main_module._instruments_sync_due
+    assert due({}, T2)
+    assert due({"records": 0, "last_recorded_at_ms": None}, T2)
+    assert due({"records": 10, "last_recorded_at_ms": T1}, T2)  # рівно доба
+    assert not due({"records": 10, "last_recorded_at_ms": T2}, T2 + 1000)
+    assert due({"records": 10, "last_recorded_at_ms": "x"}, T2)

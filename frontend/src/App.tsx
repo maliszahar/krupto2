@@ -7,7 +7,7 @@ import { api, candleSelectionMatches, fmt, type CandleSnapshot, type CoinStatist
 import { fmtPrice, formatReceivedTime, freshnessLabel, freshnessTitle, loadWorkspaceSettings, saveWorkspaceSettings, type WorkspaceSettings } from './lib/presentation';
 
 // Єдина версія інтерфейсу: футер колись лишився на 0.1.47, бо магія чисел не оновлювалася разом із бампами.
-const APP_VERSION = '0.2.70';
+const APP_VERSION = '0.2.71';
 const coins = [
   {symbol:'BTCUSDT', name:'Bitcoin', ticker:'BTC', color:'#f7931a', icon:'₿'},
   {symbol:'ETHUSDT', name:'Ethereum', ticker:'ETH', color:'#8b9eff', icon:'◆'},
@@ -409,13 +409,17 @@ export default function App() {
   const closeToast=useCallback((id:number)=>setToasts(prev=>prev.filter(item=>item.id!==id)),[]);
   useEffect(()=>{
     let cancelled=false;
+    let inFlight=false; // 0.2.71: поки попередній poll чекає backend, нових не плодимо — під навантаженням вони лише накладалися й множили тайм-аути в консолі
     const poll=async()=>{
+      if(inFlight)return;
+      inFlight=true;
       try{
         const report=await api.notifications(notifyLastIdRef.current);
         if(cancelled)return;
         notifyLastIdRef.current=report.latest_id;
         showNotifications(report.items);
       }catch{/* наступний poll повторить */}
+      finally{inFlight=false}
     };
     void poll();
     const timer=window.setInterval(()=>void poll(),5000);

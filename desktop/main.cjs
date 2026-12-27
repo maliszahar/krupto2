@@ -54,6 +54,9 @@ const LONG_RUNNING_API_ROUTES = new Set([
   '/api/system/selfcheck',
   '/api/statistics/coins',
   '/api/signals/top', // SIG-001 (0.2.66): скан тренує моделі по монетах — 8 с мало (лог користувача 0.2.68: тайм-аут на /api/signals/top)
+  // 0.2.71: звіт сховища сканує дані на диску — за логом рвався за 8 с на холодному кеші.
+  '/api/system/storage',
+  '/api/system/storage/cleanup',
 ]);
 function isLongRunningApiRoute(route) {
   return LONG_RUNNING_API_ROUTES.has(String(route).split('?')[0]);
@@ -75,6 +78,10 @@ const INTERACTIVE_API_ROUTE_PREFIXES = [
   '/api/wallet/trades',
   '/api/system/status',
   '/api/protective/status',
+  // 0.2.71: поллінг сповіщень кожні 5 с — під тренуванням рвався за 8 с
+  // частіше за всіх (спам «Error occurred in handler» у користувача), хоча
+  // сам обробник — тривіальне RAM-кільце; проблема лише в бюджеті.
+  '/api/notifications',
 ];
 function apiTimeoutForRoute(route) {
   if (isLongRunningApiRoute(route)) return BACKEND_LONG_API_REQUEST_TIMEOUT_MS;

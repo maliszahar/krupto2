@@ -186,6 +186,8 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     # на >=1000 рядків після останнього експорту (інакше самоперевірка
     # тривожно червоніє і просить натиснути кнопку вручну).
     parquet_task = asyncio.create_task(_parquet_auto_refresh_loop())
+    # 0.2.71: реєстр інструментів сам підтягує снапшот, коли порожній/старий.
+    instruments_task = asyncio.create_task(_instruments_auto_sync_loop())
     # REC-001 (0.2.15): звірка при старті — після аварійного завершення
     # нові входи лишаються заблокованими, доки вердикт не чистий.
     # 0.2.70: НЕ чекаємо її тут. Холодна звірка синхронно читає обидва
@@ -240,6 +242,11 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
             await parquet_task
         except asyncio.CancelledError:
             pass
+        instruments_task.cancel()
+        try:
+            await instruments_task
+        except asyncio.CancelledError:
+            pass
         if watchdog is not None:
             watchdog.cancel()
             try:
@@ -249,7 +256,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         await service.client.close()
 
 
-app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.2.70", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.2.71", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
 logger = logging.getLogger(__name__)
 
@@ -962,6 +969,47 @@ async def instruments_sync(payload: dict | None = None):
 async def instruments_status():
     """INSTRUMENT-001: registry coverage (symbols/snapshots/invalid lines)."""
     return await asyncio.to_thread(_get_instrument_registry().status)
+
+
+_INSTRUMENTS_SYNC_FRESH_MS = 86_400_000  # 0.2.71: снапшот свіжий добу
+_INSTRUMENTS_AUTO_INTERVAL_S = 86_400.0  # 0.2.71: перевірка раз на добу
+
+
+def _instruments_sync_due(status: dict, now_ms: int) -> bool:
+    """0.2.71: автосинк потрібен, коли реєстр порожній або снапшот старий."""
+    if not status.get("records"):
+        return True
+    last = status.get("last_recorded_at_ms")
+    if last is None:
+        return True
+    try:
+        return now_ms - int(last) >= _INSTRUMENTS_SYNC_FRESH_MS
+    except (TypeError, ValueError):
+        return True
+
+
+async def _instruments_auto_sync_loop() -> None:
+    """0.2.71: реєстр інструментів синхронізується сам у фоні.
+
+    Раніше снапшот існував лише після ручної кнопки, тож самоперевірка
+    вічно попереджала «Реєстр порожній» на свіжих установках (діагностика
+    користувача 0.2.70). Тепер: порожній/старий реєстр підтягується сам
+    при старті й далі раз на добу; помилки ковтаються (фонова зручність,
+    ручна кнопка в «Стан системи» лишається і працює як раніше).
+    """
+    while True:
+        try:
+            status = await asyncio.to_thread(_get_instrument_registry().status)
+            now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+            if _instruments_sync_due(status, now_ms):
+                raw = await _market_service().exchange_info()
+                records = _parse_exchange_info(raw)
+                if records:
+                    await asyncio.to_thread(
+                        _sync_instrument_snapshot, records, now_ms)
+        except Exception:
+            pass  # наступна перевірка повторить; цикл не має права вбити застосунок
+        await asyncio.sleep(_INSTRUMENTS_AUTO_INTERVAL_S)
 
 
 @app.get("/api/system/instruments/{symbol}")
