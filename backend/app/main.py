@@ -268,7 +268,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         await service.client.close()
 
 
-app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.2.81", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.2.82", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
 logger = logging.getLogger(__name__)
 
@@ -1110,6 +1110,20 @@ async def system_status():
         payload["cpu_percent"] = await asyncio.to_thread(psutil.cpu_percent, interval=0.1)
     except Exception:
         pass
+    # DIAG-001d (0.2.82): дискові виклики psutil.disk_usage — синхронні
+    # системні виклики; на диску з повільним обліком (F:) вони блокували
+    # event loop (стек stall-29752.log: system_status → _safe_disk_usage).
+    # Тепер вони йдуть у потік разом із іншими синхронними частинами.
+    await asyncio.to_thread(_fill_system_disk_status, payload)
+    try:
+        payload.update(await asyncio.to_thread(_gpu_metrics))
+    except Exception:
+        pass
+    return payload
+
+
+def _fill_system_disk_status(payload: dict) -> None:
+    """Disk and reserve metrics of /api/system/status (blocking; run in a thread)."""
     # 0.1.83: міряємо той самий том, що й самоперевірка (каталог даних),
     # а не cwd процесу — інакше панель і перевірка показували різне.
     disk = _safe_disk_usage(str(default_data_dir()))
@@ -1124,10 +1138,6 @@ async def system_status():
         payload["program_disk_free_gb"] = round(program_disk.free / 1024**3, 2)
         payload["program_disk_total_gb"] = round(program_disk.total / 1024**3, 2)
         payload["program_disk_drive"] = Path(os.getcwd()).drive or None
-    try:
-        payload.update(await asyncio.to_thread(_gpu_metrics))
-    except Exception:
-        pass
     try:  # STOR-001 (0.4.0): резерв диска — окрема група, деградує сама (RA-14).
         store = _get_history_store()
         payload["disk_min_free_gb"] = round(store.min_free_bytes / 1024**3, 2)
@@ -1135,7 +1145,6 @@ async def system_status():
         payload["disk_reserve_ok"] = None if free is None else free >= store.min_free_bytes
     except Exception:
         pass
-    return payload
 
 
 @app.get("/api/market/symbols")

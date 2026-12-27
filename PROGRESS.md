@@ -794,6 +794,11 @@
 - Аналіз `diagnostics-2.log` (27.12, 13:43–14:14): 259 LOOP_LAG (медіана 1.4 с, макс 23.3 с), 344 SLOW_HTTP (ConnectTimeout через 18–36 с, 24hr до 61.9 с), 19 CANDLE_FAIL (stage=server_time і klines). Функцію, що блокує, файл не називає: потрібен `stall-<pid>.log` з нового запуску.
 - Тести: backend 737 passed.
 
+## Версія 0.2.82
+- DIAG-001d: `stall-29752.log` — event loop блокував `system_status` → `psutil.disk_usage` (синхронно). Винесено в потік (`_fill_system_disk_status`). Тест `test_system_status_nonblocking.py`: FAIL до, PASS після.
+- `fatal-7956.log`: access violation у потоці `json/decoder.py` (обрізаний рядок); причина не визначена, потрібні наступні fatal-файли.
+- diagnostics-4.log: LOOP_LAG до 23 с і далі; частина лагів пояснюється цим викликом.
+
 ## Версія 0.2.81
 - DIAG-001c: `faulthandler.enable` у `logs/fatal-<pid>.log`. Тести diag: 7 passed. Версію піднято до 0.2.81.
 - diagnostics-3.log: після перезапусків кожен новий backend одразу отримує пачку запитів ticker/24hr і bookTicker (поновлення опитування з фронтенду), loop лагає 1–6 с, потім падіння 0xC0000005. Стек падіння ще не отримано (UNVERIFIED).
