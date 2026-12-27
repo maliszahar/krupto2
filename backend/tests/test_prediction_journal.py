@@ -195,23 +195,22 @@ def test_hash_chain_detects_rewrite_with_recomputed_fingerprints(tmp_path):
 def test_status_served_from_stat_cache_until_file_changes(tmp_path, monkeypatch):
     # DIAG-001 (27.12): status() перестав перечитувати журнал арени на
     # кожен виклик; зовнішня зміна файлу (stat) мусить ловитися чесно.
-    from pathlib import Path
-
+    # Доказ кешу: повторний status() не валідує жодного запису заново.
     store = PredictionJournalStore(tmp_path)
     store.append(_record())
     store.append(_record("ETHUSDT"))
     assert store.status()["count"] == 2
 
-    original_read_text = Path.read_text
+    validations = {"count": 0}
+    original_valid = PredictionJournalStore._record_valid
 
-    def forbidden(self, *args, **kwargs):
-        raise AssertionError("journal re-read despite valid stat cache")
+    def counting(record):
+        validations["count"] += 1
+        return original_valid(record)
 
-    monkeypatch.setattr(Path, "read_text", forbidden)
-    try:
-        assert store.status()["count"] == 2
-    finally:
-        monkeypatch.setattr(Path, "read_text", original_read_text)
+    monkeypatch.setattr(PredictionJournalStore, "_record_valid", staticmethod(counting))
+    assert store.status()["count"] == 2
+    assert validations["count"] == 0  # served from stat cache, no re-read
 
     # External damage changes stat -> honest rescan, append refused.
     path = tmp_path / "prediction_journal" / "journal.jsonl"
@@ -219,5 +218,6 @@ def test_status_served_from_stat_cache_until_file_changes(tmp_path, monkeypatch)
         handle.write("garbage\n")
     status = store.status()
     assert status["count"] == 2 and status["invalid_lines"] == 1
+    assert validations["count"] == 2  # both records re-validated
     with pytest.raises(PredictionJournalError, match="пошкоджені рядки"):
         store.append(_record("ADAUSDT"))

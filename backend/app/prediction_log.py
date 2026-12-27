@@ -197,6 +197,14 @@ class PredictionLogStore:
         # повного перечитування; оновлюється на кожен наш append.
         self._agg_hasher = None
         self._agg_hasher_size = 0
+        # DIAG-001b (27.12): негативний кеш несумісного журналу. Якщо
+        # агрегат для конкретного stat не будується (resolution без
+        # prediction), повторні status()/stats() НЕ сканують журнал знову
+        # і НЕ ганяють дорогий catch-up, а віддають кешований чесний
+        # fallback-результат для того самого stat файла.
+        self._agg_failed_stat: tuple[int, int] | None = None
+        self._agg_failed_sidecar_stat: tuple[int, int] | None = None
+        self._fallback_cache: dict[str, tuple[tuple[int, int], object]] = {}
 
     def _agg_get(self, key, stat_key):
         with self._agg_lock:
@@ -568,6 +576,39 @@ class PredictionLogStore:
         except (OSError, ValueError, UnicodeDecodeError):
             return None
 
+    def _sidecar_file_stat(self) -> tuple[int, int] | None:
+        try:
+            stat = self._agg_path.stat()
+        except OSError:
+            return None
+        return (stat.st_size, stat.st_mtime_ns)
+
+    def _mark_agg_failed(self, journal_stat: tuple[int, int]) -> None:
+        """Caller holds _lock: запам'ятати stat, для якого агрегат не будується."""
+        self._agg_failed_stat = journal_stat
+        self._agg_failed_sidecar_stat = self._sidecar_file_stat()
+
+    def _clear_agg_failure(self) -> None:
+        """Caller holds _lock: агрегат зібрано — негативний кеш неактуальний."""
+        self._agg_failed_stat = None
+        self._agg_failed_sidecar_stat = None
+        self._fallback_cache = {}
+
+    def _fallback_result(self, key: str):
+        """Кешований fallback-результат для поточного failed-stat, або None."""
+        if self._agg_failed_stat is None or self._agg_failed_stat != self._file_stat_key():
+            return None
+        entry = self._fallback_cache.get(key)
+        if entry is None or entry[0] != self._agg_failed_stat:
+            return None
+        return copy.deepcopy(entry[1])
+
+    def _store_fallback_result(self, key: str, value) -> None:
+        """Caller holds _lock: закешувати fallback під failed-stat."""
+        if self._agg_failed_stat is not None \
+                and self._agg_failed_stat == self._file_stat_key():
+            self._fallback_cache[key] = (self._agg_failed_stat, copy.deepcopy(value))
+
     def _ensure_agg_state(self) -> bool:
         """True when incremental counters are usable. Caller holds _lock.
 
@@ -587,6 +628,13 @@ class PredictionLogStore:
             self._agg_hasher_size = 0
         stat_key = self._file_stat_key()
         if stat_key == (-1, -1):
+            return False
+        # DIAG-001b: цей вміст (або цей незмінний сайдкар) уже доводив
+        # несумісність агрегату — не повторюємо дорогий catch-up/хеш.
+        if self._agg_failed_stat == stat_key:
+            return False
+        if self._agg_failed_sidecar_stat is not None \
+                and self._agg_failed_sidecar_stat == self._sidecar_file_stat():
             return False
         try:
             payload = json.loads(self._agg_path.read_text(encoding="utf-8"))
@@ -614,6 +662,7 @@ class PredictionLogStore:
             self._agg_state_stat = stat_key
             self._agg_hasher = hasher
             self._agg_hasher_size = stat_key[0]
+            self._clear_agg_failure()
             return True
         # RA-16: сайдкар має належати саме цьому вмісту журналу (голова
         # ланцюга == хвіст файлу), а не лише цепу (size, mtime_ns).
@@ -621,9 +670,15 @@ class PredictionLogStore:
                 and payload.get("chain_head") == self._journal_tail_record_id():
             self._agg_state = state
             self._agg_state_stat = stat_key
+            self._clear_agg_failure()
             return True
         if has_prefix:
-            return self._agg_catch_up(state, covered_size, prefix_sha256, stat_key)
+            result = self._agg_catch_up(state, covered_size, prefix_sha256, stat_key)
+            if result:
+                self._clear_agg_failure()
+            else:
+                self._mark_agg_failed(stat_key)
+            return result
         # DIAG-001 (27.12, таймаути status на холодному старті): legacy v4
         # (або v5 без prefix_sha256) хешем префікса не звірити. Якщо журнал
         # лише виріс від покритої межі, наздоганяємо за хеш-ланцюгом:
@@ -635,7 +690,12 @@ class PredictionLogStore:
         if isinstance(covered_size, int) and not isinstance(covered_size, bool) \
                 and isinstance(chain_head, str) \
                 and 0 <= covered_size < stat_key[0]:
-            return self._agg_chain_catch_up(state, covered_size, chain_head, stat_key)
+            result = self._agg_chain_catch_up(state, covered_size, chain_head, stat_key)
+            if result:
+                self._clear_agg_failure()
+            else:
+                self._mark_agg_failed(stat_key)
+            return result
         return False
 
     def _verify_prefix(self, covered_size: int, prefix_sha256: str):
@@ -735,25 +795,21 @@ class PredictionLogStore:
         Caller holds _lock. Зв'язок хвоста зі станом доводиться хеш-
         ланцюгом на межі: останній запис префікса у файлі має бути
         chain_head сайдкара, а перший запис хвоста — валідним і явно
-        мати prev_fingerprint == chain_head. Префікс потоково хешується
-        (без парсингу) для майбутніх v5-персистів. Будь-який розрив —
-        False і чесна повна перебудова, як раніше."""
+        мати prev_fingerprint == chain_head. Будь-який розрив — False і
+        чесна повна перебудова, як раніше.
+
+        DIAG-001b: префікс навмисно НЕ хешується на цьому шляху (це був
+        зайвий повний прохід сотень МБ саме в першому status()); хешер
+        лишається порожнім, і сайдкар персиститься без prefix_sha256 —
+        наступний запуск знову наздожене його ланцюгом за хвіст."""
         if self._prefix_tail_record_id(covered_size) != chain_head:
             return False
-        hasher = hashlib.sha256()
         expected_prev = chain_head
         linked = False
         try:
             with self._path.open("rb") as handle:
-                remaining = covered_size
-                while remaining > 0:
-                    chunk = handle.read(min(1 << 20, remaining))
-                    if not chunk:
-                        return False  # журнал коротший за покритий префікс
-                    hasher.update(chunk)
-                    remaining -= len(chunk)
+                handle.seek(covered_size)
                 for raw in handle:
-                    hasher.update(raw)
                     for line in raw.decode("utf-8").splitlines():
                         record, expected_prev = self._validated_record(line, expected_prev)
                         if record is None:
@@ -776,17 +832,17 @@ class PredictionLogStore:
             return False  # хвіст порожній/зовнішній запис під час catch-up
         self._agg_state = state
         self._agg_state_stat = stat_key
-        self._agg_hasher = hasher
-        self._agg_hasher_size = stat_key[0]
-        self._persist_agg_state(force=True)
+        self._agg_hasher = None
+        self._agg_hasher_size = 0
+        self._persist_agg_state(force=True, hash_prefix=False)
         return True
 
     def _ensure_prefix_hasher(self, size: int) -> str | None:
         """Hexdigest SHA-256 журналу[0:size], підтримуючи інкрементний хешер.
 
-        Caller holds _lock. Якщо живий хешер уже покриває саме цей розмір —
-        digest без читання файлу; інакше файл потоково перехешовується один
-        раз (сталість гарантується stat-перевірками викликачів)."""
+        Caller holds _lock. Живий хешер уже покриває саме цей розмір —
+        digest без читання; інакше файл потоково хешується один раз
+        (без парсингу: секунди, не десятки секунд сканування)."""
         if size < 0:
             return None
         if self._agg_hasher is not None and self._agg_hasher_size == size:
@@ -807,7 +863,7 @@ class PredictionLogStore:
         self._agg_hasher_size = size
         return hasher.hexdigest()
 
-    def _persist_agg_state(self, force: bool = False) -> None:
+    def _persist_agg_state(self, force: bool = False, hash_prefix: bool = True) -> None:
         """Best-effort sidecar write. Caller holds _lock.
 
         Троттлінг 2 с: повна серіалізація стану на кожен append при великому
@@ -821,8 +877,19 @@ class PredictionLogStore:
             return
         self._agg_last_persist = now
         stat_key = self._file_stat_key()
-        payload = self._agg_state_to_payload(
-            self._agg_state, stat_key, self._ensure_prefix_hasher(stat_key[0]))
+        # DIAG-001b: prefix_sha256 береться з живого інкрементного хешера;
+        # відсутній хешер потоково хешується один раз (без парсингу) —
+        # кожен v5-сайдкар несе хеш префікса, тож точний пін і hash
+        # catch-up однаково сильні. Єдиний виняток — chain catch-up
+        # (hash_prefix=False): там повний хеш свідомо відкладено з
+        # критичного шляху першого status(), сайдкар тимчасово без нього.
+        if hash_prefix:
+            prefix_sha256 = self._ensure_prefix_hasher(stat_key[0])
+        elif self._agg_hasher is not None and self._agg_hasher_size == stat_key[0]:
+            prefix_sha256 = self._agg_hasher.hexdigest()
+        else:
+            prefix_sha256 = None
+        payload = self._agg_state_to_payload(self._agg_state, stat_key, prefix_sha256)
         # RA-16: хеш від вмісту сайдкара; будь-яка правка полів без
         # перерахунку хеша відхиляється при читанні (перебудова з журналу).
         payload["sidecar_sha256"] = _fingerprint(payload)
@@ -854,6 +921,11 @@ class PredictionLogStore:
         post-write hook / lazy rebuild will handle it."""
         if self._agg_state is not None:
             return
+        # DIAG-001b: незмінний сайдкар уже падав на catch-up — не читаємо
+        # і не хешуємо його на кожен append (це був лок-хог на live-циклах).
+        if self._agg_failed_sidecar_stat is not None \
+                and self._agg_failed_sidecar_stat == self._sidecar_file_stat():
+            return
         stat_key = self._file_stat_key()
         try:
             payload = json.loads(self._agg_path.read_text(encoding="utf-8"))
@@ -865,6 +937,7 @@ class PredictionLogStore:
             self._agg_state = self._agg_state_from_payload(payload)
             if self._agg_state is not None:
                 self._agg_state_stat = stat_key
+                self._clear_agg_failure()
                 return
         if (self._cache_valid and self._records_cache is not None
                 and self._cache_stat == stat_key):
@@ -872,6 +945,9 @@ class PredictionLogStore:
             if state is not None:
                 self._agg_state = state
                 self._agg_state_stat = stat_key
+                self._clear_agg_failure()
+            else:
+                self._mark_agg_failed(stat_key)
 
     def _install_agg_state(self, state: dict, hasher=None) -> None:
         """Caller holds _lock: state стає живим агрегатом, сайдкар — force.
@@ -881,6 +957,7 @@ class PredictionLogStore:
         записів і результат читається зі стану."""
         self._agg_state = state
         self._agg_state_stat = self._file_stat_key()
+        self._clear_agg_failure()
         if hasher is not None and self._agg_state_stat[0] >= 0:
             self._agg_hasher = hasher
             self._agg_hasher_size = self._agg_state_stat[0]
@@ -900,6 +977,19 @@ class PredictionLogStore:
         if self._ensure_agg_state():
             return self._agg_state, None, None
         scan_stat = self._file_stat_key()
+        # DIAG-001b: валідний кеш записів для того самого stat — без скану
+        # (раніше _agg_ready_state сканував журнал на кожен виклик, навіть
+        # коли _read_records міг віддати кеш).
+        if self._cache_valid and self._records_cache is not None \
+                and self._cache_stat == scan_stat:
+            records = list(self._records_cache)
+            invalid = self._cache_invalid
+            state = self._agg_build_from_list(records, invalid)
+            if state is None:
+                self._mark_agg_failed(scan_stat)
+                return None, records, invalid
+            self._install_agg_state(state)
+            return state, None, None
         records, keys, invalid, hasher = self._scan_journal(collect_records=True)
         stable = self._file_stat_key() == scan_stat
         if stable:
@@ -910,6 +1000,9 @@ class PredictionLogStore:
             self._records_cache = records if len(records) <= _RECORDS_CACHE_MAX else None
         state = self._agg_build_from_list(records, invalid)
         if state is None:
+            # DIAG-001b: запам'ятовуємо несумісний stat — повторні виклики
+            # віддадуть кешований fallback без нового скану/хешу.
+            self._mark_agg_failed(scan_stat)
             return None, records, invalid
         self._install_agg_state(state, hasher if stable else None)
         return state, None, None
@@ -1136,6 +1229,9 @@ class PredictionLogStore:
                 self._agg_state_stat = None
                 self._agg_hasher = None
                 self._agg_hasher_size = 0
+                # DIAG-001b: пакет не застосувався до агрегату — цей вміст
+                # несумісний; наступні append/status не ганятимуть catch-up.
+                self._mark_agg_failed(self._file_stat_key())
         return len(lines)
 
     def append_many(self, records: list[dict]) -> int:
@@ -1351,10 +1447,16 @@ class PredictionLogStore:
         # перерахунку журналу; за розбіжності — чесний повний перерахунок
         # (DIAG-001: один скан на результат і на стан, а не два).
         with self._lock:
+            cached = self._fallback_result("per_symbol")
+            if cached is not None:
+                return cached
             state, records, _invalid = self._agg_ready_state()
             if state is not None:
                 return self._finalize_per_symbol()
-        return self._per_symbol_stats_from_records(records)
+        result = self._per_symbol_stats_from_records(records)
+        with self._lock:
+            self._store_fallback_result("per_symbol", result)
+        return result
 
     def _per_symbol_stats_from_records(self, records: list[dict]) -> dict[str, dict]:
         """Per-symbol prediction accounting for the coin statistics page (0.1.93).
@@ -1435,10 +1537,16 @@ class PredictionLogStore:
     def per_model_stats(self) -> dict[str, dict]:
         # DIAG-001: один скан на результат і на стан (було два).
         with self._lock:
+            cached = self._fallback_result("per_model")
+            if cached is not None:
+                return cached
             state, records, _invalid = self._agg_ready_state()
             if state is not None:
                 return self._finalize_per_model()
-        return self._per_model_stats_from_records(records)
+        result = self._per_model_stats_from_records(records)
+        with self._lock:
+            self._store_fallback_result("per_model", result)
+        return result
 
     def _per_model_stats_from_records(self, records: list[dict]) -> dict[str, dict]:
         """Per-strategy prediction accounting for the model arena (0.1.110).
@@ -1516,7 +1624,11 @@ class PredictionLogStore:
         стратегію сигналу й тому ніколи не торгує за чужу ймовірність.
         """
         # DIAG-001: один скан на результат і на стан (було два).
+        cache_key = f"latest:{strategy!r}"
         with self._lock:
+            cached = self._fallback_result(cache_key)
+            if cached is not None:
+                return cached
             state, records, _invalid = self._agg_ready_state()
             if state is not None:
                 if strategy is None:
@@ -1526,7 +1638,10 @@ class PredictionLogStore:
                     for (symbol, interval, horizon, name), entry in self._agg_state["latest_by_strategy"].items()
                     if name == strategy
                 }
-        return self._latest_predictions_from_records(strategy, records)
+        result = self._latest_predictions_from_records(strategy, records)
+        with self._lock:
+            self._store_fallback_result(cache_key, result)
+        return result
 
     def _latest_predictions_from_records(self, strategy: str | None,
                                          records: list[dict]) -> dict[tuple[str, str, int], dict]:
@@ -1713,7 +1828,12 @@ class PredictionLogStore:
     def status(self) -> dict:
         # DIAG-001: один скан на результат і на стан (було два поспіль);
         # холодний старт — catch-up із сайдкара взагалі без скану.
+        # DIAG-001b: на несумісному журналі fallback-результат кешується
+        # за stat — повторні виклики O(1) замість скану на кожен поллінг.
         with self._lock:
+            cached = self._fallback_result("status")
+            if cached is not None:
+                return cached
             state, records, invalid = self._agg_ready_state()
             if state is not None:
                 return {"count": state["status_count"],
@@ -1724,4 +1844,7 @@ class PredictionLogStore:
         resolved_ids = self._resolved_ids(records)
         predictions = [r for r in records if self._is_prediction(r)]
         pending = sum(1 for r in predictions if r["record_id"] not in resolved_ids)
-        return {"count": len(predictions), "pending": pending, "invalid_lines": invalid}
+        result = {"count": len(predictions), "pending": pending, "invalid_lines": invalid}
+        with self._lock:
+            self._store_fallback_result("status", result)
+        return result

@@ -256,7 +256,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         await service.client.close()
 
 
-app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.2.72", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.2.73", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
 logger = logging.getLogger(__name__)
 
@@ -4421,8 +4421,15 @@ async def history_per_bar_all_cancel():
 @app.get("/api/predictions/status")
 async def predictions_status():
     """PRED-001/002: стан журналу прогнозів прогонів і журналу по свічках."""
-    status = await asyncio.to_thread(_get_prediction_journal().status)
-    status["prediction_log"] = await asyncio.to_thread(_get_prediction_log().status)
+    # DIAG-001b: журнали незалежні — рахуємо паралельно в потоках, стіна =
+    # max, а не сума (на холодному старті обидва можуть вперше сканувати/
+    # наздоганяти свої кеші під своїми локами).
+    journal_status, prediction_log_status = await asyncio.gather(
+        asyncio.to_thread(_get_prediction_journal().status),
+        asyncio.to_thread(_get_prediction_log().status),
+    )
+    status = journal_status
+    status["prediction_log"] = prediction_log_status
     # RA-21: останній прохід фонового live-циклу з лічильниками пропусків.
     status["live_cycle"] = dict(_live_cycle_last_summary)
     return status

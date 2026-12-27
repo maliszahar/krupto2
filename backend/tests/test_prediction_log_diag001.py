@@ -96,7 +96,7 @@ def test_cold_status_catches_up_without_rescan(tmp_path, monkeypatch):
     store2 = PredictionLogStore(tmp_path)
     calls = _count_scans(store2, monkeypatch)
     assert store2.status() == {"count": 6, "pending": 0, "invalid_lines": 0}
-    assert calls["total"] == 0  # catch-up only: prefix hash + tail parse
+    assert calls["total"] == 0  # catch-up (hash або chain) + tail parse only
     refreshed = _read_sidecar(store2)
     assert refreshed["size"] == store1.path.stat().st_size
     assert refreshed["prefix_sha256"] == hashlib.sha256(store1.path.read_bytes()).hexdigest()
@@ -142,7 +142,7 @@ def test_catchup_rejects_tampered_prefix_and_rebuilds_honestly(tmp_path):
 def test_catchup_counts_tail_damage_and_chain_break(tmp_path, monkeypatch):
     store1 = PredictionLogStore(tmp_path)
     store1.append_many([_pending(i) for i in range(3)])
-    store1.status()  # persist
+    store1.status()  # persist (із prefix_sha256: хеш потоково, без скану)
 
     last = json.loads(store1.path.read_text(encoding="utf-8").splitlines()[-1])
     body = {key: value for key, value in last.items() if key != "record_id"}
@@ -284,7 +284,9 @@ def test_v4_sidecar_stale_tail_catches_up_via_chain_without_scan(tmp_path, monke
     assert calls["records"] == 0  # chain catch-up over the tail only
     upgraded = _read_sidecar(store2)
     assert upgraded["version"] == 5
-    assert upgraded["prefix_sha256"] == hashlib.sha256(store1.path.read_bytes()).hexdigest()
+    # DIAG-001b: chain catch-up свідомо НЕ хешує префікс на шляху status() —
+    # сайдкар лишається без prefix_sha256 до наступної повної перебудови.
+    assert "prefix_sha256" not in upgraded
 
     _sidecar_path(store2).unlink(missing_ok=True)
     store3 = PredictionLogStore(tmp_path)
@@ -335,6 +337,63 @@ def test_v4_chain_catchup_bad_sidecar_head_falls_back_to_scan(tmp_path, monkeypa
     calls = _count_scans(store2, monkeypatch)
     assert store2.status() == {"count": 4, "pending": 4, "invalid_lines": 0}
     assert calls["records"] == 1  # prefix tail id != sidecar head -> full scan
+
+
+def _craft_resolution(store, prediction_record_id, outcome="UP"):
+    """Append a chain-valid resolution by hand (bypassing store dedup)."""
+    lines = store.path.read_text(encoding="utf-8").splitlines()
+    lines = [line for line in lines if line.strip()]
+    prev = json.loads(lines[-1])["record_id"] if lines else ""
+    body = {
+        "prediction_version": "per-bar-predictions-v2",
+        "kind": "resolution",
+        "symbol": "BTCUSDT",
+        "interval": "1m",
+        "horizon_bars": 5,
+        "strategy": "logistic",
+        "model_version": "logistic-stdlib-v1",
+        "bar_index": 0,
+        "bar_open_time_ms": 600_000,
+        "prediction_record_id": prediction_record_id,
+        "actual_direction": outcome,
+        "correct": True if outcome == "UP" else None,
+        "app_version": "test",
+        "prev_fingerprint": prev,
+    }
+    body["recorded_at"] = "2026-12-27T00:00:00+00:00"
+    stored = {**body, "record_id": _fingerprint(body)}
+    with store.path.open("a", encoding="utf-8") as handle:
+        handle.write(_canonical(stored) + "\n")
+    return stored
+
+
+def test_inconsistent_journal_fallback_cached_not_rescanned(tmp_path, monkeypatch):
+    # DIAG-001b: журнал із дубльованою резолюцією ніколи не будує агрегат.
+    # Раніше КОЖЕН status() сканував його наново (620 тис. рядків у
+    # користувача -> вічні таймаути 30 с на кожен поллінг).
+    store1 = PredictionLogStore(tmp_path)
+    store1.append_many([_pending(0)])
+    prediction_id = json.loads(
+        store1.path.read_text(encoding="utf-8").splitlines()[-1])["record_id"]
+    _craft_resolution(store1, prediction_id)   # валідна резолюція
+    _craft_resolution(store1, prediction_id)   # дублікат -> агрегат не будується
+
+    store2 = PredictionLogStore(tmp_path)
+    calls = _count_scans(store2, monkeypatch)
+    assert store2.status() == {"count": 1, "pending": 0, "invalid_lines": 0}
+    assert calls["records"] == 1
+    # Повторні виклики: fallback із кешу за stat, без нових сканів.
+    assert store2.status() == {"count": 1, "pending": 0, "invalid_lines": 0}
+    assert store2.per_symbol_stats()["BTCUSDT"]["predictions"] == 1
+    assert store2.per_symbol_stats()["BTCUSDT"]["resolved"] == 1
+    assert store2.latest_predictions()[("BTCUSDT", "1m", 5)]["direction"] == "UP"
+    assert calls["records"] == 1
+
+    # Append працює і не запускає дорогий catch-up на незмінному сайдкарі;
+    # новий stat -> fallback перераховується один раз (з кешу записів).
+    assert store2.append_many([_record(bar_index=77, actual_direction="UP")]) == 1
+    assert store2.status() == {"count": 2, "pending": 0, "invalid_lines": 0}
+    assert calls["records"] == 1
 
 
 def test_append_lf_bytes_and_prefix_hash_invariant(tmp_path):

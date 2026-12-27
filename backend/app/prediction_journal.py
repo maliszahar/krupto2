@@ -297,29 +297,32 @@ class PredictionJournalStore:
         # RA-16: очікуваний хвіст ланцюга — record_id попереднього
         # валідного запису ("" для першого). Legacy-записи без поля
         # приймаються (старі журнали), але ланцюг далі ведеться від них.
+        # DIAG-001b: стрімінг рядок за рядком — раніше read_text +
+        # splitlines тримали 2–3 копії всього файлу в RAM на кожен виклик.
         expected_prev = ""
-        lines = self._path.read_text(encoding="utf-8").splitlines()
-        for line in lines:
-            if not line.strip():
-                invalid += 1
-                continue
-            try:
-                record = json.loads(line)
-            except ValueError:
-                invalid += 1
-                continue
-            if not isinstance(record, dict) or not self._record_valid(record):
-                invalid += 1
-                continue
-            if record.get("seq") != len(records) + 1:
-                invalid += 1
-                continue
-            chain_prev = record.get("prev_fingerprint")
-            if chain_prev is not None and chain_prev != expected_prev:
-                invalid += 1
-                continue
-            records.append(record)
-            expected_prev = record["record_id"]
+        with self._path.open("rb") as handle:
+            for raw in handle:
+                for line in raw.decode("utf-8").splitlines():
+                    if not line.strip():
+                        invalid += 1
+                        continue
+                    try:
+                        record = json.loads(line)
+                    except ValueError:
+                        invalid += 1
+                        continue
+                    if not isinstance(record, dict) or not self._record_valid(record):
+                        invalid += 1
+                        continue
+                    if record.get("seq") != len(records) + 1:
+                        invalid += 1
+                        continue
+                    chain_prev = record.get("prev_fingerprint")
+                    if chain_prev is not None and chain_prev != expected_prev:
+                        invalid += 1
+                        continue
+                    records.append(record)
+                    expected_prev = record["record_id"]
         if self._file_stat_key() == stat_key and len(records) <= _JOURNAL_CACHE_MAX:
             self._cache_stat = stat_key
             self._cache_records = records
