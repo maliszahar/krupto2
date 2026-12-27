@@ -38,6 +38,9 @@ test('candle HTTP operation budget is shorter than Electron IPC timeout', () => 
   assert.match(main, /'\/api\/history\/dataset\/status'/);
   assert.match(main, /'\/api\/system\/selfcheck'/);
   assert.match(main, /'\/api\/statistics\/coins'/);
+  // 0.2.69: SIG-001 скан топ-сигналів тренує моделі по монетах; 8 с IPC-тайм-ауту
+  // рвав запит на машині користувача (лог 0.2.68) — маршрут довгий.
+  assert.match(main, /'\/api\/signals\/top'/);
   // 0.2.30: папка даних біля програми — вказівник data-folder.txt + env у backend.
   assert.match(main, /data-folder\.txt/);
   assert.match(main, /CRYPTO_AI_SCALPER_DATA_DIR: dataDirInfo\(\)\.current/);

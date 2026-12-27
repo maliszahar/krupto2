@@ -972,8 +972,8 @@ describe('0.1.62 topbar cleanup, sidebar settings/logs, auto dataset rebuild', (
     await act(async () => { logsButton.click(); });
     const area = container.querySelector<HTMLTextAreaElement>('.logs-text')!;
     expect(area).toBeTruthy();
-    expect(area.value).toContain('Версія: 0.2.68');
-    expect(container.querySelector('footer.footer')?.textContent).toContain('0.2.68'); // футер без застарілої 0.1.47
+    expect(area.value).toContain('Версія: 0.2.69');
+    expect(container.querySelector('footer.footer')?.textContent).toContain('0.2.69'); // футер без застарілої 0.1.47
     expect(area.value).toContain('Самоперевірка:');
     const copyButton = [...container.querySelectorAll<HTMLButtonElement>('button')]
       .find(button => button.textContent?.includes('Копіювати діагностику'))!;
@@ -2156,10 +2156,10 @@ describe('0.2.64 competition lab (LAB-001 virtual-money race)', () => {
   });
 });
 
-describe('0.2.66 combined top signals (SIG-001)', () => {
+describe('0.2.69 combined top signals menu page (SIG-001)', () => {
   it('fetches the top list and renders combined chance, label and per-model votes', async () => {
     localStorage.setItem('crypto-ai-scalper.workspace.v1', JSON.stringify({
-      symbol: 'BTCUSDT', interval: '1m', sidebarOpen: true, page: 'Стан системи',
+      symbol: 'BTCUSDT', interval: '1m', sidebarOpen: true, page: 'Панель керування',
     }));
     mockedApi.historyDatasetStatus.mockResolvedValue({
       datasets: [{dataset_id: 'abc', interval: '1m', as_of_ms: null, built_at: '2026-12-21T10:00:00Z', status: 'OK', series_count: 5, ok_count: 5, degraded_count: 0, invalid_count: 0, error_count: 0, total_rows: 10000, total_missing_steps: 0, total_feature_rows: 9900}],
@@ -2187,6 +2187,14 @@ describe('0.2.66 combined top signals (SIG-001)', () => {
       note: 'Це довідка за минулими свічами, не фінансова порада.',
     } as never);
     await renderApp();
+    // 0.2.69: топ сигналів — окремий пункт меню (і кнопка праворуч угорі), а не блок
+    // десь унизу «Стан системи»; клік по пункту меню відкриває його сторінку.
+    expect(container.querySelector('.top-signals-btn')?.textContent).toContain('Топ сигналів');
+    const navButton = [...container.querySelectorAll<HTMLButtonElement>('nav .nav-item')]
+      .find(candidate => candidate.textContent?.includes('Топ сигналів'))!;
+    expect(navButton).toBeTruthy();
+    await act(async () => { navButton.click(); });
+    expect(container.querySelector('.signals-panel h2')?.textContent).toBe('Топ сигналів');
     const select = container.querySelector<HTMLSelectElement>('select[aria-label="Кількість монет у топі сигналів"]')!;
     expect(select).not.toBeNull();
     const setter = Object.getOwnPropertyDescriptor(

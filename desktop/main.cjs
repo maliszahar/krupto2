@@ -53,6 +53,7 @@ const LONG_RUNNING_API_ROUTES = new Set([
   '/api/history/per-bar-all/status', // 0.2.35
   '/api/system/selfcheck',
   '/api/statistics/coins',
+  '/api/signals/top', // SIG-001 (0.2.66): скан тренує моделі по монетах — 8 с мало (лог користувача 0.2.68: тайм-аут на /api/signals/top)
 ]);
 function isLongRunningApiRoute(route) {
   return LONG_RUNNING_API_ROUTES.has(String(route).split('?')[0]);
