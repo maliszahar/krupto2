@@ -364,6 +364,11 @@ export function WalletPanel({symbols, activeSymbol, onTradeSymbolChange, onOpenC
   const [busyTopup, setBusyTopup] = useState(false);
   const [topupNote, setTopupNote] = useState<string | null>(null);
   const topupKeyRef = useRef(crypto.randomUUID());
+  // WALLET-001 (0.2.57): скидання рахунку — лише із явною галочкою підтвердження.
+  const [resetConfirm, setResetConfirm] = useState(false);
+  const [busyReset, setBusyReset] = useState(false);
+  const [resetNote, setResetNote] = useState<string | null>(null);
+  const resetKeyRef = useRef(crypto.randomUUID());
   const [side, setSide] = useState<'BUY' | 'SELL'>('BUY');
   const [tradeSymbol, setTradeSymbolState] = useState(
     () => (activeSymbol && isTradeSymbol(activeSymbol) ? activeSymbol : 'BTCUSDT'),
@@ -894,6 +899,26 @@ export function WalletPanel({symbols, activeSymbol, onTradeSymbolChange, onOpenC
     }
   };
 
+  const executeReset = async () => {
+    if (!resetConfirm) {
+      setResetNote('Позначте підтвердження нижче, щоб скинути рахунок.');
+      return;
+    }
+    setBusyReset(true);
+    setResetNote(null);
+    try {
+      const next = await api.walletReset(true, resetKeyRef.current);
+      resetKeyRef.current = crypto.randomUUID();
+      setResetConfirm(false);
+      setStatus(next);
+      setResetNote('Рахунок скинуто: журнал архівовано поруч із поточним. Задайте початковий баланс заново.');
+    } catch (cause) {
+      setResetNote(errorText(cause, 'Не вдалося скинути віртуальний рахунок.'));
+    } finally {
+      setBusyReset(false);
+    }
+  };
+
   const selectedPosition = status?.positions.find(position => position.symbol === tradeSymbol);
   const orderFor = (symbol: string) => orders.find(order => order.symbol === symbol);
   // Нереалізований результат позиції за останньою ціною: USDT і % від собівартості.
@@ -962,6 +987,7 @@ export function WalletPanel({symbols, activeSymbol, onTradeSymbolChange, onOpenC
           </button>
         </div>
       )}
+      {resetNote && <p className="wallet-result">{resetNote}</p>}
 
       {status && status.initialized && (
         <>
@@ -982,6 +1008,32 @@ export function WalletPanel({symbols, activeSymbol, onTradeSymbolChange, onOpenC
             </button>
             <small>Віртуальні USDT у той самий журнал (EQUITY:TOPUP); повтор із тим самим ключем не подвоює суму.{status.topups_total_usdt && Number(status.topups_total_usdt) !== 0 ? ` Поповнено загалом: ${fmt(status.topups_total_usdt, 2)} USDT.` : ''}</small>
             {topupNote && <p className="wallet-result">{topupNote}</p>}
+          </div>
+
+          <div className="wallet-reset">
+            <h3>Скидання віртуального рахунку</h3>
+            <p className="wallet-note">
+              Журнал буде закрито й архівовано поруч із поточним (файл не видаляється),
+              усі позиції та історія зникнуть із гаманця, баланс стане нульовим.
+              Далі рахунок створюється заново. Активні захисні/лімітні ордери та
+              увімкнений paper-цикл блокують скидання.
+            </p>
+            <label className="wallet-check">
+              <input
+                type="checkbox"
+                checked={resetConfirm}
+                onChange={event => setResetConfirm(event.target.checked)}
+              />
+              <span>Розумію: усе в цьому гаманці буде скинуто (архів журналу збережеться)</span>
+            </label>
+            <button
+              type="button"
+              className="wallet-create-btn"
+              onClick={() => void executeReset()}
+              disabled={busyReset || !resetConfirm}
+            >
+              {busyReset ? 'Скидаємо…' : 'Скинути віртуальний рахунок'}
+            </button>
           </div>
 
           {status.positions.length > 0 && (

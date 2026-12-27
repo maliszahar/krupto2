@@ -1015,6 +1015,8 @@ export const api = {
   walletStatus: () => get<WalletStatus>('/api/wallet/status'),
   walletTopup: (amountUsdt: string, idempotencyKey: string) =>
     post<WalletStatus>('/api/wallet/topup', {amount_usdt: amountUsdt, idempotency_key: idempotencyKey}),
+  walletReset: (confirm: boolean, idempotencyKey: string) =>
+    post<WalletStatus>('/api/wallet/reset', {confirm, idempotency_key: idempotencyKey}),
   feeSettings: () => get<FeeSettings>('/api/wallet/fee-settings'),
   setFeeSettings: (mode: string) => post<FeeSettings>('/api/wallet/fee-settings', {mode}),
   walletSnapshots: () => get<WalletSnapshots>('/api/wallet/snapshots'),

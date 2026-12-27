@@ -12,6 +12,7 @@ vi.mock('../lib/api', async importOriginal => {
     api: {
       walletStatus: vi.fn(),
       walletTopup: vi.fn(),
+      walletReset: vi.fn(),
       setFeeSettings: vi.fn(),
       walletInitialize: vi.fn(),
       walletBuy: vi.fn(),
@@ -507,5 +508,32 @@ describe('WalletPanel top-up (WALLET-001, 0.2.56)', () => {
     expect(typeof key).toBe('string');
     expect(key.length).toBeGreaterThan(0);
     expect(container.textContent).toContain('Поповнено на 1,000.00 USDT');
+  });
+});
+
+describe('WalletPanel wallet reset (WALLET-001, 0.2.57)', () => {
+  it('reset button stays disabled until the confirmation checkbox is ticked', async () => {
+    mockedApi.walletReset.mockResolvedValue({
+      ...statusWithBnbPosition, initialized: false, positions: [], cash_usdt: '0',
+    } as never);
+    await act(async () => { root.render(<WalletPanel />); });
+
+    const resetButton = [...container.querySelectorAll<HTMLButtonElement>('button')]
+      .find(button => button.textContent === 'Скинути віртуальний рахунок');
+    expect(resetButton).toBeTruthy();
+    expect(resetButton!.disabled).toBe(true);
+
+    const checkbox = container.querySelector<HTMLInputElement>('.wallet-reset input[type="checkbox"]');
+    expect(checkbox).toBeTruthy();
+    await act(async () => { checkbox!.click(); });
+    expect(resetButton!.disabled).toBe(false);
+
+    await act(async () => { resetButton!.click(); });
+    expect(mockedApi.walletReset).toHaveBeenCalledTimes(1);
+    const [confirm, key] = mockedApi.walletReset.mock.calls[0] as unknown as [boolean, string];
+    expect(confirm).toBe(true);
+    expect(typeof key).toBe('string');
+    expect(key.length).toBeGreaterThan(0);
+    expect(container.textContent).toContain('Рахунок скинуто');
   });
 });

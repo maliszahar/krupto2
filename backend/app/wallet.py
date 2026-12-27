@@ -284,6 +284,60 @@ class SpotPaperWallet:
                 raise WalletError(str(exc)) from exc
             return self.snapshot()
 
+    def reset(self, idempotency_key: str) -> SpotWalletSnapshot:
+        """WALLET-001 (0.2.57): скинути гаманець — архів журналу, свіжий порожній.
+
+        Поточний журнал закривається, перейменовується в архів
+        `paper-ledger.reset-<ts>-<id>.sqlite3` поруч (і лишається на диску;
+        резервні копії з `_create_snapshot` теж зберігаються) і на тому
+        самому шляху створюється порожній Ledger: гаманець неініціалізований,
+        початковий баланс задається заново через `initialize`. Повторне
+        скидання вже порожнього гаманця — no-op із тим самим результатом
+        (станова ідемпотентність), тому ключ тут лише журнално-особистий
+        маркер виклику, а не запис у новому журналі. Усе під тим самим
+        локом, що й угоди: жодна угода не може торкнутися журналу в момент
+        заміни файлу.
+        """
+        if not isinstance(idempotency_key, str) or not idempotency_key.strip():
+            raise WalletError("Скидання гаманця потребує ідемпотентного ключа.")
+        with self._lock:
+            entries = self._ledger.entries()
+            if not entries:
+                return self.snapshot()
+            self._require_known_journal(entries)
+            db_path = self._ledger.database_path
+            if db_path is None:
+                raise WalletError("Скидання можливе лише для persistent журналу гаманця.")
+            self._create_snapshot()
+            timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+            archive_path = db_path.with_name(
+                f"{db_path.stem}.reset-{timestamp}-{uuid4().hex[:8]}{db_path.suffix}")
+            old_ledger = self._ledger
+            old_ledger.close()
+            moved: list[tuple[Path, Path]] = []
+            try:
+                for suffix in ("", "-wal", "-shm"):
+                    source = Path(str(db_path) + suffix)
+                    if source.exists():
+                        target = Path(str(archive_path) + suffix)
+                        source.rename(target)
+                        moved.append((source, target))
+                self._ledger = Ledger(db_path)
+            except (OSError, LedgerError) as exc:
+                for source, target in reversed(moved):
+                    try:
+                        target.rename(source)
+                    except OSError:
+                        pass
+                try:
+                    self._ledger = Ledger(db_path)
+                except LedgerError:
+                    pass  # архів на диску цілий; гаманець лишиться закритим
+                raise WalletError(
+                    f"Не вдалося архівувати журнал гаманця ({exc}); "
+                    f"архівна копія: {archive_path}. Гаманець не скинуто.") from exc
+            return self.snapshot()
+
     def _positions_from_balances(self, balances, base_fees_by_symbol=None,
                                  bnb_fees_paid: Decimal = Decimal("0")) -> tuple[PaperPosition, ...]:
         positions: list[PaperPosition] = []

@@ -118,6 +118,7 @@ from .selfcheck import build_selfcheck
 from .storage import perform_cleanup, storage_report
 from .notifications import STORE as _notification_store
 from .limit_orders import (CANCELLED as LIMIT_CANCELLED, FILLED as LIMIT_FILLED,
+                             PLACED as LIMIT_PLACED,
                            PLACED as LIMIT_PLACED, REJECTED as LIMIT_REJECTED,
                            LimitOrderError, LimitOrderStore, limit_order_payload,
                            new_limit_order)
@@ -234,7 +235,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         await service.client.close()
 
 
-app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.2.56", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.2.57", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
 logger = logging.getLogger(__name__)
 
@@ -466,6 +467,11 @@ class WalletInitializeRequest(BaseModel):
 
 class WalletTopupRequest(BaseModel):
     amount_usdt: str
+    idempotency_key: str
+
+
+class WalletResetRequest(BaseModel):
+    confirm: bool
     idempotency_key: str
 
 
@@ -1355,6 +1361,69 @@ async def wallet_topup(payload: WalletTopupRequest):
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except OSError as exc:
         raise HTTPException(status_code=503, detail="Не вдалося записати локальний журнал віртуального гаманця.") from exc
+    return _wallet_payload(snapshot, _current_fee_mode())
+
+
+@app.post("/api/wallet/reset")
+async def wallet_reset(payload: WalletResetRequest):
+    """WALLET-001 (0.2.57): скидання віртуального рахунку з архівом журналу.
+
+    Деструктивна операція: потребує явного confirm=true, блокується за
+    активних захисних/лімітних ордерів та увімкненого paper-циклу (вони
+    посилаються на стару шкалу гаманця). Ризик-якорі очищуються ДО заміни
+    журналу; повторний виклик на порожньому гаманці — no-op.
+    """
+    if payload.confirm is not True:
+        raise HTTPException(
+            status_code=422,
+            detail="Скидання гаманця потребує явного підтвердження (confirm=true).")
+    key = _parse_trade_key(payload.idempotency_key)
+    blockers: list[str] = []
+    try:
+        protective_orders = _get_protective_store().list_orders()
+    except (ProtectiveError, OSError):
+        protective_orders = ()
+        _notify("warn", "wallet", "Захисні ордери не вдалося прочитати перед скиданням гаманця",
+                "Скидання продовжено; старі захисні ордери можуть лишитися в сторі.",
+                dedup_key="wallet-reset-protective-read", dedup_window_s=600.0)
+    if protective_orders:
+        blockers.append(f"активних захисних ордерів: {len(protective_orders)}")
+    try:
+        active_limits = [order for order in _get_limit_store().list_orders()
+                         if order.status == LIMIT_PLACED]
+    except (LimitOrderError, OSError):
+        active_limits = []
+        _notify("warn", "wallet", "Лімітні ордери не вдалося прочитати перед скиданням гаманця",
+                "Скидання продовжено; старі лімітні ордери можуть лишитися в сторі.",
+                dedup_key="wallet-reset-limit-read", dedup_window_s=600.0)
+    if active_limits:
+        blockers.append(f"активних лімітних ордерів: {len(active_limits)}")
+    try:
+        cycle_settings, _cycle_state = await asyncio.to_thread(_get_paper_cycle_store().get)
+    except Exception:
+        cycle_settings = {}
+    if cycle_settings.get("enabled"):
+        blockers.append("увімкнений автономний paper-цикл")
+    if blockers:
+        raise HTTPException(
+            status_code=409,
+            detail=("Скидання заблоковано: " + "; ".join(blockers) +
+                    ". Скасуйте ордери / вимкніть цикл і повторіть."))
+    try:
+        await asyncio.to_thread(_get_risk_store().reset_anchors)
+    except (RiskError, OSError) as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="Не вдалося очистити якірний стан ризиків; гаманець не скинуто.") from exc
+    try:
+        snapshot = await asyncio.to_thread(_get_wallet().reset, key)
+    except WalletError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except OSError as exc:
+        raise HTTPException(status_code=503, detail="Не вдалося архівувати журнал віртуального гаманця.") from exc
+    _notify("warn", "wallet", "Віртуальний гаманець скинуто",
+            "Журнал архівовано поруч із поточним; задайте початковий баланс заново.",
+            dedup_key=f"wallet-reset-{key}", dedup_window_s=600.0)
     return _wallet_payload(snapshot, _current_fee_mode())
 
 

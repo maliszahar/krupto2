@@ -491,6 +491,24 @@ class RiskStore:
             self._save_unlocked(config, state)
             return replace(state)
 
+    def reset_anchors(self) -> RiskState:
+        """WALLET-001 (0.2.57): очистити якірний стан перед скиданням гаманця.
+
+        Наступна ініціалізація гаманця заякорить день і HWM від нового
+        початкового капіталу; зовнішні потоки старої шкали часу теж
+        скидаються, інакше adjusted-економіка рахувала б від чужого минулого.
+        Конфігурацію лімітів і аварійні перемикачі не чіпаємо.
+        """
+        with self._lock:
+            config, state = self._load_unlocked()
+            state.day_date = None
+            state.day_start_adjusted_equity = None
+            state.last_adjusted_equity = None
+            state.adjusted_high_water_mark = Decimal("0")
+            state.external_net_total = Decimal("0")
+            self._save_unlocked(config, state)
+            return replace(state)
+
     def initialize_anchors(self, equity: Decimal, now: datetime | None = None) -> RiskState:
         """Anchor day start and HWM at wallet creation (opening balance)."""
         if not isinstance(equity, Decimal) or not equity.is_finite() or equity <= 0:
