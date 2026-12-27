@@ -508,9 +508,12 @@ class HistoryStore:
                 return []
             records: list[dict] = []
             try:
-                for line in path.read_text(encoding="utf-8").splitlines():
-                    if line.strip():
-                        records.append(json.loads(line))
+                # DIAG-001f: рядок за рядком — read_text()+splitlines()
+                # тримали кілька копій усього файлу в RAM на кожен виклик.
+                with path.open(encoding="utf-8") as handle:
+                    for line in handle:
+                        if line.strip():
+                            records.append(json.loads(line))
             except (ValueError, OSError) as exc:
                 raise HistoryError(f"Файл історії {path.name} пошкоджено; читання зупинено.") from exc
             records.sort(key=lambda record: int(record["open_time_ms"]))

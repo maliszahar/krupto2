@@ -32,9 +32,11 @@ from pathlib import Path
 
 JOURNAL_VERSION = "prediction-journal-v1"
 _MAX_STATUS_RECORDS = 50
-# DIAG-001: стеля stat-кешу записів (як у prediction_log): понад неї кожне
-# читання лишається чесним повним скануванням, але RAM не утримується.
-_JOURNAL_CACHE_MAX = 400_000
+# DIAG-001: стеля stat-кешу записів. Записи арени — великі вкладені
+# summaries (кілобайти кожен), тож стеля нижча за prediction_log:
+# DIAG-001f (27.12) 400 тис. таких записів утримували гігабайти RAM
+# у процесі; понад стелю читання лишається чесним повним скануванням.
+_JOURNAL_CACHE_MAX = 100_000
 
 
 class PredictionJournalError(ValueError):

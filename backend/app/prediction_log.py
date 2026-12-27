@@ -58,7 +58,10 @@ PREDICTION_LOG_VERSION = "per-bar-predictions-v2"
 # 0.2.38: стеля кешу розпарсованих записів. На журналі в мільйони записів
 # тримати все в RAM небезпечно; понад стелю працюють лише кеші ключів і
 # агрегатів (повне читання — раз на зміну stat файлу).
-_RECORDS_CACHE_MAX = 400_000
+# DIAG-001f (27.12): 400 тис. dict-записів утримувалися постійно (плюс
+# піки сканів) — процес бекенду сягав 14,2 ГБ RAM; стелю знижено до
+# 100 тис., а гарячі шляхи (status/stats/recent) ідуть потоково.
+_RECORDS_CACHE_MAX = 100_000
 MODEL_VERSION = "logistic-stdlib-v1"
 
 
@@ -1049,10 +1052,10 @@ class PredictionLogStore:
         """(state, records, invalid) для stats-методів. Caller holds _lock.
 
         Щонайбільше один скан журналу: свіжі агрегати — без скану;
-        відсутні/застарілі — один стрімінговий скан будує стан (і кеші
-        ключів/записів), результат береться зі стану. state is None лише
-        для несумісного журналу (resolution без prediction): тоді
-        рекорди того самого скану віддаються на чесний fallback."""
+        відсутні/застарілі — один стрімінговий скан будує стан (і кеш
+        ключів), результат береться зі стану. state is None лише для
+        несумісного журналу (resolution без prediction): тоді робиться
+        один додатковий збиральний скан для чесного fallback'у."""
         if self._ensure_agg_state():
             return self._agg_state, None, None
         scan_stat = self._file_stat_key()
@@ -1069,22 +1072,67 @@ class PredictionLogStore:
                 return None, records, invalid
             self._install_agg_state(state)
             return state, None, None
-        records, keys, invalid, hasher = self._scan_journal(collect_records=True)
+        # DIAG-001f: стрімінговий build без списку всіх записів у RAM
+        # (раніше кожен холодний скан тримав 620 тис. dict'ів — гігабайти
+        # піку та GC-чурн під GIL на старті). Збиральний скан — лише для
+        # рідкісного несумісного fallback'у нижче.
+        keys, invalid, hasher, state = self._scan_and_build()
         stable = self._file_stat_key() == scan_stat
         if stable:
             self._keys_cache = keys
             self._cache_stat = scan_stat
             self._cache_invalid = invalid
             self._cache_valid = True
-            self._records_cache = records if len(records) <= _RECORDS_CACHE_MAX else None
-        state = self._agg_build_from_list(records, invalid)
+            self._records_cache = None  # записів не тримали
         if state is None:
             # DIAG-001b: запам'ятовуємо несумісний stat — повторні виклики
             # віддадуть кешований fallback без нового скану/хешу.
             self._mark_agg_failed(scan_stat)
-            return None, records, invalid
+            records, keys2, invalid2, _hasher2 = self._scan_journal(collect_records=True)
+            if stable and self._file_stat_key() == scan_stat:
+                self._keys_cache = keys2
+                self._records_cache = records if len(records) <= _RECORDS_CACHE_MAX else None
+            return None, records, invalid2
         self._install_agg_state(state, hasher if stable else None)
         return state, None, None
+
+    def _scan_and_build(self):
+        """Один стрімінговий прохід журналу: ключі дедупу + invalid +
+        хешер + інкрементний agg-стан — без утримання списку записів.
+
+        Повертає (keys, invalid, hasher, state|None); state None лише для
+        несумісного журналу (resolution без prediction). Поведінка
+        валідації тотожна _scan_journal/_validated_record."""
+        hasher = hashlib.sha256()
+        keys: dict = {}
+        invalid = 0
+        expected_prev = ""
+        state = self._agg_empty_state(0)
+        try:
+            handle = self._path.open("rb")
+        except FileNotFoundError:
+            return keys, invalid, hasher, state
+        with handle:
+            for raw in handle:
+                hasher.update(raw)
+                for line in raw.decode("utf-8").splitlines():
+                    record, expected_prev = self._validated_record(line, expected_prev)
+                    if record is None:
+                        invalid += 1
+                        continue
+                    if record.get("kind") != "resolution":
+                        keys.setdefault(
+                            (record.get("symbol"), record.get("interval")), set()).add(
+                            prediction_dedup_key(record))
+                    if state is not None:
+                        if record.get("kind") == "resolution":
+                            if not self._agg_apply_resolution(state, record):
+                                state = None  # далі лише ключі/лічильники
+                        elif self._is_prediction(record):
+                            self._agg_apply_prediction(state, record)
+        if state is not None:
+            state["invalid"] = invalid
+        return keys, invalid, hasher, state
 
     @staticmethod
     def _validated_record(line: str, expected_prev: str) -> tuple[dict | None, str]:
@@ -1774,9 +1822,191 @@ class PredictionLogStore:
         ``resolved`` stays false while the horizon has not elapsed yet.
         Totals cover the WHOLE log with the same accounting as
         ``per_symbol_stats`` (FLAT resolves but never scores).
+
+        DIAG-001f: кеш записів покриває поточний stat — стара спискова
+        логіка; інакше потоковий прохід із мінімальними кортежами
+        (раніше кожна зміна stat на великому журналі тримала всі
+        dict-записи в RAM).
         """
         with self._lock:
-            records, invalid = self._read_records()
+            stat_key = self._file_stat_key()
+            if self._cache_valid and self._records_cache is not None \
+                    and self._cache_stat == stat_key:
+                return self._recent_from_list(
+                    list(self._records_cache), self._cache_invalid, limit)
+            return self._recent_streaming(limit)
+
+    def _recent_streaming(self, limit: int = 100) -> dict:
+        """Той самий результат, що _recent_from_list, але одним
+        потоковим проходом: dict'и записів не утримуються — лише
+        мінімальні кортежі полів предиктів і (actual, correct) резолюцій.
+        Caller holds _lock (узгоджений знімок, як у _read_records)."""
+        resolutions: dict[str, tuple] = {}
+        # (position, record_id, symbol, interval, horizon_bars, bar_index,
+        #  bar_open_time_ms, predicted_direction, prob, pred_ret, act_ret,
+        #  actual_inline, correct_inline, strategy, model_version, recorded_at)
+        preds: list[tuple] = []
+        invalid = 0
+        expected_prev = ""
+        position = 0
+        try:
+            handle = self._path.open("rb")
+        except FileNotFoundError:
+            handle = None
+        if handle is not None:
+            with handle:
+                for raw in handle:
+                    for line in raw.decode("utf-8").splitlines():
+                        record, expected_prev = self._validated_record(line, expected_prev)
+                        if record is None:
+                            invalid += 1
+                            continue
+                        if record.get("kind") == "resolution":
+                            resolutions[record.get("prediction_record_id")] = (
+                                record.get("actual_direction"), record.get("correct"))
+                        elif self._is_prediction(record):
+                            preds.append((
+                                position, record.get("record_id"), record.get("symbol"),
+                                record.get("interval"), record.get("horizon_bars"),
+                                record.get("bar_index"), record.get("bar_open_time_ms"),
+                                record.get("predicted_direction"),
+                                record.get("predicted_probability_up"),
+                                record.get("predicted_return_pct"),
+                                record.get("actual_return_pct"),
+                                record.get("actual_direction"), record.get("correct"),
+                                record.get("strategy"), record.get("model_version"),
+                                record.get("recorded_at")))
+                        position += 1
+        totals = {"count": 0, "pending": 0, "resolved": 0, "scored": 0,
+                  "correct": 0, "brier_sum": 0.0, "log_loss_sum": 0.0, "prob_scored": 0}
+        bins = [{"count": 0, "predicted_sum": 0.0, "up_count": 0} for _ in range(10)]
+        scored_pairs: list[tuple[float, int]] = []
+        scored_symbols: set[str] = set()
+        scored_bars: set[str] = set()
+        for (_pos, record_id, symbol, interval, horizon, bar_index, bar_open,
+             _dir, raw_probability, _pred_ret, _act_ret,
+             actual_inline, correct_inline, _strategy, _mv, _rec) in preds:
+            totals["count"] += 1
+            resolution = resolutions.get(record_id)
+            if resolution is not None:
+                actual, correct = resolution
+            else:
+                actual, correct = actual_inline, correct_inline
+            resolved = actual is not None
+            if resolved:
+                totals["resolved"] += 1
+                if actual in ("UP", "DOWN"):
+                    totals["scored"] += 1
+                    bar_time = bar_open
+                    if isinstance(bar_time, bool) or not isinstance(bar_time, (int, float)):
+                        bar_time = bar_index
+                    if isinstance(bar_time, bool) or not isinstance(bar_time, (int, float)):
+                        bar_time = record_id
+                    if isinstance(bar_time, float) and bar_time.is_integer():
+                        bar_time = int(bar_time)
+                    scored_bars.add("{}|{}|{}|{}".format(symbol, interval, horizon, bar_time))
+                    if correct is True:
+                        totals["correct"] += 1
+                    if isinstance(symbol, str):
+                        scored_symbols.add(symbol)
+                    if isinstance(raw_probability, (int, float)) and not isinstance(raw_probability, bool):
+                        probability = float(raw_probability)
+                        totals["prob_scored"] += 1
+                        scored_pairs.append((probability, 1 if actual == "UP" else 0))
+                        totals["brier_sum"] += (
+                            probability - (1.0 if actual == "UP" else 0.0)) ** 2
+                        clipped = min(max(probability, 1e-15), 1.0 - 1e-15)
+                        totals["log_loss_sum"] += -(
+                            math.log(clipped) if actual == "UP"
+                            else math.log(1.0 - clipped))
+                        bin_index = min(9, max(0, int(probability * 10)))
+                        bins[bin_index]["count"] += 1
+                        bins[bin_index]["predicted_sum"] += probability
+                        if actual == "UP":
+                            bins[bin_index]["up_count"] += 1
+            else:
+                totals["pending"] += 1
+
+        def _row_key(index: int):
+            bar = preds[index][6]
+            return (float(bar) if isinstance(bar, (int, float)) else -1.0, preds[index][0])
+
+        order = sorted(range(len(preds)), key=_row_key, reverse=True)
+        rows = []
+        if limit > 0:
+            for index in order[:limit]:
+                (_pos, record_id, symbol, interval, horizon, bar_index, bar_open,
+                 direction, prob, pred_ret, act_ret,
+                 actual_inline, correct_inline, strategy, mv, recorded) = preds[index]
+                resolution = resolutions.get(record_id)
+                if resolution is not None:
+                    actual, correct = resolution
+                else:
+                    actual, correct = actual_inline, correct_inline
+                rows.append({
+                    "record_id": record_id,
+                    "symbol": symbol,
+                    "interval": interval,
+                    "horizon_bars": horizon,
+                    "bar_index": bar_index,
+                    "bar_open_time_ms": bar_open,
+                    "predicted_direction": direction,
+                    "predicted_probability_up": prob,
+                    "predicted_return_pct": pred_ret,
+                    "actual_return_pct": act_ret,
+                    "actual_direction": actual,
+                    "correct": correct,
+                    "resolved": actual is not None,
+                    "strategy": strategy,
+                    "model_version": mv,
+                    "recorded_at": recorded,
+                })
+        scored = totals["scored"]
+        return {
+            "predictions": rows,
+            "totals": {
+                "count": totals["count"],
+                "pending": totals["pending"],
+                "resolved": totals["resolved"],
+                "scored": scored,
+                "correct": totals["correct"],
+                "accuracy_pct": (round(100.0 * totals["correct"] / scored, 2)
+                                 if scored else None),
+                "effective_bars": len(scored_bars),
+                "accuracy_ci95": (
+                    effective_ci95_pct(totals["correct"], scored, len(scored_bars))
+                    if scored_bars else wilson_ci95_pct(totals["correct"], scored)),
+                "accuracy_ci95_adjusted": (
+                    effective_adjusted_ci95_pct(
+                        totals["correct"], scored, len(scored_bars),
+                        len(scored_symbols))
+                    if scored_bars else adjusted_ci95_pct(
+                        totals["correct"], scored, len(scored_symbols))),
+                "symbols_scored": len(scored_symbols),
+                "brier": (round(totals["brier_sum"] / totals["prob_scored"], 4)
+                          if totals["prob_scored"] else None),
+                "log_loss": (round(totals["log_loss_sum"] / totals["prob_scored"], 4)
+                             if totals["prob_scored"] else None),
+            },
+            "reliability": [
+                {
+                    "bin": index,
+                    "low_pct": index * 10,
+                    "high_pct": (index + 1) * 10,
+                    "count": bucket["count"],
+                    "predicted_pct": (round(100.0 * bucket["predicted_sum"] / bucket["count"], 1)
+                                      if bucket["count"] else None),
+                    "actual_pct": (round(100.0 * bucket["up_count"] / bucket["count"], 1)
+                                   if bucket["count"] else None),
+                }
+                for index, bucket in enumerate(bins)
+            ],
+            "calibration_correction": calibration_correction(scored_pairs),
+            "invalid_lines": invalid,
+        }
+
+    def _recent_from_list(self, records: list[dict], invalid: int,
+                          limit: int = 100) -> dict:
         resolutions: dict[str, dict] = {}
         for record in records:
             if record.get("kind") == "resolution":

@@ -53,8 +53,9 @@ def _pending(bar_index, **overrides):
 
 
 def _count_scans(store, monkeypatch):
-    calls = {"total": 0, "records": 0}
+    calls = {"total": 0, "records": 0, "builds": 0}
     original = store._scan_journal
+    original_build = store._scan_and_build
 
     def wrapper(*, collect_records):
         calls["total"] += 1
@@ -62,7 +63,13 @@ def _count_scans(store, monkeypatch):
             calls["records"] += 1
         return original(collect_records=collect_records)
 
+    def build_wrapper():
+        calls["total"] += 1
+        calls["builds"] += 1
+        return original_build()
+
     monkeypatch.setattr(store, "_scan_journal", wrapper)
+    monkeypatch.setattr(store, "_scan_and_build", build_wrapper)
     return calls
 
 
@@ -115,12 +122,15 @@ def test_cold_status_single_scan_without_sidecar(tmp_path, monkeypatch):
     calls = _count_scans(store2, monkeypatch)
     assert store2.status()["count"] == 6
     # DIAG-001 core regression: result + state rebuild used to scan twice.
-    assert calls["records"] == 1
+    # DIAG-001f: один потоковий build-прохід, без списку записів у RAM.
+    assert calls["builds"] == 1
+    assert calls["records"] == 0
     # State installed: further stats calls need no scan at all.
     store2.per_symbol_stats()
     store2.per_model_stats()
     store2.latest_predictions()
-    assert calls["records"] == 1
+    assert calls["builds"] == 1
+    assert calls["records"] == 0
 
 
 def test_catchup_rejects_tampered_prefix_and_rebuilds_honestly(tmp_path):
@@ -323,8 +333,10 @@ def test_v4_chain_catchup_broken_first_link_falls_back_to_scan(tmp_path, monkeyp
     store2 = PredictionLogStore(tmp_path)
     calls = _count_scans(store2, monkeypatch)
     # Honest fallback: prefix counted, broken tail line reported damaged.
+    # DIAG-001f: fallback-скан — потоковий build, без списку записів.
     assert store2.status() == {"count": 3, "pending": 3, "invalid_lines": 1}
-    assert calls["records"] == 1
+    assert calls["builds"] == 1
+    assert calls["records"] == 0
 
 
 def test_v4_chain_catchup_bad_sidecar_head_falls_back_to_scan(tmp_path, monkeypatch):
@@ -346,7 +358,9 @@ def test_v4_chain_catchup_bad_sidecar_head_falls_back_to_scan(tmp_path, monkeypa
     store2 = PredictionLogStore(tmp_path)
     calls = _count_scans(store2, monkeypatch)
     assert store2.status() == {"count": 4, "pending": 4, "invalid_lines": 0}
-    assert calls["records"] == 1  # prefix tail id != sidecar head -> full scan
+    # prefix tail id != sidecar head -> потоковий build-скан (DIAG-001f)
+    assert calls["builds"] == 1
+    assert calls["records"] == 0
 
 
 def _craft_resolution(store, prediction_record_id, outcome="UP"):
@@ -375,6 +389,47 @@ def _craft_resolution(store, prediction_record_id, outcome="UP"):
     with store.path.open("a", encoding="utf-8") as handle:
         handle.write(_canonical(stored) + "\n")
     return stored
+
+
+def test_recent_streaming_matches_list_path(tmp_path):
+    # DIAG-001f: холодний recent_predictions іде потоково (без утримання
+    # списку всіх dict-записів) і дає байт-в-байт той самий результат,
+    # що спискова логіка (inline + resolution + pending журнали).
+    store1 = PredictionLogStore(tmp_path)
+    store1.append_many([
+        _record(bar_index=0, actual_direction="DOWN", correct=False,
+                predicted_probability_up=0.8),
+        _pending(1),
+        _pending(2, symbol="ETHUSDT", predicted_probability_up=0.3,
+                 predicted_direction="DOWN"),
+        _record(bar_index=3, actual_direction="UP", correct=True,
+                predicted_probability_up=0.6),
+    ])
+    lines = [line for line in store1.path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    pending_id = json.loads(lines[1])["record_id"]
+    _craft_resolution(store1, pending_id, outcome="UP")
+
+    store2 = PredictionLogStore(tmp_path)  # холодні кеші
+    assert store2._records_cache is None
+    streamed = store2._recent_predictions_from_records(limit=10)
+    # Потоковий шлях не утримує список записів у кеші.
+    assert store2._records_cache is None
+    assert streamed["totals"]["count"] == 4
+    assert streamed["totals"]["pending"] == 1
+    assert streamed["totals"]["resolved"] == 3
+    assert streamed["totals"]["scored"] == 3
+    assert streamed["totals"]["correct"] == 2
+    assert streamed["invalid_lines"] == 0
+    rows = {row["record_id"]: row for row in streamed["predictions"]}
+    assert rows[pending_id]["resolved"] is True
+    assert rows[pending_id]["actual_direction"] == "UP"
+    assert rows[pending_id]["correct"] is True
+    # Найновіший бар — перший рядок.
+    assert streamed["predictions"][0]["bar_index"] == 3
+
+    records, invalid = store2._read_records()
+    listed = store2._recent_from_list(records, invalid, limit=10)
+    assert streamed == listed
 
 
 def test_inconsistent_journal_fallback_cached_not_rescanned(tmp_path, monkeypatch):
