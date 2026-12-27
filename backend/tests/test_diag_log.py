@@ -1,6 +1,7 @@
 """DIAG-001: diagnostic log records real timing problems and nothing else."""
 
 import asyncio
+import os
 import time
 
 from backend.app import diag_log
@@ -61,3 +62,34 @@ def test_slow_http_logs_only_slow_or_failed_calls_and_never_query(tmp_path):
     assert "SLOW_HTTP path=/api/v3/klines elapsed=3.500s status=200" in text
     assert "error=ReadTimeout" in text
     assert "?" not in text.split("SLOW_HTTP", 1)[1].split("\n")[0]
+
+
+def _blocking_culprit():
+    time.sleep(1.2)  # синхронний блок loop; ім'я має з'явитися у stall-файлі
+
+
+def test_stall_dump_names_the_function_that_blocked_the_loop(tmp_path):
+    diag_log.configure_diagnostic_log(tmp_path)
+
+    async def scenario():
+        monitor = asyncio.create_task(
+            diag_log.loop_lag_monitor(interval=0.05, threshold=0.2, stall_seconds=0.4))
+        await asyncio.sleep(0.1)
+        _blocking_culprit()
+        await asyncio.sleep(0.1)
+        monitor.cancel()
+        try:
+            await monitor
+        except asyncio.CancelledError:
+            pass
+
+    asyncio.run(scenario())
+    stall = tmp_path / "logs" / f"stall-{os.getpid()}.log"
+    assert stall.exists()
+    assert "_blocking_culprit" in stall.read_text(encoding="utf-8")
+
+
+def test_log_lines_carry_pid(tmp_path):
+    path = diag_log.configure_diagnostic_log(tmp_path)
+    diag_log.record("TEST_LINE", "x=1")
+    assert f"pid={os.getpid()} TEST_LINE x=1" in _read(path)

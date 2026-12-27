@@ -787,3 +787,9 @@
 - `scripts/DIAGNOSTICS.bat` показує шлях до журналу і останні 60 рядків.
 - Тести: `backend/tests/test_diag_log.py` (4). Backend pytest 735 passed, `npm test` exit 0.
 - Відкрито: реальний файл на машині користувача ще не отримано (UNVERIFIED).
+
+## DIAG-001b (стек при зависанні loop)
+- `loop_lag_monitor` армує `faulthandler.dump_traceback_later(2 с)` на кожному тіку; якщо loop стоїть довше — стек усіх потоків пишеться в `logs/stall-<pid>.log` (C-потік, не потребує loop чи GIL).
+- Рядки `diagnostics.log` тепер містять pid.
+- Аналіз `diagnostics-2.log` (27.12, 13:43–14:14): 259 LOOP_LAG (медіана 1.4 с, макс 23.3 с), 344 SLOW_HTTP (ConnectTimeout через 18–36 с, 24hr до 61.9 с), 19 CANDLE_FAIL (stage=server_time і klines). Функцію, що блокує, файл не називає: потрібен `stall-<pid>.log` з нового запуску.
+- Тести: backend 737 passed.

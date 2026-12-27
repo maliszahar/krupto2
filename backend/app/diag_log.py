@@ -16,7 +16,10 @@ The file is the single thing the user needs to send for diagnosis.
 from __future__ import annotations
 
 import asyncio
+import faulthandler
 import logging
+import os
+import sys
 import time
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
@@ -26,11 +29,14 @@ LOG_FILE_NAME = "diagnostics.log"
 LOOP_LAG_THRESHOLD_SECONDS = 0.5
 SLOW_HTTP_THRESHOLD_SECONDS = 2.0
 LOOP_PROBE_INTERVAL_SECONDS = 0.25
+STALL_DUMP_SECONDS = 2.0
+STALL_FILE_PREFIX = "stall"
 
 _logger = logging.getLogger("cas.diagnostics")
 _logger.propagate = False
 _logger.setLevel(logging.INFO)
 _configured_path: Path | None = None
+_stall_file = None
 
 
 def configure_diagnostic_log(data_dir: str | Path) -> Path:
@@ -45,16 +51,26 @@ def configure_diagnostic_log(data_dir: str | Path) -> Path:
         _logger.removeHandler(handler)
         handler.close()
     handler = RotatingFileHandler(path, maxBytes=5 * 1024 * 1024, backupCount=3, encoding="utf-8")
-    handler.setFormatter(logging.Formatter("%(asctime)s %(message)s"))
+    handler.setFormatter(logging.Formatter("%(asctime)s pid=%(process)d %(message)s"))
     _logger.addHandler(handler)
     _configured_path = path
+    _open_stall_file(directory)
     _logger.info("SESSION_START pid=%s", _pid())
     return path
 
 
-def _pid() -> int:
-    import os
+def _open_stall_file(directory: Path) -> Path:
+    """Open the per-process stack-dump file once (faulthandler needs a real fd)."""
+    global _stall_file
+    path = directory / f"{STALL_FILE_PREFIX}-{os.getpid()}.log"
+    if _stall_file is None or _stall_file.name != str(path):
+        if _stall_file is not None:
+            _stall_file.close()
+        _stall_file = open(path, "a", encoding="utf-8")  # noqa: SIM115 - kept open for faulthandler
+    return path
 
+
+def _pid() -> int:
     return os.getpid()
 
 
@@ -69,14 +85,25 @@ def record(kind: str, message: str) -> None:
 async def loop_lag_monitor(
     interval: float = LOOP_PROBE_INTERVAL_SECONDS,
     threshold: float = LOOP_LAG_THRESHOLD_SECONDS,
+    stall_seconds: float = STALL_DUMP_SECONDS,
 ) -> None:
-    """Log how late the event loop woke up compared with the requested sleep."""
-    while True:
-        started = time.monotonic()
-        await asyncio.sleep(interval)
-        lag = time.monotonic() - started - interval
-        if lag >= threshold:
-            record("LOOP_LAG", f"lag={lag:.3f}s")
+    """Log how late the event loop woke up; dump all thread stacks on a stall.
+
+    Every tick re-arms a C-level faulthandler timer. If the loop stays blocked
+    longer than ``stall_seconds`` the timer fires on its own thread (it does not
+    need the event loop or the GIL), writing the stack of every thread to
+    ``stall-<pid>.log``. That file shows the function that blocked the loop.
+    """
+    try:
+        while True:
+            faulthandler.dump_traceback_later(stall_seconds, repeat=False, file=_stall_file or sys.stderr, exit=False)
+            started = time.monotonic()
+            await asyncio.sleep(interval)
+            lag = time.monotonic() - started - interval
+            if lag >= threshold:
+                record("LOOP_LAG", f"lag={lag:.3f}s stack_file={STALL_FILE_PREFIX}-{os.getpid()}.log")
+    finally:
+        faulthandler.cancel_dump_traceback_later()
 
 
 def log_slow_http(path: str, elapsed: float, status: int | None, error: str | None = None) -> None:
