@@ -11,7 +11,7 @@ import { createServer } from 'vite';
 import { buildDevCommands, buildViteServerOptions, getLocalDevUrl } from '../scripts/dev-config.mjs';
 
 const require = createRequire(import.meta.url);
-const { isAllowedApiRoute, isAllowedPostApiRoute, isAllowedWalletPostBody, isAllowedRiskPostBody, isAllowedProtectivePostBody, isAllowedHistoryPostBody, isAllowedPaperCyclePostBody, isAllowedNavigation, restartDelayMs, buildDevelopmentCsp, parseUvicornBoundPort, readinessMatchesSpawnedProcess, readinessRequestSignature, readinessResponseProof, verifyBackendReadiness, formatLocalApiError } = require('../desktop/security.cjs');
+const { isAllowedApiRoute, isAllowedPostApiRoute, isAllowedWalletPostBody, isAllowedRiskPostBody, isAllowedProtectivePostBody, isAllowedHistoryPostBody, isAllowedPaperCyclePostBody, isAllowedStoragePostBody, isAllowedLimitOrderPostBody, isAllowedNavigation, restartDelayMs, buildDevelopmentCsp, parseUvicornBoundPort, readinessMatchesSpawnedProcess, readinessRequestSignature, readinessResponseProof, verifyBackendReadiness, formatLocalApiError } = require('../desktop/security.cjs');
 const { requestLocalBackend } = require('../desktop/local-backend.cjs');
 const { registerSingleInstance } = require('../desktop/single-instance.cjs');
 const { waitForBoundPort } = require('../desktop/process-ready.cjs');
@@ -196,6 +196,27 @@ test('only documented read-only market API routes pass the Electron allowlist', 
   assert.equal(isAllowedApiRoute('/api/predictions/experiments/extra'), false);
   assert.equal(isAllowedPostApiRoute('/api/system/selfcheck'), false);
   assert.equal(isAllowedApiRoute('/api/wallet/status'), true);
+  // 0.2.59 (аудит за скаргою користувача): allowlist відставав від API —
+  // storage/limit-orders/notifications/fee-settings через Electron
+  // відхилялися «Цей запит не дозволений».
+  assert.equal(isAllowedApiRoute('/api/notifications'), true);
+  assert.equal(isAllowedApiRoute('/api/notifications?after_id=42'), true);
+  assert.equal(isAllowedApiRoute('/api/notifications?after_id=x'), false);
+  assert.equal(isAllowedApiRoute('/api/notifications', 'POST'), false);
+  assert.equal(isAllowedApiRoute('/api/wallet/fee-settings'), true);
+  assert.equal(isAllowedApiRoute('/api/system/storage'), true);
+  assert.equal(isAllowedApiRoute('/api/wallet/limit-orders'), true);
+  assert.equal(isAllowedPostApiRoute('/api/notifications/test'), true);
+  assert.equal(isAllowedPostApiRoute('/api/wallet/fee-settings'), true);
+  assert.equal(isAllowedPostApiRoute('/api/wallet/topup'), true);
+  assert.equal(isAllowedPostApiRoute('/api/wallet/reset'), true);
+  assert.equal(isAllowedPostApiRoute('/api/system/storage/cleanup'), true);
+  assert.equal(isAllowedPostApiRoute('/api/wallet/limit-orders'), true);
+  assert.equal(isAllowedPostApiRoute('/api/wallet/limit-orders/evaluate'), true);
+  assert.equal(isAllowedPostApiRoute(`/api/wallet/limit-orders/${'a'.repeat(32)}/cancel`), true);
+  assert.equal(isAllowedPostApiRoute('/api/wallet/limit-orders/BTCUSDT/cancel'), false);
+  assert.equal(isAllowedPostApiRoute('/api/wallet/reset'), true);
+  assert.equal(isAllowedApiRoute('/api/wallet/reset'), false); // скидання — лише POST
 });
 
 test('the only POSTs allowed through Electron IPC are virtual wallet routes', () => {
@@ -235,6 +256,34 @@ test('wallet POST bodies must contain exactly the expected fields', () => {
   assert.equal(isAllowedWalletPostBody('/api/wallet/initialize', { amount_usdt: 1000 }), false);
   assert.equal(isAllowedWalletPostBody('/api/orders', { amount_usdt: '1000' }), false);
   assert.equal(isAllowedWalletPostBody('/api/wallet/trades/buy', null), false);
+  // WALLET-001 (0.2.56/0.2.57) + FEE-001 + NOTIFY-001 тіла (0.2.59):
+  assert.equal(isAllowedWalletPostBody('/api/wallet/topup', { amount_usdt: '500', idempotency_key: 't-1' }), true);
+  assert.equal(isAllowedWalletPostBody('/api/wallet/topup', { amount_usdt: '-5', idempotency_key: 't-1' }), false);
+  assert.equal(isAllowedWalletPostBody('/api/wallet/topup', { amount_usdt: '500' }), false);
+  assert.equal(isAllowedWalletPostBody('/api/wallet/reset', { confirm: true, idempotency_key: 'r-1' }), true);
+  assert.equal(isAllowedWalletPostBody('/api/wallet/reset', { confirm: false, idempotency_key: 'r-1' }), false);
+  assert.equal(isAllowedWalletPostBody('/api/wallet/fee-settings', { mode: 'BNB' }), true);
+  assert.equal(isAllowedWalletPostBody('/api/wallet/fee-settings', { mode: 'EUR' }), false);
+  assert.equal(isAllowedWalletPostBody('/api/notifications/test', {}), true);
+  assert.equal(isAllowedWalletPostBody('/api/notifications/test', { x: 1 }), false);
+});
+
+test('storage cleanup and limit-order POST bodies are tightly shaped (0.2.59)', () => {
+  assert.equal(isAllowedStoragePostBody('/api/system/storage/cleanup', {}), true);
+  assert.equal(isAllowedStoragePostBody('/api/system/storage/cleanup', { apply: true }), true);
+  assert.equal(isAllowedStoragePostBody('/api/system/storage/cleanup', { apply: true, include_unpinned_parquet: false }), true);
+  assert.equal(isAllowedStoragePostBody('/api/system/storage/cleanup', { apply: 'yes' }), false);
+  assert.equal(isAllowedStoragePostBody('/api/system/storage/cleanup', { apply: true, evil: 1 }), false);
+  assert.equal(isAllowedStoragePostBody('/api/system/storage', {}), false);
+  assert.equal(isAllowedLimitOrderPostBody('/api/wallet/limit-orders', { symbol: 'BTCUSDT', side: 'BUY', limit_price: '90000', amount_usdt: '100' }), true);
+  assert.equal(isAllowedLimitOrderPostBody('/api/wallet/limit-orders', { symbol: 'BTCUSDT', side: 'SELL', limit_price: '90000', quantity: '0.5' }), true);
+  assert.equal(isAllowedLimitOrderPostBody('/api/wallet/limit-orders', { symbol: 'BTCUSDT', side: 'BUY', limit_price: '90000', amount_usdt: '100', quantity: '1' }), false);
+  assert.equal(isAllowedLimitOrderPostBody('/api/wallet/limit-orders', { symbol: 'BTCUSDT', side: 'HOLD', limit_price: '90000', amount_usdt: '100' }), false);
+  assert.equal(isAllowedLimitOrderPostBody('/api/wallet/limit-orders', { symbol: 'BTC', side: 'BUY', limit_price: '90000', amount_usdt: '100' }), false);
+  assert.equal(isAllowedLimitOrderPostBody('/api/wallet/limit-orders/evaluate', {}), true);
+  assert.equal(isAllowedLimitOrderPostBody('/api/wallet/limit-orders/evaluate', { x: 1 }), false);
+  assert.equal(isAllowedLimitOrderPostBody(`/api/wallet/limit-orders/${'a'.repeat(32)}/cancel`, {}), true);
+  assert.equal(isAllowedLimitOrderPostBody(`/api/wallet/limit-orders/${'a'.repeat(32)}/cancel`, { force: true }), false);
 });
 
 test('risk routes (Stage 06) are the only additional POSTs through Electron IPC', () => {

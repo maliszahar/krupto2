@@ -5,7 +5,12 @@
 
 
 
-## Останній реліз: 0.2.58 (DX: дружній dev-запуск без залежностей)
+## Останній реліз: 0.2.59 (allowlist Electron-мосту наздогнав API)
+
+- Фікс за живим логом користувача (zip 0.9.0): allowlist у `desktop/security.cjs` не містив маршрутів, доданих після STOR-001 (0.4.0) — notifications, storage/cleanup, limit-orders(+evaluate/cancel), fee-settings, topup, reset падали через Electron IPC «Цей запит не дозволений». Додано маршрути GET/POST, валідатори тіл (`isAllowedStoragePostBody`, `isAllowedLimitOrderPostBody`, гілки topup/reset/fee-settings/notifications-test) та гілки диспетчеризації в `desktop/main.cjs`.
+- Перевірки: Python 686 / Vitest 136 / Node 36, build OK (Linux sandbox; Windows не верифіковано).
+
+## Попередній реліз: 0.2.58 (DX: дружній dev-запуск без залежностей)
 
 - `npm run dev` без `npm install` тепер друкує пряму інструкцію (SETUP.bat / npm install) замість стек-трейсу ERR_MODULE_NOT_FOUND.
 - Перевірки: Python 686 / Vitest 136 / Node 35, build OK (Linux sandbox; Windows не верифіковано).

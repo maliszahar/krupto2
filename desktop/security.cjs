@@ -40,6 +40,13 @@ const ALLOWED_API_ROUTES = [
   /^\/api\/statistics\/coins$/, // STAT-001 (0.1.93): статистика монет
   /^\/api\/paper-cycle\/status$/, // PAPER-001 (0.1.94): стан автономного paper-циклу
   /^\/api\/recovery\/status$/, // REC-001 (0.2.15): вердикт звірки після відновлення
+  // 0.2.59 (аудит за скаргою користувача): маршрути STOR/NOTIFY/FEE/limit-orders
+  // додавалися до API без оновлення цього allowlist — через Electron вони
+  // відхилялися «Цей запит не дозволений» (поллінг сповіщень сипав у консоль).
+  /^\/api\/system\/storage$/, // STOR-001 (0.4.0): звіт диска
+  /^\/api\/wallet\/limit-orders$/, // лімітні ордери (0.5.0)
+  /^\/api\/wallet\/fee-settings$/, // FEE-001 (0.7.0): режим комісії
+  /^\/api\/notifications(\?after_id=\d+)?$/, // NOTIFY-001 (0.6.0): polling тостів
 ];
 
 // Дозволені POST лише для віртуального paper-гаманця (Stage 05):
@@ -68,6 +75,14 @@ const ALLOWED_POST_API_ROUTES = [
   /^\/api\/recovery\/reconcile$/, // REC-001 (0.2.15): повторна звірка (порожнє тіло)
   /^\/api\/system\/resources\/settings$/, // RES-001 (0.2.16): вибір ресурсного профілю
   /^\/api\/system\/instruments\/sync$/, // INSTRUMENT-001 (0.2.17): снапшот exchangeInfo (порожнє тіло)
+  /^\/api\/system\/storage\/cleanup$/, // STOR-001 (0.4.0)
+  /^\/api\/wallet\/topup$/, // WALLET-001 (0.2.56): поповнення
+  /^\/api\/wallet\/reset$/, // WALLET-001 (0.2.57): скидання
+  /^\/api\/wallet\/fee-settings$/, // FEE-001 (0.7.0)
+  /^\/api\/wallet\/limit-orders$/, // лімітні ордери (0.5.0)
+  /^\/api\/wallet\/limit-orders\/evaluate$/,
+  /^\/api\/wallet\/limit-orders\/[0-9a-f]{32}\/cancel$/, // id = uuid4().hex
+  /^\/api\/notifications\/test$/, // NOTIFY-001 (0.6.0): тестове сповіщення (порожнє тіло)
 ];
 
 const RISK_EMERGENCY_ACTIONS = new Set([
@@ -164,7 +179,61 @@ function isAllowedWalletPostBody(route, body) {
       && isWalletAmount(body.quantity)
       && WALLET_KEY_PATTERN.test(body.idempotency_key ?? '');
   }
+  if (route === '/api/wallet/topup') {
+    // WALLET-001 (0.2.56): сума + ідемпотентний ключ.
+    return keys === 'amount_usdt,idempotency_key'
+      && isWalletAmount(body.amount_usdt)
+      && WALLET_KEY_PATTERN.test(body.idempotency_key ?? '');
+  }
+  if (route === '/api/wallet/reset') {
+    // WALLET-001 (0.2.57): лише явне confirm=true + ключ.
+    return keys === 'confirm,idempotency_key'
+      && body.confirm === true
+      && WALLET_KEY_PATTERN.test(body.idempotency_key ?? '');
+  }
+  if (route === '/api/wallet/fee-settings') {
+    // FEE-001 (0.7.0): лише режим USDT|BNB.
+    return keys === 'mode' && (body.mode === 'USDT' || body.mode === 'BNB');
+  }
+  if (route === '/api/notifications/test') {
+    // NOTIFY-001 (0.6.0): лише порожнє тіло.
+    return keys === '';
+  }
   return false;
+}
+
+// STOR-001 (0.4.0): очистка — лише булеві apply/include_unpinned_parquet.
+function isAllowedStoragePostBody(route, body) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return false;
+  if (route !== '/api/system/storage/cleanup') return false;
+  const keys = Object.keys(body);
+  if (!keys.every(key => key === 'apply' || key === 'include_unpinned_parquet')) return false;
+  return keys.every(key => typeof body[key] === 'boolean');
+}
+
+// Лімітні ордери (0.5.0): створення — BUY із amount_usdt або SELL із quantity
+// (рівно одне з двох), ціна й символ — тими самими патернами, що в гаманці;
+// evaluate/cancel — лише порожнє тіло.
+function isAllowedLimitOrderPostBody(route, body) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return false;
+  if (route === '/api/wallet/limit-orders/evaluate'
+      || /^\/api\/wallet\/limit-orders\/[0-9a-f]{32}\/cancel$/.test(route)) {
+    return Object.keys(body).length === 0;
+  }
+  if (route !== '/api/wallet/limit-orders') return false;
+  const keys = Object.keys(body);
+  const allowed = new Set(['symbol', 'side', 'limit_price', 'amount_usdt', 'quantity']);
+  if (!keys.every(key => allowed.has(key))) return false;
+  if (!['symbol', 'side', 'limit_price'].every(key => keys.includes(key))) return false;
+  if (!isUsdtPairSymbol(body.symbol)) return false;
+  if (body.side !== 'BUY' && body.side !== 'SELL') return false;
+  if (!isWalletAmount(body.limit_price)) return false;
+  if (body.side === 'BUY') {
+    return keys.includes('amount_usdt') && !keys.includes('quantity')
+      && isWalletAmount(body.amount_usdt);
+  }
+  return keys.includes('quantity') && !keys.includes('amount_usdt')
+    && isWalletAmount(body.quantity);
 }
 
 // Тіло POST добору історії (Stage 07) та експорту Parquet (крок 2):
@@ -388,4 +457,4 @@ function restartDelayMs(attemptIndex) {
   return Math.min(16000, 1000 * (2 ** attemptIndex));
 }
 
-module.exports = { isAllowedApiRoute, isAllowedPostApiRoute, isAllowedWalletPostBody, isAllowedRiskPostBody, isAllowedProtectivePostBody, isAllowedHistoryPostBody, isAllowedPaperCyclePostBody, isAllowedRecoveryPostBody, isAllowedResourcesPostBody, isAllowedInstrumentsPostBody, isAllowedNavigation, restartDelayMs, buildDevelopmentCsp, parseUvicornBoundPort, readinessMatchesSpawnedProcess, readinessRequestSignature, readinessResponseProof, verifyBackendReadiness, formatLocalApiError };
+module.exports = { isAllowedApiRoute, isAllowedPostApiRoute, isAllowedWalletPostBody, isAllowedRiskPostBody, isAllowedProtectivePostBody, isAllowedHistoryPostBody, isAllowedPaperCyclePostBody, isAllowedRecoveryPostBody, isAllowedResourcesPostBody, isAllowedInstrumentsPostBody, isAllowedStoragePostBody, isAllowedLimitOrderPostBody, isAllowedNavigation, restartDelayMs, buildDevelopmentCsp, parseUvicornBoundPort, readinessMatchesSpawnedProcess, readinessRequestSignature, readinessResponseProof, verifyBackendReadiness, formatLocalApiError };

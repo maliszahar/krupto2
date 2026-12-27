@@ -4,6 +4,12 @@
 
 
 
+## 0.2.59 — allowlist Electron-мосту наздогнав API (фікс за логом користувача)
+
+- Живий лог користувача на zip 0.9.0: повторювані «Цей запит не дозволений» для `market:get` кожні ~5 с. Причина: allowlist у `desktop/security.cjs` відставав від API зі STOR-001 (0.4.0) — не було notifications (поллінг UI кожні ~5 с), storage + cleanup, limit-orders (+evaluate/cancel), fee-settings, topup, reset; через Electron IPC вони падали, хоча в браузері працювали.
+- Додано GET/POST маршрути та валідатори тіл: topup `{amount_usdt,idempotency_key}`, reset `{confirm===true,idempotency_key}`, fee-settings `{mode: USDT|BNB}`, notifications/test `{}`; нові `isAllowedStoragePostBody` (підмножина `{apply,include_unpinned_parquet}`, лише булеві) та `isAllowedLimitOrderPostBody` (evaluate/cancel — порожнє тіло; створення — symbol/side/limit_price + amount_usdt xor quantity за стороною); гілки storage/limit-orders у диспетчеризації `wallet:post` (`desktop/main.cjs`).
+- Аудит api.ts↔allowlist чистий (залишаються лише артефакти підстановки в аудит-скрипті); +1 Node-регресійний тест (Node **36**).
+
 ## 0.2.58 — DX: дружня помилка dev-запуску без встановлених залежностей
 
 - За звітом користувача з Windows: `npm run dev` на свіжому розпакованому архіві падав стек-трейсом `Cannot find package '.../node_modules/vite/index.js'`, бо залежності ще не встановлено. `scripts/dev.mjs` тепер динамічно імпортує vite після перевірки `node_modules/vite/package.json` і замість трейсу каже запустити SETUP.bat (ставить і Python-.venv, і Node) або вручну `npm install`. Поведінка за наявних залежностей незмінна (ті самі ассерти безпеки в силе).

@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const net = require('node:net');
 const os = require('node:os');
-const { isAllowedApiRoute, isAllowedWalletPostBody, isAllowedRiskPostBody, isAllowedProtectivePostBody, isAllowedHistoryPostBody, isAllowedPaperCyclePostBody, isAllowedRecoveryPostBody, isAllowedResourcesPostBody, isAllowedInstrumentsPostBody, isAllowedNavigation, restartDelayMs, buildDevelopmentCsp, readinessRequestSignature, verifyBackendReadiness, formatLocalApiError } = require('./security.cjs');
+const { isAllowedApiRoute, isAllowedWalletPostBody, isAllowedRiskPostBody, isAllowedProtectivePostBody, isAllowedHistoryPostBody, isAllowedPaperCyclePostBody, isAllowedRecoveryPostBody, isAllowedResourcesPostBody, isAllowedInstrumentsPostBody, isAllowedStoragePostBody, isAllowedLimitOrderPostBody, isAllowedNavigation, restartDelayMs, buildDevelopmentCsp, readinessRequestSignature, verifyBackendReadiness, formatLocalApiError } = require('./security.cjs');
 const { requestLocalBackend } = require('./local-backend.cjs');
 const { registerSingleInstance } = require('./single-instance.cjs');
 const { waitForBoundPort } = require('./process-ready.cjs');
@@ -663,7 +663,11 @@ ipcMain.handle('data-dir:get', async (event) => {
 ipcMain.handle('data-dir:migrate', async (event, mode) => migrateDataDir(event, mode));
 
 ipcMain.handle('wallet:post', async (event, route, body) => {
-  const bodyAllowed = typeof route === 'string' && route.startsWith('/api/system/instruments/')
+  const bodyAllowed = typeof route === 'string' && route.startsWith('/api/system/storage/')
+    ? isAllowedStoragePostBody(route, body)
+    : typeof route === 'string' && route.startsWith('/api/wallet/limit-orders')
+    ? isAllowedLimitOrderPostBody(route, body)
+    : typeof route === 'string' && route.startsWith('/api/system/instruments/')
     ? isAllowedInstrumentsPostBody(route, body)
     : typeof route === 'string' && route.startsWith('/api/system/resources')
     ? isAllowedResourcesPostBody(route, body)

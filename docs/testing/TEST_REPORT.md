@@ -5,6 +5,10 @@
 
 
 
+## 0.2.59 — allowlist Electron-мосту наздогнав API (фікс за логом користувача)
+
+- Python 686 passed (без змін); Vitest 136 passed (без змін, лише версія); Node-security 36 passed (+1 регресійний тест мосту); build OK. Живий лог користувача на zip 0.9.0: повторювані «Цей запит не дозволений» для `market:get` кожні ~5 с — allowlist у `desktop/security.cjs` відставав від API з часів STOR-001 (0.4.0): не було notifications (поллінг UI), storage + cleanup, limit-orders (+evaluate/cancel), fee-settings, topup, reset; через Electron IPC усі вони падали (у браузері — ні). Додано GET/POST маршрути + валідатори тіл (topup/reset/fee-settings/notifications-test; нові `isAllowedStoragePostBody` та `isAllowedLimitOrderPostBody`) і гілки диспетчеризації в `desktop/main.cjs`. Аудит api.ts↔allowlist чистий.
+
 ## 0.2.58 — дружній запуск dev без залежностей (DX-fix за звітом користувача)
 
 - Python 686 passed (без змін); Vitest 136 passed (без змін, лише версія); Node-security 35 passed; build OK. `scripts/dev.mjs` більше не падає сирим `ERR_MODULE_NOT_FOUND` без `npm install`: перевіряє `node_modules/vite/package.json` до імпорту й друкує пряму інструкцію (SETUP.bat / npm install). Перевірено живим запуском копії скрипта без node_modules (exit 1, чисте повідомлення) та ассертами в test/security.test.mjs.
