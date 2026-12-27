@@ -95,6 +95,10 @@ class HistoryStore:
         # не перечитують незмінні файли цілком кожні 30 с; індексів у RAM
         # тримаємо щонайбільше _MAX_INDEXES (витіснення найстаршого).
         self._sha_cache: dict[tuple[str, int, int], str] = {}
+        # DIAG-001h: знімок files маніфесту за (size, mtime_ns) файла —
+        # file_sha256 кличе його на кожну серію в parquet-статусі.
+        self._manifest_cache_key: tuple[int, int] | None = None
+        self._manifest_cache_files: dict | None = None
         self._MAX_INDEXES = 64
         self.last_error: str | None = None
         self._unavailable_cache: dict | None = None  # 0.2.41, див. unavailable_pairs
@@ -430,6 +434,14 @@ class HistoryStore:
                     expected += step
                 expected = open_time + step
         digest = hashlib.sha256(data).hexdigest()
+        # DIAG-001h: mtime_ns у маніфесті — точний пін для статусів:
+        # status()/file_sha256 звіряють файл за size+mtime без читання
+        # (раніше перший статус після рестарту перехешовувал усі 1,4 ГБ
+        # історії, і сторінка «Стан системи» довго крутила завантаження).
+        try:
+            file_stat = path.stat()
+        except OSError:
+            file_stat = None
         manifest["files"][key] = {
             "symbol": symbol,
             "interval": interval,
@@ -441,19 +453,16 @@ class HistoryStore:
             "conflicts": index.conflicts,
             "bytes": len(data),
             "sha256": digest,
+            "mtime_ns": file_stat.st_mtime_ns if file_stat is not None else None,
             "updated_at": datetime.now(timezone.utc).isoformat(),
         }
         # 0.2.29: щойно порахований digest одразу в кеш статусу — інакше
         # status() після кожного інтервалу автоматики перечитував і
         # перехешовував сотні файлів (586 МБ) і тримав lock історії.
-        if path.exists():
-            try:
-                _st = path.stat()
-                _key = (str(path), _st.st_size, _st.st_mtime_ns)
-                self._sha_cache = {k: v for k, v in self._sha_cache.items() if k[0] != _key[0]}
-                self._sha_cache[_key] = digest
-            except OSError:
-                pass
+        if file_stat is not None:
+            _key = (str(path), file_stat.st_size, file_stat.st_mtime_ns)
+            self._sha_cache = {k: v for k, v in self._sha_cache.items() if k[0] != _key[0]}
+            self._sha_cache[_key] = digest
 
     # -- queries -------------------------------------------------------------
 
@@ -528,7 +537,42 @@ class HistoryStore:
         if interval not in INTERVALS_MS:
             raise HistoryError(f"Непідтримуваний інтервал історії: {interval!r}.")
         with self._lock:
-            return self._sha256_of(self._file_for(symbol, interval))
+            path = self._file_for(symbol, interval)
+            # DIAG-001h: точний пін із маніфесту (size+mtime_ns) — без
+            # читання файла; інакше кешований/чесний хеш як раніше.
+            try:
+                stat = path.stat()
+            except OSError:
+                return None
+            try:
+                entry = self._manifest_files_cached().get(f"{symbol}_{interval}")
+            except Exception:
+                entry = None  # битий маніфест не ламає хеш (статус покаже сам)
+            if entry is not None and entry.get("mtime_ns") == stat.st_mtime_ns \
+                    and int(entry.get("bytes", -1)) == stat.st_size \
+                    and isinstance(entry.get("sha256"), str):
+                return entry["sha256"]
+            return self._sha256_of(path)
+
+    def _manifest_files_cached(self) -> dict:
+        """Caller holds _lock. `files` маніфесту зі знімком за stat файла:
+        file_sha256 у parquet-статусі кличе на кожну серію (тисячі) —
+        перечитування й парсинг маніфесту щоразу коштували б секунди.
+        Повернутий dict — спільний знімок, лише для читання."""
+        path = self._manifest_path()
+        try:
+            stat = path.stat()
+        except OSError:
+            return {}
+        key = (stat.st_size, stat.st_mtime_ns)
+        if self._manifest_cache_key == key and self._manifest_cache_files is not None:
+            return self._manifest_cache_files
+        files = self._load_manifest().get("files", {})
+        if not isinstance(files, dict):
+            files = {}
+        self._manifest_cache_key = key
+        self._manifest_cache_files = files
+        return files
 
     def _sha256_of(self, path: Path) -> str | None:
         """Кешований SHA-256 (AUD-11): перерахунок лише коли size/mtime змінились."""
@@ -588,6 +632,7 @@ class HistoryStore:
             total_candles = 0
             total_bytes = 0
             all_checksums_ok = True
+            manifest_dirty = False  # DIAG-001h: дописали mtime_ns піни
             featured_keys = [(symbol, interval) for symbol in SYMBOLS for interval in INTERVALS_MS]
             extra_keys = sorted({
                 (str(entry.get("symbol")), str(entry.get("interval")))
@@ -607,7 +652,23 @@ class HistoryStore:
                     continue
                 # 0.2.29: кешований SHA-256 за (size, mtime) — статус не
                 # перечитує всі файли історії при кожному виклику.
-                checksum_ok = self._sha256_of(path) == entry.get("sha256")
+                # DIAG-001h: збіг точного піна (bytes + mtime_ns із
+                # маніфесту) — без читання файла взагалі (переживає
+                # рестарт процесу); після успішної повної звірки хешем
+                # записуємо пін у маніфест для наступних разів.
+                try:
+                    _stat = path.stat()
+                except OSError:
+                    _stat = None
+                if _stat is not None and entry.get("mtime_ns") == _stat.st_mtime_ns \
+                        and int(entry.get("bytes", -1)) == _stat.st_size:
+                    checksum_ok = True
+                else:
+                    checksum_ok = self._sha256_of(path) == entry.get("sha256")
+                    if checksum_ok and _stat is not None:
+                        entry["mtime_ns"] = _stat.st_mtime_ns
+                        entry["bytes"] = _stat.st_size
+                        manifest_dirty = True
                 all_checksums_ok = all_checksums_ok and checksum_ok
                 total_candles += int(entry.get("candles", 0))
                 total_bytes += int(entry.get("bytes", 0))
@@ -631,6 +692,13 @@ class HistoryStore:
             budget_used_pct = (
                 round(total_bytes / self._disk_limit_bytes * 100, 1)
                 if self._disk_limit_bytes else None)
+            if manifest_dirty:
+                # DIAG-001h: один запис маніфесту з усіма новими пінами;
+                # невдача не ламає статус (наступний виклик перехешує).
+                try:
+                    self._save_manifest(manifest)
+                except OSError:
+                    pass
             return {
                 "entries": entries,
                 "total_candles": total_candles,

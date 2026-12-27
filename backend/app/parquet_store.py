@@ -251,6 +251,8 @@ class ParquetStore:
             "rows": len(records),
             "bytes": len(data),
             "sha256": sha256,
+            # DIAG-001h: точний пін для статусів без читання файла.
+            "mtime_ns": path.stat().st_mtime_ns,
             "source_sha256": source_sha256,
             "exported_at": datetime.now(timezone.utc).isoformat(),
             "checksum_ok": True,
@@ -384,6 +386,7 @@ class ParquetStore:
             total_rows = 0
             total_bytes = 0
             all_checksums_ok = True
+            manifest_dirty = False  # DIAG-001h: дописали mtime_ns піни
             featured_keys = [(s, i) for s in SYMBOLS for i in INTERVALS_MS]
             extra_keys = sorted({
                 (str(e.get("symbol")), str(e.get("interval")))
@@ -399,7 +402,22 @@ class ParquetStore:
                     })
                     continue
                 path = self._file_for(symbol, interval)
-                checksum_ok = self._sha256_cached(path) == entry.get("sha256")
+                # DIAG-001h: точний пін (bytes + mtime_ns із маніфесту) —
+                # без читання файла; після повної звірки хешем записуємо
+                # пін для наступних рестартів (переживає перезапуск).
+                try:
+                    _stat = path.stat()
+                except OSError:
+                    _stat = None
+                if _stat is not None and entry.get("mtime_ns") == _stat.st_mtime_ns \
+                        and int(entry.get("bytes", -1)) == _stat.st_size:
+                    checksum_ok = True
+                else:
+                    checksum_ok = self._sha256_cached(path) == entry.get("sha256")
+                    if checksum_ok and _stat is not None:
+                        entry["mtime_ns"] = _stat.st_mtime_ns
+                        entry["bytes"] = _stat.st_size
+                        manifest_dirty = True
                 all_checksums_ok = all_checksums_ok and checksum_ok
                 stale = self._store.file_sha256(symbol, interval) != entry.get("source_sha256")
                 total_rows += int(entry.get("rows", 0))
@@ -424,6 +442,11 @@ class ParquetStore:
                     "checksum_ok": checksum_ok, "stale": stale,
                     "rows_behind": rows_behind,
                 })
+            if manifest_dirty:
+                try:
+                    self._save_manifest(manifest)
+                except OSError:
+                    pass  # пін не записався — наступний статус перехешує
             return {
                 "entries": entries,
                 "total_rows": total_rows,

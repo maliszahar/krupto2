@@ -99,10 +99,17 @@ def test_status_goes_stale_after_jsonl_append_and_load_refuses_tampering(tmp_pat
     assert table.num_rows == 4
 
     # Підміна байтів файлу ловиться контрольною сумою в load() і в статусі.
+    # DIAG-001h: статус іде точним піном (size+mtime_ns із маніфесту) —
+    # підміна зі збереженим stat статус свідомо не бачить (налаштування
+    # довіри як у DIAG-001e), але верифіковане читання хешує завжди.
+    # Звичайний перезапис змінює mtime — тут імітуємо його явно.
+    import os
     path = tmp_path / "history_parquet" / "BTCUSDT_1m.parquet"
     raw = bytearray(path.read_bytes())
     raw[10] ^= 0xFF
     path.write_bytes(bytes(raw))
+    stat_result = path.stat()
+    os.utime(path, ns=(stat_result.st_atime_ns, stat_result.st_mtime_ns + 2_000_000_000))
     with pytest.raises(ParquetError, match="Контрольна сума"):
         parquet.load("BTCUSDT", "1m")
     item = next(e for e in parquet.status()["entries"]

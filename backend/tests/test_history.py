@@ -164,3 +164,48 @@ def test_file_sha256_cached_but_invalidated_on_change(tmp_path):
     store.append_candles("BTCUSDT", "1m", [_candle(BASE + STEP)], received_at=RECEIVED)
     second = store.file_sha256("BTCUSDT", "1m")
     assert second is not None and second != first
+
+
+def test_status_mtime_pin_survives_restart_without_rehash(tmp_path, monkeypatch):
+    # DIAG-001h: після першої повної звірки статус наступних запусків
+    # звіряє файл за точним піном із маніфесту (bytes + mtime_ns) без
+    # читання; legacy-запис без піна хешується один раз і пін записується.
+    store = HistoryStore(tmp_path)
+    store.append_candles("BTCUSDT", "1m", [_candle(BASE)], received_at=RECEIVED)
+    manifest_path = tmp_path / "history" / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    entry = manifest["files"]["BTCUSDT_1m"]
+    assert entry["mtime_ns"] is not None
+
+    # Legacy: прибираємо пін — статус хешує один раз і дописує пін.
+    del entry["mtime_ns"]
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    reopened = HistoryStore(tmp_path)
+    status_entry = next(
+        e for e in reopened.status()["entries"]
+        if e["symbol"] == "BTCUSDT" and e["interval"] == "1m"
+    )
+    assert status_entry["checksum_ok"] is True
+    manifest_after = json.loads(manifest_path.read_text(encoding="utf-8"))
+    assert manifest_after["files"]["BTCUSDT_1m"]["mtime_ns"] is not None
+
+    # Наступний «рестарт»: жодного читання файла для хешу (пін працює),
+    # але зміна вмісту зі зміною size одразу ловиться.
+    reads = {"count": 0}
+    original = HistoryStore._sha256_of
+
+    def counting(self, path):
+        reads["count"] += 1
+        return original(self, path)
+
+    monkeypatch.setattr(HistoryStore, "_sha256_of", counting)
+    fresh = HistoryStore(tmp_path)
+    status_entry = next(
+        e for e in fresh.status()["entries"]
+        if e["symbol"] == "BTCUSDT" and e["interval"] == "1m"
+    )
+    assert status_entry["checksum_ok"] is True
+    assert reads["count"] == 0
+    # file_sha256 так само йде через пін.
+    assert fresh.file_sha256("BTCUSDT", "1m") == manifest_after["files"]["BTCUSDT_1m"]["sha256"]
+    assert reads["count"] == 0
