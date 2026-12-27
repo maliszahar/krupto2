@@ -7,7 +7,8 @@ split-half report is the only honest claim: fit on the first half,
 judge on the second.
 """
 from backend.app.calibration import (
-    apply_platt, calibration_correction, fit_platt, probability_metrics,
+    apply_isotonic, apply_platt, calibration_correction, fit_isotonic,
+    fit_platt, probability_metrics,
 )
 
 
@@ -96,3 +97,35 @@ def test_extreme_probabilities_do_not_crash():
     assert params is not None
     assert 0.0 < apply_platt(params, 1.0) < 1.0
     assert probability_metrics(pairs)["log_loss"] is not None
+
+
+def test_isotonic_is_monotone_and_shrinks_overconfidence():
+    blocks = fit_isotonic(_overconfident_rows())
+    assert blocks is not None
+    values = [value for _upper, value in blocks]
+    assert values == sorted(values)  # non-decreasing by construction
+    corrected = apply_isotonic(blocks, 0.9)
+    assert 0.7 <= corrected <= 0.9  # reality was 80% up at p=0.9
+    # step function: below the first block it clamps to that block's value
+    assert apply_isotonic(blocks, 0.0) == values[0]
+
+
+def test_isotonic_degenerate_inputs():
+    assert fit_isotonic([(0.5, 1)] * 30) is None        # single class
+    assert fit_isotonic([(0.5, i % 2) for i in range(5)]) is None  # too few
+    assert fit_isotonic([]) is None
+
+
+def test_correction_reports_isotonic_and_best_method():
+    rows = _calibrated_rows()
+    report = calibration_correction(rows)
+    assert report is not None
+    assert report["best_method"] in ("platt", "isotonic")
+    assert report["eval_log_loss_isotonic"] is not None
+    assert report["eval_brier_isotonic"] is not None
+    assert report["eval_ece_isotonic"] is not None
+    assert report["suggested_isotonic"] is None or report["suggested_isotonic"]
+    # suggested blocks are monotone too
+    suggested = report["suggested_isotonic"] or []
+    sugg_values = [value for _u, value in suggested]
+    assert sugg_values == sorted(sugg_values)

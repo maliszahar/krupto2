@@ -117,6 +117,9 @@ export type CalibrationCorrection = {
   eval_ece_raw: number | null; eval_ece_calibrated: number | null;
   platt_a: number | null; platt_b: number | null;
   suggested_a: number | null; suggested_b: number | null;
+  eval_log_loss_isotonic?: number | null; eval_brier_isotonic?: number | null;
+  eval_ece_isotonic?: number | null; best_method?: string | null;
+  suggested_isotonic?: [number, number][] | null;
 };
 export type PredictionListReport = {
   predictions: PredictionListItem[];

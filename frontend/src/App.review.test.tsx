@@ -970,8 +970,8 @@ describe('0.1.62 topbar cleanup, sidebar settings/logs, auto dataset rebuild', (
     await act(async () => { logsButton.click(); });
     const area = container.querySelector<HTMLTextAreaElement>('.logs-text')!;
     expect(area).toBeTruthy();
-    expect(area.value).toContain('Версія: 0.2.60');
-    expect(container.querySelector('footer.footer')?.textContent).toContain('0.2.60'); // футер без застарілої 0.1.47
+    expect(area.value).toContain('Версія: 0.2.61');
+    expect(container.querySelector('footer.footer')?.textContent).toContain('0.2.61'); // футер без застарілої 0.1.47
     expect(area.value).toContain('Самоперевірка:');
     const copyButton = [...container.querySelectorAll<HTMLButtonElement>('button')]
       .find(button => button.textContent?.includes('Копіювати діагностику'))!;
@@ -2129,6 +2129,8 @@ describe('0.1.106 forecasts page (PRED-002 list)', () => {
         eval_brier_raw: 0.144, eval_brier_calibrated: 0.1401,
         eval_ece_raw: 0.09, eval_ece_calibrated: 0.05,
         platt_a: 0.72, platt_b: -0.11, suggested_a: 0.7, suggested_b: -0.1,
+        eval_log_loss_isotonic: 0.4912, eval_brier_isotonic: 0.1395,
+        eval_ece_isotonic: 0.04, best_method: 'isotonic',
       },
     } as never);
     await renderApp();
@@ -2138,6 +2140,8 @@ describe('0.1.106 forecasts page (PRED-002 list)', () => {
     expect(container.textContent).toContain('Калібрувальне виправлення (Platt');
     expect(container.textContent).toContain('log-loss 0.5123 → 0.4981');
     expect(container.textContent).toContain('a=0.7, b=-0.1');
+    expect(container.textContent).toContain('Ізотонічне калібрування (PAVA');
+    expect(container.textContent).toContain('log-loss 0.5123 → 0.4912');
   });
 
   it('shows the experiment registry with negative runs kept (0.2.12)', async () => {
@@ -2194,6 +2198,9 @@ describe('0.1.106 forecasts page (PRED-002 list)', () => {
          resolved: 200, scored: 200, correct: 130, pending: 0, coins: 1,
          accuracy_pct: 65.0, accuracy_ci95: [58.0, 71.3], brier: 0.21, log_loss: 0.6,
          mae_return_pct: 0.31, return_scored: 200},
+        {strategy: 'boosting', model_version: 'boosting-stdlib-v1', predictions: 258,
+         resolved: 258, scored: 258, correct: 213, pending: 0, coins: 1,
+         accuracy_pct: 82.5, accuracy_ci95: [77.3, 86.7], brier: 0.135, log_loss: 0.44},
       ],
     } as never);
     await renderApp();
@@ -2203,6 +2210,7 @@ describe('0.1.106 forecasts page (PRED-002 list)', () => {
     expect(container.textContent).toContain('AI3 · k-NN (сусіди)');
     expect(container.textContent).toContain('AI4 · Відстань (% ходу)');
     expect(container.textContent).toContain('AI5 · 1m+5m (спільна)');
+    expect(container.textContent).toContain('AI6 · Boosting (градієнт)');
     expect(container.textContent).toContain('0.31%');
     expect(container.textContent).toContain('ПОМИЛКА ВІДСТАНІ');
     expect(container.textContent).toContain('0.42%');

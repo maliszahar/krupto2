@@ -74,6 +74,54 @@ def apply_platt(params: tuple[float, float], probability: float) -> float:
     return _sigmoid(a * _logit(float(probability)) + b)
 
 
+def fit_isotonic(pairs: list[tuple[float, int]]) -> list[tuple[float, float]] | None:
+    """Fit a monotone step map p -> P(actual) via PAVA (isotonic regression).
+
+    Blocks are ``(upper_prob, value)`` sorted by upper bound; values are
+    non-decreasing by construction. Same degenerate contract as
+    ``fit_platt``: too few pairs or a single outcome class yield None.
+    Deterministic: pairs are sorted by probability first (stable sort
+    keeps chronological order inside equal probabilities).
+    """
+    # Sort by probability ONLY (stable): chronological order inside equal
+    # probabilities is kept — sorting the tuples would group by outcome.
+    usable = sorted(
+        ((float(p), 1 if actual > 0 else 0) for p, actual in pairs
+         if isinstance(p, (int, float)) and math.isfinite(float(p))),
+        key=lambda pair: pair[0],
+    )
+    if len(usable) < _MIN_FIT_ROWS:
+        return None
+    if len({actual for _p, actual in usable}) < 2:
+        return None  # single-class outcomes: nothing to calibrate against
+    # PAVA blocks: [upper_prob, sum_y, count]
+    blocks: list[list[float]] = []
+    for prob, actual in usable:
+        blocks.append([prob, float(actual), 1.0])
+        while len(blocks) >= 2:
+            prev, cur = blocks[-2], blocks[-1]
+            if prev[1] / prev[2] <= cur[1] / cur[2]:
+                break
+            blocks[-2:] = [[cur[0], prev[1] + cur[1], prev[2] + cur[2]]]
+    merged: list[tuple[float, float]] = []
+    for upper, total, count in blocks:
+        value = total / count
+        if merged and merged[-1][1] == value:
+            merged[-1] = (round(upper, 6), value)
+        else:
+            merged.append((round(upper, 6), round(value, 6)))
+    return merged
+
+
+def apply_isotonic(blocks: list[tuple[float, float]], probability: float) -> float:
+    """Map a raw P(UP) through fitted isotonic blocks (step function)."""
+    p = float(probability)
+    for upper, value in blocks:
+        if p <= upper:
+            return value
+    return blocks[-1][1]
+
+
 def probability_metrics(pairs: list[tuple[float, int]]) -> dict:
     """Log-loss / Brier / ECE for (prob, actual01) pairs (empty-safe)."""
     if not pairs:
@@ -125,6 +173,18 @@ def calibration_correction(pairs: list[tuple[float, int]]) -> dict | None:
     raw = probability_metrics(eval_half)
     calibrated = probability_metrics(
         [(apply_platt(params, p), actual) for p, actual in eval_half])
+    iso_params = fit_isotonic(fit_half)
+    iso_eval = (probability_metrics(
+        [(apply_isotonic(iso_params, p), actual) for p, actual in eval_half])
+        if iso_params else None)
+    # Honest winner on the SAME judged half: whichever correction lowered
+    # log-loss more there. Ties keep Platt (the smoother, stabler map).
+    best_method = "platt"
+    if (iso_eval is not None and iso_eval["log_loss"] is not None
+            and calibrated["log_loss"] is not None
+            and iso_eval["log_loss"] < calibrated["log_loss"]):
+        best_method = "isotonic"
+    suggested_iso = fit_isotonic(usable) or iso_params
     return {
         "method": "platt_split_half",
         "fit_rows": len(fit_half),
@@ -139,4 +199,10 @@ def calibration_correction(pairs: list[tuple[float, int]]) -> dict | None:
         "platt_b": params[1],
         "suggested_a": suggested[0],
         "suggested_b": suggested[1],
+        "eval_log_loss_isotonic": iso_eval["log_loss"] if iso_eval else None,
+        "eval_brier_isotonic": iso_eval["brier"] if iso_eval else None,
+        "eval_ece_isotonic": iso_eval["ece"] if iso_eval else None,
+        "best_method": best_method,
+        "suggested_isotonic": ([[u, v] for u, v in suggested_iso]
+                                 if suggested_iso else None),
     }

@@ -27,7 +27,10 @@ from features known at bar close, usable from ``received_at``):
 - ``logistic`` — the tiny deterministic logistic regression of
   :mod:`backend.app.logreg`, trained per fold on standardised
   features (training statistics only); also reports a Brier score so
-  its probabilities, not just its hard calls, are measured.
+  its probabilities, not just its hard calls, are measured;
+- ``boosting`` — gradient-boosted shallow trees on the logistic loss
+  (:mod:`backend.app.boosting`, the stronger ML-001 model family),
+  same pooled Brier/calibration accounting.
 
 Metrics are reported on held-out data only: accuracy and balanced
 accuracy (so an always-UP rule scores 50% balanced even on a bullish
@@ -64,6 +67,10 @@ from .forest import MODEL_VERSION as FOREST_MODEL_VERSION
 from .forest import train_forest
 from .forest import predict as _forest_predict
 from .forest import predict_proba as _forest_proba
+from .boosting import MODEL_VERSION as BOOSTING_MODEL_VERSION
+from .boosting import predict as _boosting_predict
+from .boosting import predict_proba as _boosting_proba
+from .boosting import train_boosting
 from .knn import MODEL_VERSION as KNN_MODEL_VERSION
 from .knn import predict_proba as _knn_proba
 from .knn import train_knn
@@ -81,9 +88,9 @@ from .labels import (
 )
 from .parquet_store import ParquetError, ParquetStore, pylist_columns
 
-STRATEGIES = ("always_up", "majority", "momentum", "mean_reversion", "rsi_rule", "logistic", "forest")
+STRATEGIES = ("always_up", "majority", "momentum", "mean_reversion", "rsi_rule", "logistic", "forest", "boosting")
 HORIZON_COMPARISON_HORIZONS = (1, 5, 15, 30)
-HORIZON_COMPARISON_STRATEGIES = ("always_up", "momentum", "logistic", "forest")
+HORIZON_COMPARISON_STRATEGIES = ("always_up", "momentum", "logistic", "forest", "boosting")
 _MIN_LABELED = 60
 _MIN_FOLD_TEST = 10
 _MAX_FOLDS = 12
@@ -218,8 +225,9 @@ def _fold_pairs(train: list, test: list, majority: int):
     missing_regimes = {"trend": 0, "volatility": 0}
     model = train_logistic([(feats, actual) for _i, feats, actual in train])
     forest = train_forest([(feats, actual) for _i, feats, actual in train])
+    boosting = train_boosting([(feats, actual) for _i, feats, actual in train])
     prob_data: dict[str, tuple[list, list]] = {
-        "logistic": ([], []), "forest": ([], []),
+        "logistic": ([], []), "forest": ([], []), "boosting": ([], []),
     }
     for _i, feats, actual in test:
         trend = _trend_regime(feats)
@@ -233,6 +241,8 @@ def _fold_pairs(train: list, test: list, majority: int):
                 predicted = _logreg_predict(model, feats)
             elif name == "forest":
                 predicted = _forest_predict(forest, feats)
+            elif name == "boosting":
+                predicted = _boosting_predict(boosting, feats)
             else:
                 predicted = _predict(name, feats, majority)
             if predicted is not None:
@@ -245,6 +255,7 @@ def _fold_pairs(train: list, test: list, majority: int):
         for name, prob_fn, mdl in (
             ("logistic", _logreg_proba, model),
             ("forest", _forest_proba, forest),
+            ("boosting", _boosting_proba, boosting),
         ):
             prob = prob_fn(mdl, feats)
             if prob is not None:
@@ -483,7 +494,7 @@ def evaluate_columns(columns: dict, *, horizon: int = 5, test_fraction: float = 
     pooled_regime_pairs = _empty_regime_pairs()
     pooled_missing_regimes = {"trend": 0, "volatility": 0}
     pooled_prob_data: dict[str, tuple[list, list]] = {
-        "logistic": ([], []), "forest": ([], []),
+        "logistic": ([], []), "forest": ([], []), "boosting": ([], []),
     }
     fold_reports: list[dict] = []
     cursor = initial
@@ -907,6 +918,7 @@ def evaluate_columns_per_bar(columns: dict, *, horizon: int = 5, test_fraction: 
         ("logistic", LOGISTIC_MODEL_VERSION, _logreg_proba, train_logistic(train_rows)),
         ("forest", FOREST_MODEL_VERSION, _forest_proba, train_forest(train_rows)),
         ("knn", KNN_MODEL_VERSION, _knn_proba, train_knn(train_rows)),
+        ("boosting", BOOSTING_MODEL_VERSION, _boosting_proba, train_boosting(train_rows)),
     )
     regression_train_rows = [
         (feats, pct) for _i, feats, _a in train

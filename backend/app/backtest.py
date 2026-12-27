@@ -36,6 +36,8 @@ from .baselines import (
 from .features import FeatureError, compute_features
 from .forest import predict_proba as forest_predict_proba
 from .forest import train_forest
+from .boosting import predict_proba as boosting_predict_proba
+from .boosting import train_boosting
 from .history import INTERVALS_MS
 from .fee_engine import FeePolicy
 from .logreg import predict_proba, train_logistic
@@ -46,9 +48,10 @@ DEFAULT_FEE_RATE = 0.001  # 0.1% за бік — ті самі параметр�
 DEFAULT_INITIAL_CASH = 10_000.0
 MIN_SIGNAL_BARS = 60
 RULE_STRATEGIES = ("momentum", "mean_reversion", "rsi_rule")
-MODEL_KINDS = ("logistic", "forest")
+MODEL_KINDS = ("logistic", "forest", "boosting")
 MODEL_STRATEGY = "logistic_walkforward"
 FOREST_MODEL_STRATEGY = "forest_walkforward"
+BOOSTING_MODEL_STRATEGY = "boosting_walkforward"
 DEFAULT_RETRAIN_EVERY = 100
 # RA-20 (0.2.51): симуляція рахує у float64 (Parquet-ціни — float64), тоді
 # як paper-гаманець веде Decimal-еталони. Всередині застосунку rerun
@@ -282,6 +285,9 @@ def backtest_model_columns(columns: dict, *, horizon: int = 5,
         if model_kind == "forest":
             model = train_forest(train_rows)
             predict = forest_predict_proba
+        elif model_kind == "boosting":
+            model = train_boosting(train_rows)
+            predict = boosting_predict_proba
         else:
             model = train_logistic(train_rows)
             predict = predict_proba
@@ -300,7 +306,9 @@ def backtest_model_columns(columns: dict, *, horizon: int = 5,
                        stop_loss_pct=stop_loss_pct, take_profit_pct=take_profit_pct)
     return {
         "mode": "backtest",
-        "strategy": FOREST_MODEL_STRATEGY if model_kind == "forest" else MODEL_STRATEGY,
+        "strategy": (FOREST_MODEL_STRATEGY if model_kind == "forest"
+                      else BOOSTING_MODEL_STRATEGY if model_kind == "boosting"
+                      else MODEL_STRATEGY),
         "backtest_version": BACKTEST_VERSION,
         "arithmetic": "decimal",
         "precision_note": PRECISION_NOTE,
