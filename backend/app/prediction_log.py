@@ -1,0 +1,1316 @@
+"""Append-only per-bar prediction log (Stage 08, PRED-002).
+
+Where the PRED-001 journal (``prediction_journal.py``) keeps one record
+per *evaluation run*, this log keeps one record per *bar prediction*:
+the model, its probability and direction for that bar, and — once the
+horizon has passed — the realised outcome.
+
+Two record kinds live in the same append-only JSONL file
+(``<data_dir>/prediction_journal/predictions.jsonl``):
+
+* ``prediction`` — a forecast for one bar. Retrospective evaluations
+  (0.1.83) store the already-known outcome inline
+  (``actual_direction``/``correct`` set, ``resolved`` true). Live
+  predictions (0.1.84) for the most recent closed bars are stored
+  pending (``actual_direction``/``correct`` null, ``resolved`` false)
+  because their horizon has not elapsed yet.
+* ``resolution`` — appended later when the outcome for a pending
+  prediction becomes observable; it references the prediction by its
+  ``record_id`` and carries the actual direction (or ``FLAT`` when the
+  horizon close equals the entry close) and whether the forecast was
+  correct. Resolutions never edit the original prediction record.
+
+Records are immutable and fingerprinted (SHA-256 over the canonical
+record, same scheme as the run journal) and hash-chained (RA-16
+(0.2.51): every stored body carries ``prev_fingerprint`` of the
+previous record), so a rewrite with recomputed fingerprints breaks
+the chain. The aggregates sidecar (``predictions.agg.json``) is pinned
+to the journal content — a self-hash over its payload plus the chain
+head (last record id) — instead of ``(size, mtime_ns)`` alone, so a
+patched sidecar of the same size/mtime is rejected and rebuilt.
+Appending refuses to continue on a log with damaged lines instead of
+extending a broken history. There is deliberately no update/delete
+API. Nothing here is a trading signal. Boundary: tamper-evidence
+against accidental damage and naive edits, not authenticity against a
+local writer who recomputes fingerprints, chain and sidecar hashes
+together (single-user app, no signing key).
+"""
+from __future__ import annotations
+
+import copy
+import json
+import math
+import os
+import threading
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+from .calibration import calibration_correction
+from .prediction_journal import _canonical, _fingerprint
+from .stats_math import (
+    adjusted_ci95_pct, effective_adjusted_ci95_pct, effective_ci95_pct,
+    wilson_ci95_pct,
+)
+
+PREDICTION_LOG_VERSION = "per-bar-predictions-v2"
+# 0.2.38: стеля кешу розпарсованих записів. На журналі в мільйони записів
+# тримати все в RAM небезпечно; понад стелю працюють лише кеші ключів і
+# агрегатів (повне читання — раз на зміну stat файлу).
+_RECORDS_CACHE_MAX = 400_000
+MODEL_VERSION = "logistic-stdlib-v1"
+
+
+class PredictionLogError(ValueError):
+    """The per-bar prediction log cannot be written or verified honestly."""
+
+
+def _is_int(value) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _prediction_shape_valid(record: dict) -> bool:
+    for field in ("symbol", "interval", "strategy"):
+        if not isinstance(record.get(field), str) or not record.get(field):
+            return False
+    if not _is_int(record.get("bar_index")) or record["bar_index"] < 0:
+        return False
+    if record.get("predicted_direction") not in ("UP", "DOWN"):
+        return False
+    actual = record.get("actual_direction")
+    correct = record.get("correct")
+
+    def _finite_number(value) -> bool:
+        return (isinstance(value, (int, float)) and not isinstance(value, bool)
+                and math.isfinite(float(value)))
+
+    if record.get("strategy") == "regression":
+        # AI4 (0.2.34): відсоток ходу замість імовірності — чесно і без неї.
+        if record.get("predicted_probability_up") is not None:
+            return False
+        predicted_return = record.get("predicted_return_pct")
+        if not _finite_number(predicted_return):
+            return False
+        if (float(predicted_return) >= 0) != (record["predicted_direction"] == "UP"):
+            return False
+        actual_return = record.get("actual_return_pct")
+        if actual is None and correct is None:
+            return actual_return is None  # pending (resolved later)
+        if actual in ("UP", "DOWN") and isinstance(correct, bool):
+            if not _finite_number(actual_return) or float(actual_return) == 0.0:
+                return False
+            return (float(actual_return) > 0) == (actual == "UP")
+        return False
+    probability = record.get("predicted_probability_up")
+    if isinstance(probability, bool) or not isinstance(probability, (int, float)):
+        return False
+    if not 0.0 <= float(probability) <= 1.0:
+        return False
+    if actual is None and correct is None:
+        return True  # pending live prediction (resolved later)
+    if actual in ("UP", "DOWN") and isinstance(correct, bool):
+        return True  # resolved inline (retrospective evaluation)
+    return False
+
+
+def _resolution_shape_valid(record: dict) -> bool:
+    if not isinstance(record.get("prediction_record_id"), str) or not record.get("prediction_record_id"):
+        return False
+    for field in ("symbol", "interval"):
+        if not isinstance(record.get(field), str) or not record.get(field):
+            return False
+    if not _is_int(record.get("bar_index")) or record["bar_index"] < 0:
+        return False
+    if record.get("actual_direction") not in ("UP", "DOWN", "FLAT"):
+        return False
+    correct = record.get("correct")
+    if record["actual_direction"] == "FLAT":
+        return correct is None
+    return isinstance(correct, bool)
+
+
+def _shape_valid(record: dict) -> bool:
+    open_time = record.get("bar_open_time_ms")
+    if open_time is not None and not _is_int(open_time):
+        return False
+    if record.get("kind") == "resolution":
+        return _resolution_shape_valid(record)
+    return _prediction_shape_valid(record)
+
+
+def prediction_dedup_key(record: dict) -> tuple:
+    """Dedup identity of a prediction record (RA-10, 0.2.50).
+
+    Primary identity is the candle's ``bar_open_time_ms``: history can
+    later be gap-filled inside a series (backfill), which shifts every
+    positional ``bar_index`` after the hole, while open times stay
+    attached to their candles. Records without a usable open time fall
+    back to ``("idx", bar_index)`` so legacy journals still dedupe
+    against themselves — never against time-keyed records.
+    """
+    open_time = record.get("bar_open_time_ms")
+    if isinstance(open_time, bool) or not isinstance(open_time, (int, float)):
+        bar_id: tuple | int = ("idx", record.get("bar_index"))
+    elif isinstance(open_time, float) and open_time.is_integer():
+        bar_id = int(open_time)
+    else:
+        bar_id = open_time
+    return (bar_id, record.get("horizon_bars"), record.get("strategy"))
+
+
+class PredictionLogStore:
+    """Append-only JSONL per-bar prediction log under ``<data_dir>/prediction_journal/``."""
+
+    def __init__(self, data_dir: str | Path) -> None:
+        self._path = Path(data_dir).expanduser() / "prediction_journal" / "predictions.jsonl"
+        self._lock = threading.Lock()
+        # 0.2.35: повна перевірка журналу на кожен append/keys робила масовий
+        # прогін квадратичним. Кеш за (розмір, mtime_ns) файлу: валідність і
+        # ключі прогнозів; оновлюється інкрементно при наших же дописах.
+        self._cache_stat: tuple[int, int] | None = None
+        self._cache_invalid: int = 0
+        self._cache_valid: bool = False
+        self._keys_cache: dict[tuple[str, str], set[tuple]] | None = None
+        # 0.2.37: кеш розпарсених записів і агрегатів за stat файлу. Раніше
+        # status/arena/list при КОЖНОМУ виклику перечитували весь журнал
+        # (парсинг + SHA-256 на запис) — на журналі після масового прогону
+        # це секунди під навантаженням, і оболонка рвала запити за 8 с
+        # («market:get» тайм-аути, heartbeat міг рестартувати backend
+        # просто під час прогону). Власна дозаписування подовжує кеш
+        # інкрементно; зовнішня зміна файлу ловиться зміною stat.
+        self._records_cache: list[dict] | None = None
+        self._agg_cache: dict = {}
+        self._agg_lock = threading.Lock()
+        # 0.2.40: персистентні агрегати на диску (predictions.agg.json).
+        # Холодне перечитування/хешування журналу на мільйони записів після
+        # рестарту backend займало >30 с і душило весь event loop; тепер
+        # status/arena/per-symbol/latest рахуються з інкрементних лічильників,
+        # які переживають рестарт (стаття звіряється за stat файлу).
+        self._agg_path = self._path.with_suffix(".agg.json")
+        self._agg_state: dict | None = None
+        self._agg_state_stat: tuple[int, int] | None = None
+        self._agg_last_persist = 0.0  # монотонний час останнього запису сайдкара
+
+    def _agg_get(self, key, stat_key):
+        with self._agg_lock:
+            entry = self._agg_cache.get(key)
+            if entry is not None and entry[0] == stat_key:
+                return copy.deepcopy(entry[1])
+        return None
+
+    def _agg_put(self, key, stat_key, value) -> None:
+        if self._file_stat_key() != stat_key:
+            return  # файл змінився під час обчислення — не кешуємо застаріле
+        with self._agg_lock:
+            self._agg_cache[key] = (stat_key, copy.deepcopy(value))
+
+    def _file_stat_key(self) -> tuple[int, int]:
+        try:
+            stat = self._path.stat()
+        except OSError:
+            return (-1, -1)
+        return (stat.st_size, stat.st_mtime_ns)
+
+    @property
+    def path(self) -> Path:
+        return self._path
+
+    @staticmethod
+    def _agg_empty_state(invalid: int = 0) -> dict:
+        return {"invalid": invalid, "status_count": 0, "status_pending": 0,
+                "per_model": {}, "per_symbol": {}, "latest": {}, "latest_by_strategy": {}, "pending_index": {},
+                # RA-16: record_id останнього застосованого запису (голова
+                # хеш-ланцюга); сайдкар пінить її разом із хешем вмісту.
+                "chain_head": ""}
+
+    @staticmethod
+    def _agg_entry_model() -> dict:
+        return {"predictions": 0, "resolved": 0, "scored": 0, "correct": 0, "pending": 0,
+                "brier_sum": 0.0, "log_loss_sum": 0.0, "prob_scored": 0,
+                "return_scored": 0, "return_abs_error_sum": 0.0,
+                "symbols": set(), "model_version": None}
+
+    @staticmethod
+    def _agg_entry_symbol() -> dict:
+        return {"predictions": 0, "resolved": 0, "scored": 0, "correct": 0, "pending": 0,
+                "brier_sum": 0.0, "log_loss_sum": 0.0, "prob_scored": 0,
+                "return_scored": 0, "return_abs_error_sum": 0.0, "scored_bars": set()}
+
+    @staticmethod
+    def _bar_key(record: dict) -> str:
+        """Identity of the candle a prediction was made on (RA-03, 0.2.49).
+
+        Every strategy predicts the same candle; pooling their verdicts
+        into one accuracy must price uncertainty by distinct candles
+        (``effective_bars``), not by records — errors of models on one
+        candle are strongly correlated. Legacy records without a bar
+        identity fall back to their own record id, so each still counts
+        as its own bar instead of collapsing into one.
+        """
+        bar_time = record.get("bar_open_time_ms")
+        if isinstance(bar_time, bool) or not isinstance(bar_time, (int, float)):
+            bar_time = record.get("bar_index")
+        if isinstance(bar_time, bool) or not isinstance(bar_time, (int, float)):
+            bar_time = record.get("record_id")
+        if isinstance(bar_time, float) and bar_time.is_integer():
+            bar_time = int(bar_time)
+        return "{}|{}|{}|{}".format(
+            record.get("symbol"), record.get("interval"),
+            record.get("horizon_bars"), bar_time)
+
+    @staticmethod
+    def _agg_apply_outcome(entry: dict, probability_raw, predicted_return_raw,
+                           actual_return_raw, actual, correct, bar_key=None) -> None:
+        """Mirror of the scored-tail in per_model/per_symbol from-records."""
+        entry["resolved"] += 1
+        if actual not in ("UP", "DOWN"):
+            return  # FLAT: закрито, але не оцінено
+        entry["scored"] += 1
+        bars = entry.get("scored_bars")
+        if bars is not None and bar_key is not None:
+            bars.add(bar_key)
+        if correct is True:
+            entry["correct"] += 1
+        if isinstance(probability_raw, (int, float)) and not isinstance(probability_raw, bool):
+            probability = float(probability_raw)
+            entry["prob_scored"] += 1
+            entry["brier_sum"] += (probability - (1.0 if actual == "UP" else 0.0)) ** 2
+            clipped = min(max(probability, 1e-15), 1.0 - 1e-15)
+            entry["log_loss_sum"] += -(
+                math.log(clipped) if actual == "UP" else math.log(1.0 - clipped))
+        if (isinstance(predicted_return_raw, (int, float)) and not isinstance(predicted_return_raw, bool)
+                and isinstance(actual_return_raw, (int, float)) and not isinstance(actual_return_raw, bool)):
+            entry["return_scored"] += 1
+            entry["return_abs_error_sum"] += abs(float(predicted_return_raw) - float(actual_return_raw))
+
+    def _agg_apply_prediction(self, state: dict, record: dict) -> None:
+        state["status_count"] += 1
+        strategy = record.get("strategy")
+        if not (isinstance(strategy, str) and strategy):
+            strategy = "unknown"
+        model_entry = state["per_model"].setdefault(strategy, self._agg_entry_model())
+        model_entry["predictions"] += 1
+        model_entry["model_version"] = record.get("model_version")
+        symbol = record.get("symbol")
+        if isinstance(symbol, str) and symbol:
+            model_entry["symbols"].add(symbol)
+        symbol_entry = None
+        if isinstance(symbol, str) and symbol:
+            symbol_entry = state["per_symbol"].setdefault(symbol, self._agg_entry_symbol())
+            symbol_entry["predictions"] += 1
+        actual = record.get("actual_direction")
+        if actual is None:
+            model_entry["pending"] += 1
+            if symbol_entry is not None:
+                symbol_entry["pending"] += 1
+            state["status_pending"] += 1
+            state["pending_index"][record.get("record_id")] = {
+                "symbol": symbol, "strategy": strategy,
+                "probability": record.get("predicted_probability_up"),
+                "predicted_return_pct": record.get("predicted_return_pct"),
+                "actual_return_pct": record.get("actual_return_pct"),
+                "bar_key": self._bar_key(record),
+            }
+        else:
+            self._agg_apply_outcome(
+                model_entry, record.get("predicted_probability_up"),
+                record.get("predicted_return_pct"), record.get("actual_return_pct"),
+                actual, record.get("correct"), bar_key=self._bar_key(record))
+            if symbol_entry is not None:
+                self._agg_apply_outcome(
+                    symbol_entry, record.get("predicted_probability_up"),
+                    record.get("predicted_return_pct"), record.get("actual_return_pct"),
+                    actual, record.get("correct"), bar_key=self._bar_key(record))
+        try:
+            probability = float(record.get("predicted_probability_up"))
+        except (TypeError, ValueError):
+            probability = None
+        if probability is not None:
+            horizon = record.get("horizon_bars")
+            key = (symbol, record.get("interval"), horizon if _is_int(horizon) else 5)
+            latest_entry = {
+                "probability_up": probability,
+                "direction": record.get("predicted_direction"),
+                "bar_index": record.get("bar_index"),
+                "bar_open_time_ms": record.get("bar_open_time_ms"),
+                "recorded_at": record.get("recorded_at"),
+                "strategy": record.get("strategy") if isinstance(record.get("strategy"), str) else None,
+            }
+            state["latest"][key] = latest_entry
+            # 0.2.47 (RA-01): newest per (series, strategy) — paper-цикл
+            # читає сигнал лише закріпленої стратегії, а не останнього
+            # доданого запису будь-якої моделі арени.
+            strategy_name = record.get("strategy")
+            if isinstance(strategy_name, str) and strategy_name:
+                state["latest_by_strategy"][(key[0], key[1], key[2], strategy_name)] = latest_entry
+        state["chain_head"] = record.get("record_id") or state.get("chain_head", "")
+
+    def _agg_apply_resolution(self, state: dict, record: dict) -> bool:
+        """Apply one resolution delta; False = state inconsistent, drop it."""
+        pid = record.get("prediction_record_id")
+        ess = state["pending_index"].pop(pid, None)
+        if ess is None or state["status_pending"] <= 0:
+            return False
+        state["status_pending"] -= 1
+        actual = record.get("actual_direction")
+        correct = record.get("correct")
+        model_entry = state["per_model"].get(ess["strategy"])
+        if model_entry is None:
+            return False
+        model_entry["pending"] -= 1
+        self._agg_apply_outcome(model_entry, ess["probability"], ess["predicted_return_pct"],
+                                ess["actual_return_pct"], actual, correct,
+                                bar_key=ess.get("bar_key"))
+        symbol = ess["symbol"]
+        if isinstance(symbol, str) and symbol:
+            symbol_entry = state["per_symbol"].get(symbol)
+            if symbol_entry is not None:
+                symbol_entry["pending"] -= 1
+                self._agg_apply_outcome(symbol_entry, ess["probability"],
+                                        ess["predicted_return_pct"], ess["actual_return_pct"],
+                                        actual, correct, bar_key=ess.get("bar_key"))
+        state["chain_head"] = record.get("record_id") or state.get("chain_head", "")
+        return True
+
+    def _finalize_per_model(self) -> dict[str, dict]:
+        out: dict[str, dict] = {}
+        for strategy, e in self._agg_state["per_model"].items():
+            scored = e["scored"]
+            out[strategy] = {
+                "predictions": e["predictions"], "resolved": e["resolved"],
+                "scored": scored, "correct": e["correct"], "pending": e["pending"],
+                "model_version": e["model_version"],
+                "accuracy_pct": round(100.0 * e["correct"] / scored, 2) if scored else None,
+                "accuracy_ci95": wilson_ci95_pct(e["correct"], scored),
+                "brier": round(e["brier_sum"] / e["prob_scored"], 4) if e["prob_scored"] else None,
+                "log_loss": round(e["log_loss_sum"] / e["prob_scored"], 4) if e["prob_scored"] else None,
+                "mae_return_pct": (round(e["return_abs_error_sum"] / e["return_scored"], 4)
+                                   if e["return_scored"] else None),
+                "return_scored": e["return_scored"],
+                "coins": len(e["symbols"]),
+            }
+        return out
+
+    def _finalize_per_symbol(self) -> dict[str, dict]:
+        out: dict[str, dict] = {}
+        for symbol, e in self._agg_state["per_symbol"].items():
+            scored = e["scored"]
+            # RA-03 (0.2.49): pooled across strategies — the interval is
+            # priced by distinct candles (effective_bars), not records.
+            scored_bars = e["scored_bars"]
+            out[symbol] = {
+                "predictions": e["predictions"], "resolved": e["resolved"],
+                "scored": scored, "correct": e["correct"], "pending": e["pending"],
+                "effective_bars": len(scored_bars),
+                "accuracy_pct": round(100.0 * e["correct"] / scored, 2) if scored else None,
+                "brier": round(e["brier_sum"] / e["prob_scored"], 4) if e["prob_scored"] else None,
+                "log_loss": round(e["log_loss_sum"] / e["prob_scored"], 4) if e["prob_scored"] else None,
+                "mae_return_pct": (round(e["return_abs_error_sum"] / e["return_scored"], 4)
+                                   if e["return_scored"] else None),
+                "return_scored": e["return_scored"],
+                "accuracy_ci95": (
+                    effective_ci95_pct(e["correct"], scored, len(scored_bars))
+                    if scored_bars else wilson_ci95_pct(e["correct"], scored)),
+            }
+        return out
+
+    def _agg_state_to_payload(self, state: dict, stat_key: tuple[int, int]) -> dict:
+        return {
+            # RA-16 (0.2.51): v4 — додано chain_head + sidecar_sha256 (хеш
+            # від вмісту), бо (size, mtime_ns) дозволяв підмінити статистику
+            # сайдкара без зміни журналу. Старі версії перебудує читання.
+            "version": 4, "size": stat_key[0], "mtime_ns": stat_key[1],
+            "chain_head": state.get("chain_head", ""),
+            "invalid": state["invalid"],
+            "status_count": state["status_count"], "status_pending": state["status_pending"],
+            "per_model": {
+                name: {**{k: v for k, v in e.items() if k != "symbols"},
+                       "symbols": sorted(e["symbols"])}
+                for name, e in state["per_model"].items()},
+            "per_symbol": {
+                symbol: {**entry, "scored_bars": sorted(entry["scored_bars"])}
+                for symbol, entry in state["per_symbol"].items()},
+            "latest": [[k[0], k[1], k[2], v] for k, v in state["latest"].items()],
+            "latest_by_strategy": [[k[0], k[1], k[2], k[3], v] for k, v in state["latest_by_strategy"].items()],
+            "pending_index": state["pending_index"],
+        }
+
+    def _agg_state_from_payload(self, payload: dict) -> dict | None:
+        # 0.2.47: формат сайдкара 2 (додано latest_by_strategy); 0.2.49
+        # (RA-03): версія 3 (scored_bars для effective_bars); 0.2.51
+        # (RA-16): версія 4 (chain_head + sidecar_sha256 від вмісту); старі
+        # формати не доганяються на око — _ensure_agg_state перебудує їх
+        # з журналу при наступному читанні.
+        if payload.get("version") != 4:
+            return None
+        try:
+            body = {key: value for key, value in payload.items() if key != "sidecar_sha256"}
+            if _fingerprint(body) != payload.get("sidecar_sha256"):
+                return None  # вміст сайдкара підправлено — не довіряємо
+        except (TypeError, ValueError):
+            return None
+        if not isinstance(payload.get("chain_head"), str):
+            return None
+        try:
+            state = self._agg_empty_state(int(payload["invalid"]))
+            state["status_count"] = int(payload["status_count"])
+            state["status_pending"] = int(payload["status_pending"])
+            for name, e in payload["per_model"].items():
+                entry = self._agg_entry_model()
+                for field in ("predictions", "resolved", "scored", "correct", "pending",
+                              "prob_scored", "return_scored"):
+                    entry[field] = int(e[field])
+                for field in ("brier_sum", "log_loss_sum", "return_abs_error_sum"):
+                    entry[field] = float(e[field])
+                entry["symbols"] = {str(s) for s in e["symbols"]}
+                entry["model_version"] = e["model_version"]
+                state["per_model"][str(name)] = entry
+            for symbol, e in payload["per_symbol"].items():
+                entry = self._agg_entry_symbol()
+                for field in ("predictions", "resolved", "scored", "correct", "pending",
+                              "prob_scored", "return_scored"):
+                    entry[field] = int(e[field])
+                for field in ("brier_sum", "log_loss_sum", "return_abs_error_sum"):
+                    entry[field] = float(e[field])
+                entry["scored_bars"] = {str(bar) for bar in e["scored_bars"]}
+                state["per_symbol"][str(symbol)] = entry
+            for symbol, interval, horizon, latest_entry in payload["latest"]:
+                state["latest"][(symbol, interval, int(horizon))] = latest_entry
+            for symbol, interval, horizon, strategy_name, latest_entry in payload.get("latest_by_strategy") or []:
+                state["latest_by_strategy"][(symbol, interval, int(horizon), str(strategy_name))] = latest_entry
+            state["pending_index"] = dict(payload["pending_index"])
+            state["chain_head"] = payload.get("chain_head", "")
+        except (KeyError, TypeError, ValueError, AttributeError):
+            return None
+        return state
+
+    def _journal_tail_record_id(self) -> str | None:
+        """record_id останнього рядка журналу — читає лише хвіст файлу.
+
+        RA-16: привʼязка сайдкара до вмісту журналу без повного читання:
+        голова ланцюга в сайдкарі має збігатися з хвостом файлу. None —
+        хвіст не прочитати/не розпарсити (сайдкар тоді не довіряють).
+        """
+        try:
+            size = self._path.stat().st_size
+        except OSError:
+            return None
+        if size == 0:
+            return ""
+        try:
+            with self._path.open("rb") as handle:
+                buffer = b""
+                position = size
+                while position > 0:
+                    step = min(position, 65536)
+                    position -= step
+                    handle.seek(position)
+                    buffer = handle.read(step) + buffer
+                    lines = buffer.split(b"\n")
+                    for raw in reversed(lines[1:]):
+                        if raw.strip():
+                            record = json.loads(raw.decode("utf-8"))
+                            rid = record.get("record_id") if isinstance(record, dict) else None
+                            return rid if isinstance(rid, str) else None
+                    buffer = lines[0]
+                if buffer.strip():
+                    record = json.loads(buffer.decode("utf-8"))
+                    rid = record.get("record_id") if isinstance(record, dict) else None
+                    return rid if isinstance(rid, str) else None
+                return None
+        except (OSError, ValueError, UnicodeDecodeError):
+            return None
+
+    def _ensure_agg_state(self) -> bool:
+        """True when incremental counters are usable. Caller holds _lock."""
+        if self._agg_state is not None:
+            if self._agg_state_stat == self._file_stat_key():
+                return True
+            self._agg_state = None
+            self._agg_state_stat = None
+        stat_key = self._file_stat_key()
+        if stat_key == (-1, -1):
+            return False
+        try:
+            payload = json.loads(self._agg_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return False
+        if payload.get("size") != stat_key[0] or payload.get("mtime_ns") != stat_key[1]:
+            return False
+        # RA-16: сайдкар має належати саме цьому вмісту журналу (голова
+        # ланцюга == хвіст файлу), а не лише цепу (size, mtime_ns).
+        if payload.get("chain_head") != self._journal_tail_record_id():
+            return False
+        state = self._agg_state_from_payload(payload)
+        if state is None:
+            return False
+        self._agg_state = state
+        self._agg_state_stat = stat_key
+        return True
+
+    def _persist_agg_state(self, force: bool = False) -> None:
+        """Best-effort sidecar write. Caller holds _lock.
+
+        Троттлінг 2 с: повна серіалізація стану на кожен append при великому
+        pending_index коштує дорого; пропуск запису лише означає, що після
+        аварійного завершення сайдкар застаріє за stat і один раз
+        перерахується з журналу (коректність не страждає)."""
+        if self._agg_state is None:
+            return
+        now = time.monotonic()
+        if not force and now - self._agg_last_persist < 2.0:
+            return
+        self._agg_last_persist = now
+        payload = self._agg_state_to_payload(self._agg_state, self._file_stat_key())
+        # RA-16: хеш від вмісту сайдкара; будь-яка правка полів без
+        # перерахунку хеша відхиляється при читанні (перебудова з журналу).
+        payload["sidecar_sha256"] = _fingerprint(payload)
+        tmp_path = self._path.with_suffix(".agg.json.tmp")
+        try:
+            tmp_path.write_text(
+                json.dumps(payload, ensure_ascii=False, separators=(",", ":")),
+                encoding="utf-8")
+            os.replace(tmp_path, self._agg_path)
+        except OSError:
+            pass
+
+    def _agg_build_from_list(self, records: list[dict], invalid: int) -> dict | None:
+        """Build incremental state from an ordered record list; None if a
+        resolution references an unknown prediction (inconsistent)."""
+        state = self._agg_empty_state(invalid)
+        for record in records:
+            if record.get("kind") == "resolution":
+                if not self._agg_apply_resolution(state, record):
+                    return None
+            elif self._is_prediction(record):
+                self._agg_apply_prediction(state, record)
+        return state
+
+    def _agg_seed_state(self) -> None:
+        """Populate _agg_state before an append (lock held), cheaply:
+        sidecar matching the pre-append stat, else the records cache if it
+        is valid for exactly that stat. Otherwise leave None — the
+        post-write hook / lazy rebuild will handle it."""
+        if self._agg_state is not None:
+            return
+        stat_key = self._file_stat_key()
+        try:
+            payload = json.loads(self._agg_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            payload = None
+        if payload is not None and payload.get("size") == stat_key[0] \
+                and payload.get("mtime_ns") == stat_key[1] \
+                and payload.get("chain_head") == self._journal_tail_record_id():
+            self._agg_state = self._agg_state_from_payload(payload)
+            if self._agg_state is not None:
+                self._agg_state_stat = stat_key
+                return
+        if (self._cache_valid and self._records_cache is not None
+                and self._cache_stat == stat_key):
+            state = self._agg_build_from_list(self._records_cache, self._cache_invalid)
+            if state is not None:
+                self._agg_state = state
+                self._agg_state_stat = stat_key
+
+    def _build_agg_state_from_records(self) -> None:
+        with self._lock:
+            records, invalid = self._read_records()
+            state = self._agg_build_from_list(records, invalid)
+            if state is None:
+                self._agg_state = None
+                self._agg_state_stat = None
+                return
+            self._agg_state = state
+            self._agg_state_stat = self._file_stat_key()
+            self._persist_agg_state(force=True)
+
+    def _read_records(self) -> tuple[list[dict], int]:
+        """Valid records in order + count of damaged lines (full read)."""
+        stat_key = self._file_stat_key()
+        if self._cache_valid and self._records_cache is not None \
+                and self._cache_stat == stat_key:
+            return list(self._records_cache), self._cache_invalid
+        if stat_key == (-1, -1):
+            self._cache_stat = stat_key
+            self._cache_invalid = 0
+            self._cache_valid = True
+            self._keys_cache = {}
+            self._records_cache = []
+            return [], 0
+        records: list[dict] = []
+        invalid = 0
+        # RA-16: хеш-ланцюг — prev_fingerprint кожного запису має вказувати
+        # на попередній валідний record_id ("" — перший). Записи без поля
+        # (legacy до 0.2.51) приймаються, ланцюг ведеться далі від них.
+        expected_prev = ""
+        keys_cache: dict[tuple[str, str], set[tuple]] = {}
+        lines = self._path.read_text(encoding="utf-8").splitlines()
+        for line in lines:
+            if not line.strip():
+                invalid += 1
+                continue
+            try:
+                record = json.loads(line)
+            except ValueError:
+                invalid += 1
+                continue
+            if not isinstance(record, dict) or not _shape_valid(record):
+                invalid += 1
+                continue
+            record_id = record.get("record_id")
+            if not isinstance(record_id, str) or not record_id:
+                invalid += 1
+                continue
+            body = {key: value for key, value in record.items() if key != "record_id"}
+            try:
+                if _fingerprint(body) != record_id:
+                    invalid += 1
+                    continue
+            except (TypeError, ValueError):
+                invalid += 1
+                continue
+            chain_prev = record.get("prev_fingerprint")
+            if chain_prev is not None and chain_prev != expected_prev:
+                invalid += 1
+                continue
+            records.append(record)
+            expected_prev = record_id
+            if record.get("kind") != "resolution":
+                keys_cache.setdefault(
+                    (record.get("symbol"), record.get("interval")), set()).add(
+                    prediction_dedup_key(record))
+        if self._file_stat_key() == stat_key:
+            self._cache_stat = stat_key
+            self._cache_invalid = invalid
+            self._cache_valid = True
+            self._keys_cache = keys_cache
+            self._records_cache = records if len(records) <= _RECORDS_CACHE_MAX else None
+        return list(records), invalid
+
+    def _invalid_count(self) -> int:
+        """Damaged-line count, from cache when the file is unchanged."""
+        if self._cache_valid and self._cache_stat == self._file_stat_key():
+            return self._cache_invalid
+        _records, invalid = self._read_records()
+        return invalid
+
+    def _append_bodies(self, bodies: list[dict]) -> int:
+        """Fingerprint and append already-validated bodies. Caller holds the lock."""
+        self._agg_seed_state()
+        # RA-11 (0.2.51): дедуплікація під локом у момент append.
+        # Викликачі в main спершу читають prediction_keys, потім окремим
+        # to_thread дописують — між цим вікном ручний live і фоновий цикл
+        # могли обидва записати ту саму свічку. Фільтруємо за тим самим
+        # dedup-ключем (час свічки, RA-10) проти кешу ключів і всередині
+        # самого батчу; резолюції dedup-ключа не мають (їхній дедуп —
+        # resolved_ids у resolve_pending).
+        if self._keys_cache is None or not self._cache_valid \
+                or self._cache_stat != self._file_stat_key():
+            self._read_records()
+        seen_in_batch: set[tuple] = set()
+        unique_bodies: list[dict] = []
+        for body in bodies:
+            if body.get("kind") == "resolution":
+                unique_bodies.append(body)
+                continue
+            series = (body.get("symbol"), body.get("interval"))
+            key = prediction_dedup_key(body)
+            known = (self._keys_cache or {}).get(series, set())
+            if key in known or (series, key) in seen_in_batch:
+                continue
+            seen_in_batch.add((series, key))
+            unique_bodies.append(body)
+        bodies = unique_bodies
+        if not bodies:
+            return 0
+        recorded_at = datetime.now(timezone.utc).isoformat()
+        # RA-16: хеш-ланцюг — перше тіло батчу вказує на хвіст журналу
+        # (дешеве читання хвоста), далі — на попередній запис батчу.
+        prev_fingerprint = self._journal_tail_record_id() or ""
+        lines = []
+        stored_records: list[dict] = []
+        for body in bodies:
+            body["recorded_at"] = recorded_at
+            body["prev_fingerprint"] = prev_fingerprint
+            stored = {**body, "record_id": _fingerprint(body)}
+            prev_fingerprint = stored["record_id"]
+            stored_records.append(stored)
+            lines.append(_canonical(stored))
+        was_valid = self._cache_valid
+        self._path.parent.mkdir(parents=True, exist_ok=True)
+        with self._path.open("a", encoding="utf-8") as handle:
+            handle.write("\n".join(lines) + "\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        if was_valid:
+            # Інкрементно оновлюємо кеші: наступні append/keys не перечитують
+            # весь журнал (ключеве для масового прогону на сотні монет).
+            if self._keys_cache is not None:
+                for stored in stored_records:
+                    if stored.get("kind") == "resolution":
+                        continue
+                    self._keys_cache.setdefault(
+                        (stored.get("symbol"), stored.get("interval")), set()).add(
+                        prediction_dedup_key(stored))
+            if self._records_cache is not None:
+                if len(self._records_cache) + len(stored_records) <= _RECORDS_CACHE_MAX:
+                    self._records_cache.extend(stored_records)
+                else:
+                    self._records_cache = None  # стеля: далі без утримання в RAM
+            self._cache_stat = self._file_stat_key()
+            self._cache_invalid = 0
+            self._cache_valid = True
+        else:
+            self._cache_valid = False
+        # 0.2.40: інкрементно оновлюємо персистентні агрегати тим самим
+        # пакетом записів (під тим самим локом) і зберігаємо сайдкар —
+        # після рестарту статистика не перераховує журнал.
+        if self._agg_state is None:
+            # Холодний екземпляр (перший append після рестарту): підхоплюємо
+            # сайдкар, якщо він відповідає префіксу файлу до цього пакета.
+            try:
+                payload = json.loads(self._agg_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                payload = None
+            if payload is not None:
+                added_bytes = sum(len(line.encode("utf-8")) + 1 for line in lines)
+                if payload.get("size") == self._file_stat_key()[0] - added_bytes:
+                    self._agg_state = self._agg_state_from_payload(payload)
+        if self._agg_state is not None:
+            ok = True
+            for stored in stored_records:
+                if stored.get("kind") == "resolution":
+                    ok = self._agg_apply_resolution(self._agg_state, stored) and ok
+                else:
+                    self._agg_apply_prediction(self._agg_state, stored)
+            if ok:
+                self._agg_state_stat = self._file_stat_key()
+                self._persist_agg_state()
+            else:
+                self._agg_state = None
+                self._agg_state_stat = None
+        return len(lines)
+
+    def append_many(self, records: list[dict]) -> int:
+        """Append a batch of prediction records; returns how many were stored.
+
+        Refuses (PredictionLogError) when any record is malformed or the
+        existing log already contains damaged lines. An empty batch is a
+        no-op returning 0 (and does not create the file).
+        """
+        if not isinstance(records, list):
+            raise PredictionLogError("Прогнози по свічках мають бути списком.")
+        if not records:
+            return 0
+        for index, record in enumerate(records):
+            if not isinstance(record, dict) or record.get("kind") == "resolution" \
+                    or not _prediction_shape_valid(record):
+                raise PredictionLogError(
+                    f"Прогноз по свічках №{index + 1} неповний або некоректний — запис зупинено.")
+        try:
+            bodies = [json.loads(_canonical(record)) for record in records]
+        except (TypeError, ValueError) as exc:
+            raise PredictionLogError(
+                f"Прогноз по свічках не серіалізується в JSON: {exc}") from exc
+        with self._lock:
+            invalid = self._invalid_count()
+            if invalid:
+                raise PredictionLogError(
+                    f"Журнал прогнозів по свічках містить пошкоджені рядки ({invalid}) — "
+                    "дописування зупинено, щоб не подовжувати биту історію. "
+                    "Надішліть цей текст розробнику.")
+            return self._append_bodies(bodies)
+
+    @staticmethod
+    def _is_prediction(record: dict) -> bool:
+        return record.get("kind") != "resolution"
+
+    @staticmethod
+    def _resolved_ids(records: list[dict]) -> set[str]:
+        """Record ids of predictions already closed (inline or by resolution)."""
+        resolved: set[str] = set()
+        for record in records:
+            if record.get("kind") == "resolution":
+                resolved.add(record["prediction_record_id"])
+            elif record.get("actual_direction") is not None:
+                resolved.add(record["record_id"])
+        return resolved
+
+    def prediction_keys(self, symbol: str, interval: str) -> set[tuple]:
+        """Existing (bar identity, horizon_bars, strategy) keys for one series.
+
+        Bar identity is ``bar_open_time_ms`` (RA-10, 0.2.50) so gap-fill
+        backfills cannot shift dedup onto other candles; legacy records
+        without an open time key by ``("idx", bar_index)``.
+        """
+        with self._lock:
+            if (self._keys_cache is None or not self._cache_valid
+                    or self._cache_stat != self._file_stat_key()):
+                self._read_records()
+            assert self._keys_cache is not None
+            return set(self._keys_cache.get((symbol, interval), set()))
+
+    def resolve_pending(self, *, symbol: str, interval: str, outcomes: dict,
+                        app_version=None) -> int:
+        """Append resolution records for pending predictions whose outcome is now known.
+
+        ``outcomes`` maps bar_open_time_ms → "UP"/"DOWN"/"FLAT" (legacy
+        records without an open time match by bar_index). Returns how many
+        predictions were resolved by this call. Original prediction records
+        are never touched.
+        """
+        if not isinstance(outcomes, dict):
+            raise PredictionLogError("Результати свічок для закриття прогнозів мають бути словником.")
+        with self._lock:
+            records, invalid = self._read_records()
+            if invalid:
+                raise PredictionLogError(
+                    f"Журнал прогнозів по свічках містить пошкоджені рядки ({invalid}) — "
+                    "дописування зупинено, щоб не подовжувати биту історію. "
+                    "Надішліть цей текст розробнику.")
+            resolved_ids = self._resolved_ids(records)
+            bodies = []
+            for record in records:
+                if not self._is_prediction(record):
+                    continue
+                if record.get("symbol") != symbol or record.get("interval") != interval:
+                    continue
+                if record["record_id"] in resolved_ids:
+                    continue
+                # RA-10 (0.2.50): матчинг за часом свічки — позиційний
+                # bar_index зсувається gap-fill'ом історії, а час відкриття
+                # лишається при своїй свічці. Legacy без часу — bar_index.
+                open_time = record.get("bar_open_time_ms")
+                if _is_int(open_time):
+                    outcome = outcomes.get(open_time)
+                else:
+                    outcome = outcomes.get(record["bar_index"])
+                if outcome not in ("UP", "DOWN", "FLAT"):
+                    continue
+                bodies.append({
+                    "prediction_version": PREDICTION_LOG_VERSION,
+                    "kind": "resolution",
+                    "symbol": symbol,
+                    "interval": interval,
+                    "horizon_bars": record.get("horizon_bars"),
+                    "strategy": record.get("strategy"),
+                    "model_version": record.get("model_version"),
+                    "bar_index": record["bar_index"],
+                    "bar_open_time_ms": record.get("bar_open_time_ms"),
+                    "prediction_record_id": record["record_id"],
+                    "actual_direction": outcome,
+                    "correct": None if outcome == "FLAT"
+                    else record.get("predicted_direction") == outcome,
+                    "app_version": app_version,
+                })
+            if not bodies:
+                return 0
+            return self._append_bodies(bodies)
+
+    def watched_series(self) -> list[tuple[str, str, int]]:
+        """Distinct (symbol, interval, horizon) series ever predicted on.
+
+        The background live loop (0.1.88) watches exactly these series —
+        the user opts a series in by running a live prediction for it
+        once; nothing is watched for a fresh install.
+        """
+        with self._lock:
+            records, _invalid = self._read_records()
+        seen: set[tuple[str, str, int]] = set()
+        for record in records:
+            if not self._is_prediction(record):
+                continue
+            symbol, interval = record.get("symbol"), record.get("interval")
+            if not isinstance(symbol, str) or not isinstance(interval, str):
+                continue
+            horizon = record.get("horizon_bars")
+            seen.add((symbol, interval, horizon if _is_int(horizon) else 5))
+        return sorted(seen)
+
+    def per_symbol_stats(self) -> dict[str, dict]:
+        # 0.2.40: інкрементні лічильники (пам'ять + дисковий сайдкар) замість
+        # перерахунку журналу; за розбіжності — чесний повний перерахунок.
+        with self._lock:
+            if self._ensure_agg_state():
+                return self._finalize_per_symbol()
+        result = self._per_symbol_stats_from_records()
+        self._build_agg_state_from_records()
+        return result
+
+    def _per_symbol_stats_from_records(self) -> dict[str, dict]:
+        """Per-symbol prediction accounting for the coin statistics page (0.1.93).
+
+        ``resolved`` counts every closed prediction; ``scored`` only those
+        with a real UP/DOWN outcome — a FLAT resolution is closed but is
+        neither a hit nor a miss, so it stays out of accuracy and Brier.
+        Brier is the mean squared error of ``predicted_probability_up``
+        against the realised UP=1/DOWN=0 outcome over scored predictions.
+        """
+        with self._lock:
+            records, _invalid = self._read_records()
+        resolutions: dict[str, dict] = {}
+        for record in records:
+            if record.get("kind") == "resolution":
+                resolutions[record["prediction_record_id"]] = record
+        stats: dict[str, dict] = {}
+        for record in records:
+            if not self._is_prediction(record):
+                continue
+            symbol = record.get("symbol")
+            if not isinstance(symbol, str) or not symbol:
+                continue
+            entry = stats.setdefault(symbol, {
+                "predictions": 0, "resolved": 0, "scored": 0,
+                "correct": 0, "pending": 0, "brier_sum": 0.0, "log_loss_sum": 0.0,
+                "prob_scored": 0, "return_scored": 0, "return_abs_error_sum": 0.0,
+                "scored_bars": set(),
+            })
+            entry["predictions"] += 1
+            resolution = resolutions.get(record["record_id"])
+            source = resolution if resolution is not None else record
+            actual = source.get("actual_direction")
+            if actual is None:
+                entry["pending"] += 1
+                continue
+            entry["resolved"] += 1
+            if actual not in ("UP", "DOWN"):
+                continue  # FLAT: закрито, але не оцінено
+            entry["scored"] += 1
+            entry["scored_bars"].add(self._bar_key(record))
+            if source.get("correct") is True:
+                entry["correct"] += 1
+            # AI4 записів без імовірності: у Brier/log-loss вони не входять
+            # (знаменник — лише ймовірнісні прогнози), помилка відстані — окремо.
+            raw_probability = record.get("predicted_probability_up")
+            if isinstance(raw_probability, (int, float)) and not isinstance(raw_probability, bool):
+                probability = float(raw_probability)
+                entry["prob_scored"] += 1
+                entry["brier_sum"] += (probability - (1.0 if actual == "UP" else 0.0)) ** 2
+                # COINSTATS-001 (0.2.13): per-coin log-loss, same clipping as totals.
+                clipped = min(max(probability, 1e-15), 1.0 - 1e-15)
+                entry["log_loss_sum"] += -(
+                    math.log(clipped) if actual == "UP" else math.log(1.0 - clipped))
+            raw_predicted_return = record.get("predicted_return_pct")
+            raw_actual_return = record.get("actual_return_pct")
+            if (isinstance(raw_predicted_return, (int, float)) and not isinstance(raw_predicted_return, bool)
+                    and isinstance(raw_actual_return, (int, float)) and not isinstance(raw_actual_return, bool)):
+                entry["return_scored"] += 1
+                entry["return_abs_error_sum"] += abs(float(raw_predicted_return) - float(raw_actual_return))
+        for entry in stats.values():
+            scored = entry["scored"]
+            entry["accuracy_pct"] = round(100.0 * entry["correct"] / scored, 2) if scored else None
+            prob_scored = entry.pop("prob_scored")
+            entry["brier"] = round(entry.pop("brier_sum") / prob_scored, 4) if prob_scored else None
+            entry["log_loss"] = round(entry.pop("log_loss_sum") / prob_scored, 4) if prob_scored else None
+            entry["mae_return_pct"] = (
+                round(entry.pop("return_abs_error_sum") / entry["return_scored"], 4)
+                if entry["return_scored"] else None)
+            # STAT-003 (0.1.108): точність без довірчого інтервалу — неповна цифра.
+            # RA-03 (0.2.49): pooled по стратегіях — ДІ ціниться за
+            # унікальними свічками (effective_bars), не за записами.
+            bars = entry.pop("scored_bars")
+            entry["effective_bars"] = len(bars)
+            entry["accuracy_ci95"] = (
+                effective_ci95_pct(entry["correct"], scored, len(bars))
+                if bars else wilson_ci95_pct(entry["correct"], scored))
+        return stats
+
+    def per_model_stats(self) -> dict[str, dict]:
+        with self._lock:
+            if self._ensure_agg_state():
+                return self._finalize_per_model()
+        result = self._per_model_stats_from_records()
+        self._build_agg_state_from_records()
+        return result
+
+    def _per_model_stats_from_records(self) -> dict[str, dict]:
+        """Per-strategy prediction accounting for the model arena (0.1.110).
+
+        Same honesty rules as ``per_symbol_stats`` (FLAT resolves but does
+        not score), grouped by the model that made the forecast across
+        ALL recorded coins — «хто краще вгадує» among AI1–AI4 (AI4: відсоток ходу).
+        """
+        with self._lock:
+            records, _invalid = self._read_records()
+        resolutions: dict[str, dict] = {}
+        for record in records:
+            if record.get("kind") == "resolution":
+                resolutions[record["prediction_record_id"]] = record
+        stats: dict[str, dict] = {}
+        for record in records:
+            if not self._is_prediction(record):
+                continue
+            strategy = record.get("strategy")
+            if not (isinstance(strategy, str) and strategy):
+                strategy = "unknown"
+            entry = stats.setdefault(strategy, {
+                "predictions": 0, "resolved": 0, "scored": 0,
+                "correct": 0, "pending": 0, "brier_sum": 0.0,
+                "log_loss_sum": 0.0, "symbols": set(), "model_version": None,
+                "prob_scored": 0, "return_scored": 0, "return_abs_error_sum": 0.0,
+            })
+            entry["predictions"] += 1
+            entry["model_version"] = record.get("model_version")
+            symbol = record.get("symbol")
+            if isinstance(symbol, str) and symbol:
+                entry["symbols"].add(symbol)
+            resolution = resolutions.get(record["record_id"])
+            source = resolution if resolution is not None else record
+            actual = source.get("actual_direction")
+            if actual is None:
+                entry["pending"] += 1
+                continue
+            entry["resolved"] += 1
+            if actual not in ("UP", "DOWN"):
+                continue  # FLAT: закрито, але не оцінено
+            entry["scored"] += 1
+            if source.get("correct") is True:
+                entry["correct"] += 1
+            raw_probability = record.get("predicted_probability_up")
+            if isinstance(raw_probability, (int, float)) and not isinstance(raw_probability, bool):
+                probability = float(raw_probability)
+                entry["prob_scored"] += 1
+                entry["brier_sum"] += (probability - (1.0 if actual == "UP" else 0.0)) ** 2
+                clipped = min(max(probability, 1e-15), 1.0 - 1e-15)
+                entry["log_loss_sum"] += -(
+                    math.log(clipped) if actual == "UP" else math.log(1.0 - clipped))
+            raw_predicted_return = record.get("predicted_return_pct")
+            raw_actual_return = record.get("actual_return_pct")
+            if (isinstance(raw_predicted_return, (int, float)) and not isinstance(raw_predicted_return, bool)
+                    and isinstance(raw_actual_return, (int, float)) and not isinstance(raw_actual_return, bool)):
+                entry["return_scored"] += 1
+                entry["return_abs_error_sum"] += abs(float(raw_predicted_return) - float(raw_actual_return))
+        for entry in stats.values():
+            scored = entry["scored"]
+            entry["accuracy_pct"] = round(100.0 * entry["correct"] / scored, 2) if scored else None
+            entry["accuracy_ci95"] = wilson_ci95_pct(entry["correct"], scored)
+            prob_scored = entry.pop("prob_scored")
+            entry["brier"] = round(entry.pop("brier_sum") / prob_scored, 4) if prob_scored else None
+            entry["log_loss"] = round(entry.pop("log_loss_sum") / prob_scored, 4) if prob_scored else None
+            entry["mae_return_pct"] = (
+                round(entry.pop("return_abs_error_sum") / entry["return_scored"], 4)
+                if entry["return_scored"] else None)
+            entry["coins"] = len(entry.pop("symbols"))
+        return stats
+
+    def latest_predictions(self, strategy: str | None = None) -> dict[tuple[str, str, int], dict]:
+        """Newest prediction per series; with ``strategy`` — per that model only.
+
+        0.2.47 (RA-01): без стратегії — legacy «останній доданий запис
+        арени на серію»; paper-цикл передає закріплену в налаштуваннях
+        стратегію сигналу й тому ніколи не торгує за чужу ймовірність.
+        """
+        with self._lock:
+            if self._ensure_agg_state():
+                if strategy is None:
+                    return copy.deepcopy(self._agg_state["latest"])
+                return {
+                    (symbol, interval, horizon): copy.deepcopy(entry)
+                    for (symbol, interval, horizon, name), entry in self._agg_state["latest_by_strategy"].items()
+                    if name == strategy
+                }
+        result = self._latest_predictions_from_records(strategy)
+        self._build_agg_state_from_records()
+        return result
+
+    def _latest_predictions_from_records(self, strategy: str | None = None) -> dict[tuple[str, str, int], dict]:
+        """Newest prediction per (symbol, interval, horizon) — paper-cycle input (0.1.94).
+
+        The background paper cycle (PAPER-001) trades only on these:
+        the latest model probability the log holds for each series the
+        user already watches. Chronological order means the last record
+        per key wins. With ``strategy`` (0.2.47, RA-01) only records of
+        that one model compete — a newer record of another model never
+        overwrites the configured signal strategy's latest bar.
+        """
+        with self._lock:
+            records, _invalid = self._read_records()
+        latest: dict[tuple[str, str, int], dict] = {}
+        for record in records:
+            if not self._is_prediction(record):
+                continue
+            if strategy is not None and record.get("strategy") != strategy:
+                continue
+            symbol, interval = record.get("symbol"), record.get("interval")
+            if not isinstance(symbol, str) or not isinstance(interval, str):
+                continue
+            horizon = record.get("horizon_bars")
+            key = (symbol, interval, horizon if _is_int(horizon) else 5)
+            try:
+                probability = float(record.get("predicted_probability_up"))
+            except (TypeError, ValueError):
+                continue
+            latest[key] = {
+                "probability_up": probability,
+                "direction": record.get("predicted_direction"),
+                "bar_index": record.get("bar_index"),
+                "bar_open_time_ms": record.get("bar_open_time_ms"),
+                "recorded_at": record.get("recorded_at"),
+                "strategy": record.get("strategy") if isinstance(record.get("strategy"), str) else None,
+            }
+        return latest
+
+    def recent_predictions(self, limit: int = 100) -> dict:
+        stat_key = self._file_stat_key()
+        hit = self._agg_get(("recent", limit), stat_key)
+        if hit is not None:
+            return hit
+        result = self._recent_predictions_from_records(limit)
+        self._agg_put(("recent", limit), stat_key, result)
+        return result
+
+    def _recent_predictions_from_records(self, limit: int = 100) -> dict:
+        """Newest per-bar predictions with outcomes merged (0.1.106).
+
+        Each row merges the prediction with its resolution (if any):
+        ``resolved`` stays false while the horizon has not elapsed yet.
+        Totals cover the WHOLE log with the same accounting as
+        ``per_symbol_stats`` (FLAT resolves but never scores).
+        """
+        with self._lock:
+            records, invalid = self._read_records()
+        resolutions: dict[str, dict] = {}
+        for record in records:
+            if record.get("kind") == "resolution":
+                resolutions[record["prediction_record_id"]] = record
+        totals = {"count": 0, "pending": 0, "resolved": 0, "scored": 0,
+                  "correct": 0, "brier_sum": 0.0, "log_loss_sum": 0.0, "prob_scored": 0}
+        # CAL-001 (0.1.109): reliability bins over SCORED predictions only —
+        # what the model said vs how often price really rose, out of sample.
+        bins = [{"count": 0, "predicted_sum": 0.0, "up_count": 0} for _ in range(10)]
+        # CAL-001 (0.2.11): chronological scored pairs for the split-half
+        # Platt correction; STAT-003: distinct scored symbols = test family.
+        scored_pairs: list[tuple[float, int]] = []
+        scored_symbols: set[str] = set()
+        scored_bars: set[str] = set()  # RA-03: distinct candles behind pooled scored
+        indexed_rows: list[tuple[int, dict]] = []
+        for position, record in enumerate(records):
+            if not self._is_prediction(record):
+                continue
+            totals["count"] += 1
+            resolution = resolutions.get(record.get("record_id"))
+            source = resolution if resolution is not None else record
+            actual = source.get("actual_direction")
+            resolved = actual is not None
+            correct = source.get("correct") if resolved else None
+            if resolved:
+                totals["resolved"] += 1
+                if actual in ("UP", "DOWN"):
+                    totals["scored"] += 1
+                    scored_bars.add(self._bar_key(record))
+                    if correct is True:
+                        totals["correct"] += 1
+                    if isinstance(record.get("symbol"), str):
+                        scored_symbols.add(record["symbol"])
+                    raw_probability = record.get("predicted_probability_up")
+                    if isinstance(raw_probability, (int, float)) and not isinstance(raw_probability, bool):
+                        probability = float(raw_probability)
+                        totals["prob_scored"] += 1
+                        scored_pairs.append((probability, 1 if actual == "UP" else 0))
+                        totals["brier_sum"] += (
+                            probability - (1.0 if actual == "UP" else 0.0)) ** 2
+                        clipped = min(max(probability, 1e-15), 1.0 - 1e-15)
+                        totals["log_loss_sum"] += -(
+                            math.log(clipped) if actual == "UP"
+                            else math.log(1.0 - clipped))
+                        bin_index = min(9, max(0, int(probability * 10)))
+                        bins[bin_index]["count"] += 1
+                        bins[bin_index]["predicted_sum"] += probability
+                        if actual == "UP":
+                            bins[bin_index]["up_count"] += 1
+            else:
+                totals["pending"] += 1
+            indexed_rows.append((position, {
+                "record_id": record.get("record_id"),
+                "symbol": record.get("symbol"),
+                "interval": record.get("interval"),
+                "horizon_bars": record.get("horizon_bars"),
+                "bar_index": record.get("bar_index"),
+                "bar_open_time_ms": record.get("bar_open_time_ms"),
+                "predicted_direction": record.get("predicted_direction"),
+                "predicted_probability_up": record.get("predicted_probability_up"),
+                "predicted_return_pct": record.get("predicted_return_pct"),
+                "actual_return_pct": record.get("actual_return_pct"),
+                "actual_direction": actual,
+                "correct": correct,
+                "resolved": resolved,
+                "strategy": record.get("strategy"),
+                "model_version": record.get("model_version"),
+                "recorded_at": record.get("recorded_at"),
+            }))
+
+        def _sort_key(item: tuple[int, dict]) -> tuple[float, int]:
+            position, row = item
+            bar = row.get("bar_open_time_ms")
+            return (float(bar) if isinstance(bar, (int, float)) else -1.0, position)
+
+        indexed_rows.sort(key=_sort_key, reverse=True)
+        scored = totals["scored"]
+        return {
+            "predictions": ([row for _pos, row in indexed_rows[:limit]]
+                            if limit > 0 else []),
+            "totals": {
+                "count": totals["count"],
+                "pending": totals["pending"],
+                "resolved": totals["resolved"],
+                "scored": scored,
+                "correct": totals["correct"],
+                "accuracy_pct": (round(100.0 * totals["correct"] / scored, 2)
+                                 if scored else None),
+                # RA-03 (0.2.49): pooled totals — intervals priced by
+                # distinct candles (effective_bars), not by records.
+                "effective_bars": len(scored_bars),
+                "accuracy_ci95": (
+                    effective_ci95_pct(totals["correct"], scored, len(scored_bars))
+                    if scored_bars else wilson_ci95_pct(totals["correct"], scored)),
+                # STAT-003 (0.2.11): interval wide enough for the whole
+                # family of scored symbols scanned in this journal.
+                "accuracy_ci95_adjusted": (
+                    effective_adjusted_ci95_pct(
+                        totals["correct"], scored, len(scored_bars),
+                        len(scored_symbols))
+                    if scored_bars else adjusted_ci95_pct(
+                        totals["correct"], scored, len(scored_symbols))),
+                "symbols_scored": len(scored_symbols),
+                "brier": (round(totals["brier_sum"] / totals["prob_scored"], 4)
+                          if totals["prob_scored"] else None),
+                "log_loss": (round(totals["log_loss_sum"] / totals["prob_scored"], 4)
+                             if totals["prob_scored"] else None),
+            },
+            "reliability": [
+                {
+                    "bin": index,
+                    "low_pct": index * 10,
+                    "high_pct": (index + 1) * 10,
+                    "count": bucket["count"],
+                    "predicted_pct": (round(100.0 * bucket["predicted_sum"] / bucket["count"], 1)
+                                      if bucket["count"] else None),
+                    "actual_pct": (round(100.0 * bucket["up_count"] / bucket["count"], 1)
+                                   if bucket["count"] else None),
+                }
+                for index, bucket in enumerate(bins)
+            ],
+            # CAL-001 completion (0.2.11): honest split-half Platt report
+            # over ALL scored journal pairs (None until >=60 scored).
+            "calibration_correction": calibration_correction(scored_pairs),
+            "invalid_lines": invalid,
+        }
+
+    def status(self) -> dict:
+        with self._lock:
+            if self._ensure_agg_state():
+                return {"count": self._agg_state["status_count"],
+                        "pending": self._agg_state["status_pending"],
+                        "invalid_lines": self._agg_state["invalid"]}
+        result = self._status_from_records()
+        self._build_agg_state_from_records()
+        return result
+
+    def _status_from_records(self) -> dict:
+        """Honest counts: predictions, still-pending ones, damaged lines."""
+        with self._lock:
+            records, invalid = self._read_records()
+        resolved_ids = self._resolved_ids(records)
+        predictions = [r for r in records if self._is_prediction(r)]
+        pending = sum(1 for r in predictions if r["record_id"] not in resolved_ids)
+        return {"count": len(predictions), "pending": pending, "invalid_lines": invalid}
