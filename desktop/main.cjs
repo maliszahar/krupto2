@@ -66,6 +66,12 @@ const LONG_RUNNING_API_ROUTES = new Set([
   '/api/lab/race',
   // 0.2.72: ручний прохід paper-циклу по всіх watched-серіях — може йти довше за 8 с.
   '/api/paper-cycle/run-once',
+  // DIAG-001n (0.2.84): матриця «модель+монета» — тисячі joint-комірок
+  // (відповідь мегабайти, на холодному fallback'у — повний прохід журналу);
+  // реєстр експериментів — усі групи по журналу та відповідь >512 КБ.
+  // Обидва раніше рвалися за 30 с / за лімітом розміру (живий лог 0.2.83).
+  '/api/predictions/joint',
+  '/api/predictions/experiments',
 ]);
 function isLongRunningApiRoute(route) {
   return LONG_RUNNING_API_ROUTES.has(String(route).split('?')[0]);
@@ -105,6 +111,9 @@ function apiTimeoutForRoute(route) {
   return BACKEND_API_REQUEST_TIMEOUT_MS;
 }
 function apiMaxResponseBytesForRoute(route) {
+  // DIAG-001n (0.2.84): joint-матриця на повному універсі — мегабайти JSON;
+  // стандартні 512 КБ і навіть 16 МБ для неї замалі, тож окремий стелювач.
+  if (String(route).split('?')[0] === '/api/predictions/joint') return 64 * 1024 * 1024;
   return isLongRunningApiRoute(route) ? 16 * 1024 * 1024 : 524288;
 }
 const BACKEND_HEARTBEAT_FAILURE_THRESHOLD = 4; // 0.2.38: 3×5с було мало під довгим тренуванням
@@ -622,6 +631,7 @@ async function waitForBackendAvailable(timeoutMs = 20000) {
 async function callLocalBackend(event, route, options = {}) {
   if (event.sender !== mainWindow?.webContents) throw new Error('Запит надійшов не з основного вікна.');
   if (!isAllowedApiRoute(route, options.method ?? 'GET')) {
+    logBackend(`Local backend rejected route: ${String(route).slice(0, 160)}`);
     throw new Error('Цей запит не дозволений.');
   }
   // 0.2.38: під час старту/перезапуску backend (і міграції даних) запит
@@ -648,6 +658,9 @@ async function callLocalBackend(event, route, options = {}) {
     // видно лише загальний «market:get» без маршруту).
     if (String(error?.message ?? '').includes('Час очікування')) {
       logBackend(`Local backend timeout: route=${route} timeoutMs=${timeoutMs}`);
+    }
+    if (String(error?.message ?? '').includes('завелику відповідь')) {
+      logBackend(`Local backend response too large: route=${route} maxBytes=${apiMaxResponseBytesForRoute(route)}`);
     }
     throw error;
   }

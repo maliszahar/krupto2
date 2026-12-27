@@ -7,7 +7,7 @@ import { api, candleSelectionMatches, fmt, type CandleSnapshot, type CoinStatist
 import { fmtPrice, formatReceivedTime, freshnessLabel, freshnessTitle, loadWorkspaceSettings, saveWorkspaceSettings, type WorkspaceSettings } from './lib/presentation';
 
 // Єдина версія інтерфейсу: футер колись лишився на 0.1.47, бо магія чисел не оновлювалася разом із бампами.
-const APP_VERSION = '0.2.83';
+const APP_VERSION = '0.2.84';
 const coins = [
   {symbol:'BTCUSDT', name:'Bitcoin', ticker:'BTC', color:'#f7931a', icon:'₿'},
   {symbol:'ETHUSDT', name:'Ethereum', ticker:'ETH', color:'#8b9eff', icon:'◆'},
@@ -222,11 +222,19 @@ export default function App() {
   const [predSearch,setPredSearch]=useState('');
   const [predFilter,setPredFilter]=useState<'all'|'pending'|'correct'|'wrong'>('all');
   const [predLimit,setPredLimit]=useState(100);
+  // DIAG-001n (0.2.84): без guard повільні завантаження «Битви AI» накладалися
+  // через поллінг/«Оновити» і множили навантаження на backend (тайм-аути в логу).
+  const predInFlightRef=useRef(false);
+  const arenaInFlightRef=useRef(false);
+  const jointInFlightRef=useRef(false);
+  const expInFlightRef=useRef(false);
   const loadPredictions=useCallback(async()=>{
+    if(predInFlightRef.current)return;
+    predInFlightRef.current=true;
     setPredLoading(true);setPredError(null);
     try{const report=await api.predictionsList(predLimit);if(report)setPredReport(report);}
     catch(cause){setPredError(cause instanceof Error&&cause.message?cause.message:'Не вдалося завантажити прогнози.');}
-    finally{setPredLoading(false)}
+    finally{predInFlightRef.current=false;setPredLoading(false)}
   },[predLimit]);
   // AI-арена (0.1.110): аналітика кожної моделі за записаними прогнозами.
   const [arenaReport,setArenaReport]=useState<ModelArenaReport|null>(null);
@@ -235,18 +243,27 @@ export default function App() {
   const [jointCoin,setJointCoin]=useState<string|null>(null);
   const [arenaSort,setArenaSort]=useState<'accuracy'|'brier'|'log_loss'|'scored'|'return_net'>('accuracy');
   const loadArena=useCallback(async()=>{
+    if(arenaInFlightRef.current)return;
+    arenaInFlightRef.current=true;
     try{const report=await api.predictionsArena();if(report)setArenaReport(report);}
     catch{/* арена необов'язкова: список прогнозів показуємо й без неї */}
+    finally{arenaInFlightRef.current=false}
   },[]);
   const loadJoint=useCallback(async()=>{
+    if(jointInFlightRef.current)return;
+    jointInFlightRef.current=true;
     try{const report=await api.predictionsJoint();if(report)setJointReport(report);}
     catch{/* матриця необов'язкова: арена показується й без неї */}
+    finally{jointInFlightRef.current=false}
   },[]);
   // STAT-002 (0.2.12): реєстр експериментів — усі прогони журналу, включно з негативними.
   const [expReport,setExpReport]=useState<ExperimentRegistryReport|null>(null);
   const loadExperiments=useCallback(async()=>{
+    if(expInFlightRef.current)return;
+    expInFlightRef.current=true;
     try{const report=await api.predictionsExperiments();if(report)setExpReport(report);}
     catch{/* реєстр необов'язковий: сторінка житиме й без нього */}
+    finally{expInFlightRef.current=false}
   },[]);
   const [tickersFetchedAt,setTickersFetchedAt]=useState<string|null>(null);
   const tableSentinelRef=useRef<HTMLDivElement|null>(null);
@@ -351,7 +368,7 @@ export default function App() {
 
   useEffect(()=>{void loadPrices();const timer=setInterval(()=>void loadPrices(),5000);return()=>clearInterval(timer)},[loadPrices]);
   useEffect(()=>{void loadCandles();const timer=setInterval(()=>void loadCandles(),15000);return()=>clearInterval(timer)},[loadCandles]);
-  useEffect(()=>{void api.system().then(setSystem).catch(()=>setSystem(null));const timer=setInterval(()=>void api.system().then(setSystem).catch(()=>setSystem(null)),10000);return()=>clearInterval(timer)},[]);
+  useEffect(()=>{let inFlight=false;const load=()=>{if(inFlight)return;inFlight=true;void api.system().then(setSystem).catch(()=>setSystem(null)).finally(()=>{inFlight=false})};load();const timer=setInterval(load,10000);return()=>clearInterval(timer)},[]);
   useEffect(()=>{let alive=true;void(async()=>{try{const r=await api.systemResources();if(alive)setResProfile(r);}catch{/* профіль ресурсів недоступний — панель покаже «—» */}})();return()=>{alive=false;}},[]);
   useEffect(()=>{let alive=true;void(async()=>{try{const s=await api.instrumentsStatus();if(alive)setInstStatus(s);}catch{/* реєстр недоступний — панель покаже «—» */}})();return()=>{alive=false;}},[]);
   useEffect(()=>{const loadUniverse=()=>{void api.universe().then(setUniverse).catch(()=>{})};loadUniverse();const timer=setInterval(loadUniverse,60000);return()=>clearInterval(timer)},[]);

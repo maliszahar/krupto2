@@ -42,6 +42,13 @@ test('candle HTTP operation budget is shorter than Electron IPC timeout', () => 
   assert.match(main, /'\/api\/history\/dataset\/status'/);
   assert.match(main, /'\/api\/system\/selfcheck'/);
   assert.match(main, /'\/api\/statistics\/coins'/);
+  // DIAG-001n (0.2.84): joint/experiments — довгий бюджет і велика відповідь;
+  // стандартні 30 с / 512 КБ рвалися на повному універсі (живий лог 0.2.83).
+  assert.match(main, /'\/api\/predictions\/joint'/);
+  assert.match(main, /'\/api\/predictions\/experiments'/);
+  assert.match(main, /predictions\/joint.*64 \* 1024 \* 1024/s);
+  assert.match(main, /Local backend response too large: route=\$\{route\}/);
+  assert.match(main, /Local backend rejected route:/);
   // 0.2.69: SIG-001 скан топ-сигналів тренує моделі по монетах; 8 с IPC-тайм-ауту
   // рвав запит на машині користувача (лог 0.2.68) — маршрут довгий.
   assert.match(main, /'\/api\/signals\/top'/);
@@ -209,6 +216,11 @@ test('only documented read-only market API routes pass the Electron allowlist', 
   // PRED-002 (0.1.110): арена моделей — GET без параметрів.
   assert.equal(isAllowedApiRoute('/api/predictions/arena'), true);
   assert.equal(isAllowedApiRoute('/api/predictions/arena', 'POST'), false);
+  // DIAG-001n (0.2.84): joint-матриця (0.2.82) була відсутня в allowlist —
+  // Electron відхиляв кожен запит «Цей запит не дозволений» (живий лог 0.2.83).
+  assert.equal(isAllowedApiRoute('/api/predictions/joint'), true);
+  assert.equal(isAllowedApiRoute('/api/predictions/joint', 'POST'), false);
+  assert.equal(isAllowedApiRoute('/api/predictions/joint/extra'), false);
   // STAT-002 (0.2.12): реєстр експериментів — GET без параметрів, лише цей шлях.
   assert.equal(isAllowedApiRoute('/api/predictions/experiments'), true);
   assert.equal(isAllowedApiRoute('/api/predictions/experiments', 'POST'), false);

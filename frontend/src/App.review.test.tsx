@@ -993,8 +993,8 @@ describe('0.1.62 topbar cleanup, sidebar settings/logs, auto dataset rebuild', (
     await act(async () => { logsButton.click(); });
     const area = container.querySelector<HTMLTextAreaElement>('.logs-text')!;
     expect(area).toBeTruthy();
-    expect(area.value).toContain('Версія: 0.2.83');
-    expect(container.querySelector('footer.footer')?.textContent).toContain('0.2.83'); // футер без застарілої 0.1.47
+    expect(area.value).toContain('Версія: 0.2.84');
+    expect(container.querySelector('footer.footer')?.textContent).toContain('0.2.84'); // футер без застарілої 0.1.47
     expect(area.value).toContain('Самоперевірка:');
     const copyButton = [...container.querySelectorAll<HTMLButtonElement>('button')]
       .find(button => button.textContent?.includes('Копіювати діагностику'))!;
@@ -2514,6 +2514,25 @@ describe('0.1.106 forecasts page (PRED-002 list)', () => {
     mockedApi.predictionsJoint.mockResolvedValue({ready: false, cells: []} as never);
     await renderApp();
     expect(container.textContent).toContain('ще перебудовується у фоні');
+  });
+
+  it('does not stack arena polls while a slow arena request is pending (DIAG-001n)', async () => {
+    localStorage.setItem('crypto-ai-scalper.workspace.v1', JSON.stringify({
+      symbol: 'BTCUSDT', interval: '1m', sidebarOpen: true, page: 'Битва AI',
+    }));
+    const arenaGate = deferred<never>();
+    mockedApi.predictionsList.mockResolvedValue(listReport as never);
+    mockedApi.predictionsArena.mockReturnValue(arenaGate.promise);
+    mockedApi.predictionsJoint.mockResolvedValue({ready: false, cells: []} as never);
+    await renderApp();
+    expect(mockedApi.predictionsArena).toHaveBeenCalledTimes(1);
+    expect(container.textContent).toContain('ще перебудовується у фоні');
+    // Поллінг кожні 5 с не повинен плодити паралельні запити арени.
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+    expect(mockedApi.predictionsArena).toHaveBeenCalledTimes(1);
+    await act(async () => { arenaGate.resolve({models: [], joint_ready: false} as never); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+    expect(mockedApi.predictionsArena).toHaveBeenCalledTimes(2);
   });
 
   it('shows an honest empty state pointing at the training page', async () => {
