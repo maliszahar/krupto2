@@ -5,7 +5,7 @@
 
 
 
-## 0.9.0 — спільне ядро симуляції simulation-v1: Decimal backtest і paper venue (BACKTEST-001)
+## 0.2.55 — спільне ядро симуляції simulation-v1: Decimal backtest і paper venue (BACKTEST-001; перенумеровано з 0.9.0)
 
 - Python 670 passed; Vitest 134 passed; Node-security 35 passed; typecheck/build OK (frontend лише версія). Нові регресії `backend/tests/test_simulation.py` (6): сигнал виконується за наступним відкриттям (еталонні числа Decimal вручну), callable-сигнали еквівалентні dict, неоднозначна бар'єрна свічка закривається за стопом, start_index ігнорує ранні сигнали, порожній ряд/позамежний start_index — відмова, PaperWalletVenue на тих самих барах дає ідентичний звіт із InMemoryVenue і лишає журнальні ключі sim-&lt;run&gt;-buy/sell-*. Існуючі 19 тестів backtest збережено без зміни числових очікувань, крім маркера arithmetic (float64 -> decimal) і примітки про точність (float64 лишається лише джерелом вхідних цін).
 

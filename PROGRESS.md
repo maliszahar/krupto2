@@ -4,7 +4,7 @@
 
 
 
-## 0.9.0 — BACKTEST-001: спільне event-driven ядро simulation-v1 для backtest і paper
+## 0.2.55 — BACKTEST-001: спільне event-driven ядро simulation-v1 для backtest і paper (перенумеровано з 0.9.0)
 
 - Новий `backend/app/simulation.py`: причинний Decimal-цикл (сигнал на закритті -> виконання за наступним відкриттям), бар'єри SL/TP з консервативним неоднозначним розв'язанням, ліквідація наприкінці, звіт buy&hold/просадка/експозиція. Виконання — через протокол Venue: `InMemoryVenue` (бектест; дзеркальна економіка гаманця: квантування кількості 8dp, комісія `fee_engine` + спільний `_quantized_fee_amounts`) і `PaperWalletVenue` поверх живого `SpotPaperWallet` (журнальні угоди з ключами sim-&lt;run_id&gt;-buy/sell-&lt;n&gt;, replay-сумісні). Той самий ряд і сигнали дають ідентичні звіти обох venue.
 - `backtest._simulate` став тонким адаптером float->Decimal поверх ядра; API/журнал без змін, крім чесного маркера `arithmetic: decimal` і примітки точності (float64 — лише джерело вхідних цін Parquet). Живий paper-цикл лишається price-event шляхом поверх того самого гаманця; барне ядро дає спільну точку розширення без зміни його поведінки.
