@@ -293,9 +293,19 @@ async def build_selfcheck(*, market_service, wallet, history_store, parquet_stor
     # 0.2.29: перевірки сховищ читають/хешують сотні файлів — тільки у
     # потоках, інакше event loop стоїть і запити ринку ловить тайм-аут
     # оболонки («Час очікування локального backend вичерпано»).
-    checks.append(await asyncio.to_thread(_history_check, history_store))
-    checks.append(await asyncio.to_thread(_parquet_check, parquet_store))
-    checks.append(await asyncio.to_thread(_wallet_check, wallet))
+    # DIAG-001p (0.2.86): перевірки сховищ незалежні — паралельно (стіна =
+    # найповільніша, а не сума). Послідовний ланцюжок під великим журналом/
+    # історією не вкладався в бюджет мосту, і панель «Стан системи» вічно
+    # лишалася на «перевіряємо…».
+    _store_results = await asyncio.gather(
+        asyncio.to_thread(_history_check, history_store),
+        asyncio.to_thread(_parquet_check, parquet_store),
+        asyncio.to_thread(_wallet_check, wallet),
+        asyncio.to_thread(_dataset_check, dataset_store, history_store)
+        if dataset_store is not None else asyncio.sleep(0, result=None),
+    )
+    checks.extend(_store_results[:3])
+    _dataset_check_result = _store_results[3]
     if recovery_state is not None:  # REC-001 (0.2.15)
         if recovery_state.get("blocked"):
             detail = "; ".join(recovery_state.get("issues") or [])
@@ -359,7 +369,7 @@ async def build_selfcheck(*, market_service, wallet, history_store, parquet_stor
                 "Кілька середовищ ділять ОДИН журнал — ізоляцію порушено!",
                 "Перевірте каталог даних програми; не запускайте кілька копій на одних даних."))
     if dataset_store is not None:
-        checks.append(await asyncio.to_thread(_dataset_check, dataset_store, history_store))
+        checks.append(_dataset_check_result)
     checks.append(await asyncio.to_thread(
         _disk_check, Path(data_dir),
         history_store.min_free_bytes if history_store is not None else DEFAULT_MIN_FREE_BYTES))

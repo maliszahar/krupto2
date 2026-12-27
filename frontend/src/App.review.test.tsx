@@ -993,8 +993,8 @@ describe('0.1.62 topbar cleanup, sidebar settings/logs, auto dataset rebuild', (
     await act(async () => { logsButton.click(); });
     const area = container.querySelector<HTMLTextAreaElement>('.logs-text')!;
     expect(area).toBeTruthy();
-    expect(area.value).toContain('Версія: 0.2.85');
-    expect(container.querySelector('footer.footer')?.textContent).toContain('0.2.85'); // футер без застарілої 0.1.47
+    expect(area.value).toContain('Версія: 0.2.86');
+    expect(container.querySelector('footer.footer')?.textContent).toContain('0.2.86'); // футер без застарілої 0.1.47
     expect(area.value).toContain('Самоперевірка:');
     const copyButton = [...container.querySelectorAll<HTMLButtonElement>('button')]
       .find(button => button.textContent?.includes('Копіювати діагностику'))!;
@@ -2417,6 +2417,42 @@ describe('0.1.106 forecasts page (PRED-002 list)', () => {
     expect(container.textContent).toContain('точність, % 53.7');
     expect(container.textContent).toContain('дохідність, % -9.6');
     expect(container.textContent).toContain('✗ 2');
+  });
+
+  it('renders the experiment registry in blocks of 20 on scroll (DIAG-001p)', async () => {
+    localStorage.setItem('crypto-ai-scalper.workspace.v1', JSON.stringify({
+      symbol: 'BTCUSDT', interval: '1m', sidebarOpen: true, page: 'Битва AI',
+    }));
+    mockedApi.predictionsList.mockResolvedValue(listReport as never);
+    mockedApi.predictionsExperiments.mockResolvedValue({
+      experiments: Array.from({length: 25}, (_, i) => ({
+        kind: 'baseline_run', symbol: `EXP${i}USDT`, interval: '1m', strategy: 'logistic',
+        variant: 'walk_forward · горизонт 5', runs: 1, negative_runs: 0,
+        metric_label: 'точність, %', best_pct: 50, worst_pct: 50,
+        first_seq: i, last_seq: i})),
+      totals: {experiments: 25, journal_records: 25, experiment_runs: 25,
+               negative_runs: 0, experiments_with_negatives: 0, invalid_lines: 0},
+      invalid_lines: 0,
+    } as never);
+    let intersect: ((entries: {isIntersecting: boolean}[]) => void) | null = null;
+    vi.stubGlobal('IntersectionObserver', class {
+      constructor(cb: (entries: {isIntersecting: boolean}[]) => void) { intersect = cb; }
+      observe() {}
+      disconnect() {}
+      unobserve() {}
+    });
+    try {
+      await renderApp();
+      expect(container.textContent).toContain('EXP0USDT');
+      expect(container.textContent).toContain('EXP19USDT');
+      expect(container.textContent).not.toContain('EXP24USDT');
+      expect(container.textContent).toContain('Показано 20 з 25');
+      await act(async () => { intersect?.([{isIntersecting: true}]); });
+      expect(container.textContent).toContain('EXP24USDT');
+      expect(container.textContent).toContain('Показано 25 з 25');
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('shows the model arena with leader verdict (0.1.110)', async () => {

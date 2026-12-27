@@ -257,7 +257,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         await service.client.close()
 
 
-app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.2.85", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.2.86", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
 logger = logging.getLogger(__name__)
 
@@ -1150,13 +1150,31 @@ def _market_service() -> MarketService:
 
 
 @app.get("/api/system/selfcheck")
-async def system_selfcheck():
-    """Plain-language diagnostics: what is broken and what to do (0.1.47)."""
-    try:
-        wallet = _get_wallet()
-    except Exception:  # діагностика покаже це як помилку перевірки гаманця
-        wallet = None
-    return await build_selfcheck(
+async def system_selfcheck(force: bool = False):
+    """Plain-language diagnostics: what is broken and what to do (0.1.47).
+
+    DIAG-001p (0.2.86): результат кешується на 45 с під single-flight —
+    авто-переперевірка панелі кожні 30 с раніше щоразу ганяла повний
+    прохід сховищ і під навантаженням зривала бюджет мосту («Стан
+    системи» вічно «перевіряємо…»). Ручне «Перевірити ще раз» — force=1."""
+    cache = getattr(app.state, "_selfcheck_cache", None)
+    if cache is None:
+        cache = app.state._selfcheck_cache = {"at": 0.0, "result": None}
+    lock = getattr(app.state, "_selfcheck_lock", None)
+    if lock is None:
+        lock = app.state._selfcheck_lock = asyncio.Lock()
+    if not force and cache["result"] is not None \
+            and time.monotonic() - cache["at"] < 45.0:
+        return cache["result"]
+    async with lock:
+        if not force and cache["result"] is not None \
+                and time.monotonic() - cache["at"] < 45.0:
+            return cache["result"]
+        try:
+            wallet = _get_wallet()
+        except Exception:  # діагностика покаже це як помилку перевірки гаманця
+            wallet = None
+        result = await build_selfcheck(
         market_service=_market_service(),
         wallet=wallet,
         history_store=_get_history_store(),
@@ -1165,11 +1183,13 @@ async def system_selfcheck():
         recovery_state=await asyncio.to_thread(_recovery_verdict),
         resources_state=await asyncio.to_thread(_resources_selfcheck_state),
         instruments_state=await asyncio.to_thread(_get_instrument_registry().status),
-        environments_state=await asyncio.to_thread(
-            lambda: {"isolated": _environments_isolated(
-                _environment_paths(default_data_dir()))}),
-        data_dir=default_data_dir(),
-    )
+            environments_state=await asyncio.to_thread(
+                lambda: {"isolated": _environments_isolated(
+                    _environment_paths(default_data_dir()))}),
+            data_dir=default_data_dir(),
+        )
+        cache.update({"at": time.monotonic(), "result": result})
+        return result
 
 
 @app.get("/api/notifications")

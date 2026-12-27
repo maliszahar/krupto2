@@ -587,6 +587,9 @@ def test_stale_sidecar_is_ignored_and_rebuilt(tmp_path):
 
     fresh = PredictionLogStore(tmp_path)
     assert fresh.status()["count"] == 1
+    # DIAG-001p (0.2.86): status() віддає лічильники з counts-кешу й
+    # сайдкар не чіпає; перебудова битого сайдкара — на stats-шляху.
+    fresh.per_symbol_stats()
     payload = json.loads(agg_path.read_text(encoding="utf-8"))
     assert payload["status_count"] == 1
 
@@ -722,6 +725,9 @@ def test_tampered_sidecar_same_size_and_mtime_is_rejected(tmp_path):
 
     fresh = PredictionLogStore(tmp_path)
     assert fresh.status()["count"] == 3
+    # DIAG-001p (0.2.86): як і вище — status із counts-кешу, tamper-evidence
+    # сайдкара доводиться stats-шляхом (фальшиві 9 ніколи не віддаються).
+    fresh.per_symbol_stats()
     payload = json.loads(agg_path.read_text(encoding="utf-8"))
     assert payload["status_count"] == 3
     assert payload["chain_head"]

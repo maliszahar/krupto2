@@ -1122,7 +1122,7 @@ export type LimitOrderEvaluation = {
 };
 export const api = {
   health: () => get<{status:string;version:string;trading_mode:string}>('/api/health'),
-  systemSelfcheck: () => get<SelfCheckReport>('/api/system/selfcheck'),
+  systemSelfcheck: (force = false) => get<SelfCheckReport>(`/api/system/selfcheck${force ? '?force=1' : ''}`),
   systemStorage: () => get<StorageReport>('/api/system/storage'),
   systemStorageCleanup: (body: {apply?: boolean; include_unpinned_parquet?: boolean}) =>
     post<StorageReport>('/api/system/storage/cleanup', body),

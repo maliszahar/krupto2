@@ -731,6 +731,102 @@ def test_status_tail_delta_after_appends_without_persist(tmp_path, monkeypatch):
     assert calls["builds"] == 0 and calls["records"] == 0
 
 
+def test_live_tail_catch_up_after_external_appends_without_scan(tmp_path, monkeypatch):
+    # DIAG-001p (0.2.86): живий стан НЕ відкидається при зміні файлу —
+    # ensure доігрує хвіст інкрементно, без скану і без перепарсингу сайдкара.
+    store1 = PredictionLogStore(tmp_path)
+    store1.append_many([_record(bar_index=i) for i in range(3)])
+    assert store1.status() == {"count": 3, "pending": 0, "invalid_lines": 0}
+
+    store2 = PredictionLogStore(tmp_path)
+    store2.per_symbol_stats()  # живий стан встановлено точно
+    store3 = PredictionLogStore(tmp_path)
+    store3.append_many([_pending(3), _pending(4)])  # appends поза станом store2
+
+    calls = _count_scans(store2, monkeypatch)
+    stats = store2.per_symbol_stats()
+    assert calls["builds"] == 0 and calls["records"] == 0
+    assert sum(e["predictions"] for e in stats.values()) == 5
+    assert store2.status() == {"count": 5, "pending": 2, "invalid_lines": 0}
+
+
+def test_status_answers_from_counts_cache_while_lock_held(tmp_path):
+    # DIAG-001p: status() із кешу лічильників не чекає _lock (живий цикл
+    # тримає його на append/persist саме тоді, коли UI опитує статус).
+    import threading
+    store1 = PredictionLogStore(tmp_path)
+    store1.append_many([_record(bar_index=1), _pending(2)])
+    assert store1.status() == {"count": 2, "pending": 1, "invalid_lines": 0}
+
+    store2 = PredictionLogStore(tmp_path)
+    store2._lock.acquire()
+    box: dict = {}
+
+    def _run():
+        try:
+            box["result"] = store2.status()
+        except Exception as exc:  # pragma: no cover - журнал для assert
+            box["error"] = exc
+
+    worker = threading.Thread(target=_run)
+    worker.start()
+    worker.join(timeout=10)
+    try:
+        assert not worker.is_alive()
+    finally:
+        store2._lock.release()
+    worker.join(timeout=5)
+    assert box.get("result") == {"count": 2, "pending": 1, "invalid_lines": 0}
+
+
+def test_keys_snapshot_scans_without_main_lock(tmp_path, monkeypatch):
+    # DIAG-001p: холодна побудова кешу ключів сканує журнал БЕЗ _lock —
+    # перший append після рестарту більше не вішає читачів на хвилини.
+    import threading
+    store1 = PredictionLogStore(tmp_path)
+    store1.append_many([_record(bar_index=i) for i in range(3)])
+
+    store2 = PredictionLogStore(tmp_path)
+    scanned = threading.Event()
+    original = store2._scan_journal
+
+    def _spy(*args, **kwargs):
+        scanned.set()
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(store2, "_scan_journal", _spy)
+    store2._lock.acquire()
+    box: dict = {}
+
+    def _run():
+        try:
+            box["invalid"] = store2._ensure_keys_snapshot()
+        except Exception as exc:  # pragma: no cover - журнал для assert
+            box["error"] = exc
+
+    worker = threading.Thread(target=_run)
+    worker.start()
+    try:
+        assert scanned.wait(timeout=10)  # скан іде, хоча _lock зайнятий
+    finally:
+        store2._lock.release()
+    worker.join(timeout=10)
+    assert not worker.is_alive()
+    assert box.get("invalid") == 0
+    assert store2._cache_valid
+    # Dedup на готовому кеші: той самий бар повторно не пишеться.
+    assert store2.append_many([_record(bar_index=0)]) == 0
+
+
+def test_sidecar_head_pin_matches_persisted_stat(tmp_path):
+    # DIAG-001p: (size, mtime_ns) читаються з заголовка сайдкара без парсингу.
+    store1 = PredictionLogStore(tmp_path)
+    store1.append_many([_record(bar_index=1)])
+    store1.status()
+    payload = _read_sidecar(store1)
+    assert store1._sidecar_head_pin() == (payload["size"], payload["mtime_ns"])
+
+
 def test_confidence_levels():
     from backend.app.stats_math import confidence_level
 

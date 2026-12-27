@@ -235,6 +235,10 @@ class PredictionLogStore:
         self._calibration_memo: tuple[int, object] | None = None
         # DIAG-001l: фонова перебудова legacy-полів стану (single-flight).
         self._rebuild_thread: threading.Thread | None = None
+        # DIAG-001p (0.2.86): single-flight замок холодної побудови кешу
+        # ключів БЕЗ _lock (інакше перший append після рестарту тримав
+        # головний лок на повний прохід журналу).
+        self._keys_build_lock = threading.Lock()
         self._rebuild_failed_stat: tuple[int, int] | None = None
 
     def _agg_get(self, key, stat_key):
@@ -1009,7 +1013,8 @@ class PredictionLogStore:
                    "count": int(count), "pending": int(pending),
                    "invalid_lines": int(invalid), "chain_head": str(chain_head)}
         payload["sha256"] = _fingerprint(payload)
-        tmp_path = self._counts_cache_path.with_suffix(".tmp")
+        tmp_path = (self._counts_cache_path.parent
+                    / (self._counts_cache_path.name + f".{threading.get_ident()}.tmp"))
         try:
             tmp_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
             os.replace(tmp_path, self._counts_cache_path)
@@ -1050,6 +1055,16 @@ class PredictionLogStore:
             return None
         if self._prefix_tail_record_id(covered) != chain_head:
             return None
+        # DIAG-001p (0.2.86): lock-free delta може читати середину
+        # конкурентного запису — цілий файл закінчується переведенням рядка.
+        if stat_key[0] > 0:
+            try:
+                with self._path.open("rb") as _handle:
+                    _handle.seek(stat_key[0] - 1)
+                    if _handle.read(1) != b"\n":
+                        return None
+            except OSError:
+                return None
         count, pending, invalid = cache["count"], cache["pending"], cache["invalid_lines"]
         expected_prev = chain_head
         linked = False
@@ -1119,6 +1134,11 @@ class PredictionLogStore:
             # stat (напр. після catch-up зі старого сайдкара) — стан готовий.
             if self._status_stat_key(self._agg_state) == self._file_stat_key():
                 self._agg_state_stat = self._file_stat_key()
+                return True
+            # DIAG-001p (0.2.86): спершу інкрементний хвіст на живому стані —
+            # відкидати стан і парсити сайдкар на кожен append поза ним
+            # не треба.
+            if self._agg_live_tail_catch_up():
                 return True
             self._agg_state = None
             self._agg_state_stat = None
@@ -1319,6 +1339,100 @@ class PredictionLogStore:
             return int(value[0]), int(value[1])
         return None
 
+    def _apply_tail_from(self, state: dict, covered_size: int, hasher=None,
+                         hasher_size: int | None = None, keys: dict | None = None):
+        """DIAG-001p (0.2.86): застосувати до стану валідований хвіст
+        журналу [covered_size, EOF); повертає (stat, hasher_ok) або None.
+
+        Межа доводиться хеш-ланцюгом: останній запис префікса == chain_head
+        стану, перший валідний запис хвоста явно посилається на неї.
+        Проходи повторюються, доки stat не стабілізується (журнал
+        append-only; зазвичай один прохід). Будь-який розрив — None."""
+        boundary_head = str(state.get("chain_head", ""))
+        if covered_size < 0:
+            return None
+        if covered_size == 0:
+            if boundary_head:
+                return None
+        elif self._prefix_tail_record_id(covered_size) != boundary_head:
+            return None
+        hasher_ok = hasher is not None and hasher_size == covered_size
+        covered = covered_size
+        first_slice = True
+        for _pass in range(32):
+            stat_start = self._file_stat_key()
+            if stat_start[0] < covered:
+                return None
+            expected_prev = str(state.get("chain_head", ""))
+            linked = not first_slice
+            invalid_local = 0
+            consumed_end = covered
+            try:
+                with self._path.open("rb") as handle:
+                    handle.seek(covered)
+                    for raw in handle:
+                        if hasher_ok:
+                            hasher.update(raw)
+                        consumed_end += len(raw)
+                        for line in raw.decode("utf-8").splitlines():
+                            record, expected_prev = self._validated_record(line, expected_prev)
+                            if record is None:
+                                invalid_local += 1
+                                continue
+                            if not linked:
+                                if record.get("prev_fingerprint") != boundary_head:
+                                    return None
+                                linked = True
+                            if record.get("kind") == "resolution":
+                                if not self._agg_apply_resolution(state, record):
+                                    return None
+                            elif self._is_prediction(record):
+                                self._agg_apply_prediction(state, record)
+                                if keys is not None:
+                                    keys.setdefault(
+                                        (record.get("symbol"), record.get("interval")),
+                                        set()).add(prediction_dedup_key(record))
+            except (OSError, UnicodeDecodeError):
+                return None
+            state["invalid"] = int(state.get("invalid", 0)) + invalid_local
+            covered = consumed_end
+            first_slice = False
+            final_stat = self._file_stat_key()
+            if final_stat == stat_start:
+                state["status_stat"] = [final_stat[0], final_stat[1]]
+                return final_stat, hasher_ok
+            if final_stat[0] < covered:
+                return None
+        return None
+
+    def _agg_live_tail_catch_up(self) -> bool:
+        """DIAG-001p (0.2.86): живий стан не відкидається при зміні stat —
+        хвіст доігрується інкрементно. Раніше кожен append поза станом
+        змушував наступний ensure відкидати стан і під локом парсити
+        гігантський сайдкар (статус/list/arena — тайм-аути мосту)."""
+        state = self._agg_state
+        if state is None:
+            return False
+        candidates = []
+        pinned = self._status_stat_key(state)
+        if pinned is not None:
+            candidates.append(pinned[0])
+        if self._agg_state_stat is not None:
+            candidates.append(self._agg_state_stat[0])
+        if not candidates:
+            return False
+        covered = max(candidates)
+        hasher = self._agg_hasher if self._agg_hasher_size == covered else None
+        result = self._apply_tail_from(
+            state, covered, hasher, covered if hasher is not None else None)
+        if result is None:
+            return False
+        final_stat, hasher_ok = result
+        self._agg_state_stat = final_stat
+        if hasher_ok and hasher is not None:
+            self._agg_hasher_size = final_stat[0]
+        return True
+
     def _agg_chain_catch_up(self, state: dict, covered_size: int, chain_head: str,
                             stat_key: tuple[int, int]) -> bool:
         """Advance a legacy (v4) sidecar state over the journal tail.
@@ -1447,7 +1561,12 @@ class PredictionLogStore:
             # самого stat — наступний холодний старт відповість status() за
             # мілісекунди, без парсингу великого сайдкара. Best-effort.
             state = self._agg_state
-            counts_stat = self._status_stat_key(state) or stat_key
+            pinned = self._status_stat_key(state)
+            current = self._agg_state_stat
+            if pinned is not None and current is not None:
+                counts_stat = current if current[0] >= pinned[0] else pinned
+            else:
+                counts_stat = pinned or current or stat_key
             self._write_counts_cache(counts_stat, int(state["status_count"]),
                                      int(state["status_pending"]), int(state["invalid"]),
                                      str(state.get("chain_head", "")))
@@ -1464,6 +1583,64 @@ class PredictionLogStore:
                 self._agg_apply_prediction(state, record)
         return state
 
+    def _ensure_keys_snapshot(self) -> int:
+        """DIAG-001p (0.2.86): холодна побудова кешу ключів дедупу +
+        лічильника пошкоджених рядків БЕЗ утримання _lock.
+
+        Раніше перший append після рестарту сканував увесь журнал
+        (валідація fingerprint кожного запису) під _lock — status/list/
+        arena чекали хвилини за локом і зривали тайм-аути мосту. Тепер
+        прохід іде під окремим single-flight замком; _lock береться лише
+        на встановлення кешу за незмінного stat. Повертає лічильник
+        пошкоджених рядків снапшоту (авторитетний — під _lock у append)."""
+        if self._cache_valid and self._cache_stat == self._file_stat_key():
+            return self._cache_invalid
+        with self._keys_build_lock:
+            if self._cache_valid and self._cache_stat == self._file_stat_key():
+                return self._cache_invalid
+            stat_key = self._file_stat_key()
+            if stat_key == (-1, -1):
+                with self._lock:
+                    self._keys_cache = {}
+                    self._records_cache = []
+                    self._cache_stat = stat_key
+                    self._cache_invalid = 0
+                    self._cache_valid = True
+                return 0
+            _records, keys, invalid, _hasher = self._scan_journal(collect_records=False)
+            with self._lock:
+                if self._file_stat_key() == stat_key:
+                    self._keys_cache = keys
+                    self._records_cache = None
+                    self._cache_stat = stat_key
+                    self._cache_invalid = invalid
+                    self._cache_valid = True
+            return invalid
+
+    def _sidecar_head_pin(self):
+        """DIAG-001p (0.2.86): (size, mtime_ns) сайдкара з перших байтів
+        файлу без повного парсингу (payload пишеться з цими полями на
+        початку JSON). None — не прочитано/не знайдено."""
+        try:
+            with self._agg_path.open("rb") as handle:
+                head = handle.read(8192)
+        except OSError:
+            return None
+        def _digits_after(marker: bytes):
+            idx = head.find(marker)
+            if idx < 0:
+                return None
+            idx += len(marker)
+            end = idx
+            while end < len(head) and 48 <= head[end] <= 57:
+                end += 1
+            return int(head[idx:end]) if end > idx else None
+        size = _digits_after(b'"size":')
+        mtime_ns = _digits_after(b'"mtime_ns":')
+        if size is None or mtime_ns is None:
+            return None
+        return size, mtime_ns
+
     def _agg_seed_state(self) -> None:
         """Populate _agg_state before an append (lock held), cheaply:
         sidecar matching the pre-append stat, else the records cache if it
@@ -1477,10 +1654,17 @@ class PredictionLogStore:
                 and self._agg_failed_sidecar_stat == self._sidecar_file_stat():
             return
         stat_key = self._file_stat_key()
-        try:
-            payload = json.loads(self._agg_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            payload = None
+        # DIAG-001p (0.2.86): пін із заголовка сайдкара — якщо він не про
+        # поточний файл, повний parse гігантського JSON на append-шляху
+        # марний (ensure нижче наздожене хвіст за потреби); гілка
+        # records-кешу лишається доступною.
+        payload = None
+        head_pin = self._sidecar_head_pin()
+        if head_pin is None or head_pin == stat_key:
+            try:
+                payload = json.loads(self._agg_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                payload = None
         if payload is not None and payload.get("size") == stat_key[0] \
                 and payload.get("mtime_ns") == stat_key[1] \
                 and payload.get("chain_head") == self._journal_tail_record_id():
@@ -1512,7 +1696,7 @@ class PredictionLogStore:
         if hasher is not None and self._agg_state_stat[0] >= 0:
             self._agg_hasher = hasher
             self._agg_hasher_size = self._agg_state_stat[0]
-            if state.get("status_stat") is None:
+            if self._agg_hasher_size == self._agg_state_stat[0]:
                 state["status_stat"] = [self._agg_state_stat[0], self._agg_state_stat[1]]
         else:
             self._agg_hasher = None
@@ -1550,6 +1734,16 @@ class PredictionLogStore:
         # рідкісного несумісного fallback'у нижче.
         keys, invalid, hasher, state = self._scan_and_build()
         stable = self._file_stat_key() == scan_stat
+        # DIAG-001p (0.2.86): файл виріс під час скану — доіграти хвіст до
+        # стану скану й встановити ТОЧНИЙ стан (раніше встановлювався
+        # неповний, наступний ensure відкидав його й перепарсивав сайдкар).
+        if state is not None and not stable:
+            pinned = self._status_stat_key(state)
+            if pinned is not None:
+                applied = self._apply_tail_from(state, pinned[0], hasher, pinned[0], keys)
+                if applied is not None:
+                    scan_stat = applied[0]
+                    stable = True
         if stable:
             self._keys_cache = keys
             self._cache_stat = scan_stat
@@ -1832,6 +2026,10 @@ class PredictionLogStore:
                     self._agg_apply_prediction(self._agg_state, stored)
             if ok:
                 self._agg_state_stat = self._file_stat_key()
+                # DIAG-001p (0.2.86): статусні лічильники щойно застосовано
+                # рівно до цього stat — пін рухається разом із ним (раніше
+                # лишався старим, і counts-кеш писався чужим ключем).
+                self._agg_state["status_stat"] = [self._agg_state_stat[0], self._agg_state_stat[1]]
                 self._persist_agg_state()
             else:
                 self._agg_state = None
@@ -1864,8 +2062,16 @@ class PredictionLogStore:
         except (TypeError, ValueError) as exc:
             raise PredictionLogError(
                 f"Прогноз по свічках не серіалізується в JSON: {exc}") from exc
+        # DIAG-001p (0.2.86): холодна побудова ключів/лічильника — ДО _lock
+        # і без нього (перший append після рестарту раніше сканував увесь
+        # журнал під головним локом); під локом — лише звірка кешу, при
+        # гонці зі снапшотом — чесний синхронний fallback.
+        self._ensure_keys_snapshot()
         with self._lock:
-            invalid = self._invalid_count()
+            if self._cache_valid and self._cache_stat == self._file_stat_key():
+                invalid = self._cache_invalid
+            else:
+                invalid = self._invalid_count()
             if invalid:
                 raise PredictionLogError(
                     f"Журнал прогнозів по свічках містить пошкоджені рядки ({invalid}) — "
@@ -3049,6 +3255,20 @@ class PredictionLogStore:
         # холодний старт — catch-up із сайдкара взагалі без скану.
         # DIAG-001b: на несумісному журналі fallback-результат кешується
         # за stat — повторні виклики O(1) замість скану на кожен поллінг.
+        # DIAG-001p (0.2.86): швидкі шляхи БЕЗ _lock — крихітний кеш
+        # лічильників (точний stat або валідований хвіст за хеш-ланцюгом)
+        # не чекає, доки живий цикл тримає лок на append/persist.
+        stat_now = self._file_stat_key()
+        counts_cache = self._load_counts_cache()
+        if counts_cache is not None and counts_cache["size"] == stat_now[0] \
+                and counts_cache["mtime_ns"] == stat_now[1] \
+                and self._prefix_tail_record_id(stat_now[0]) == counts_cache["chain_head"]:
+            return {"count": counts_cache["count"], "pending": counts_cache["pending"],
+                    "invalid_lines": counts_cache["invalid_lines"]}
+        if counts_cache is not None:
+            delta = self._status_tail_delta(counts_cache, stat_now)
+            if delta is not None:
+                return delta
         with self._lock:
             cached = self._fallback_result("status")
             if cached is not None:
