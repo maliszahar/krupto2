@@ -209,6 +209,11 @@ class PredictionLogStore:
         # DIAG-001d: дисковий кеш fallback-status() (лише для несумісного
         # журналу): після рестарту статус віддається O(1) без скану.
         self._status_cache_path = self._path.with_suffix(".status.json")
+        # DIAG-001o (0.2.85): крихітний кеш лічильників status() поруч із
+        # великим сайдкаром: холодний status() не парсить гігантський
+        # predictions.agg.json (per_symbol scored_bars — мільйони рядків),
+        # а віддає точні count/pending за stat файлу або дораховує хвіст.
+        self._counts_cache_path = self._path.with_suffix(".counts.json")
         self._agg_state: dict | None = None
         self._agg_state_stat: tuple[int, int] | None = None
         self._agg_last_persist = 0.0  # монотонний час останнього запису сайдкара
@@ -259,6 +264,10 @@ class PredictionLogStore:
     @staticmethod
     def _agg_empty_state(invalid: int = 0) -> dict:
         return {"invalid": invalid, "status_count": 0, "status_pending": 0,
+                # DIAG-001o (0.2.85): stat (size, mtime_ns), на який саме
+                # припадають status_count/status_pending/invalid стану.
+                # None — лічильники не піняться (старий сайдкар/частковий).
+                "status_stat": None,
                 "per_model": {}, "per_symbol": {}, "latest": {}, "latest_by_strategy": {}, "pending_index": {},
                 # DIAG-001k (0.2.82): joint-агрегати (монета×модель×інтервал×
                 # горизонт) для матриці «Модель+Монета»; agg_version 5 у стані
@@ -781,6 +790,11 @@ class PredictionLogStore:
             state = self._agg_empty_state(int(payload["invalid"]))
             state["status_count"] = int(payload["status_count"])
             state["status_pending"] = int(payload["status_pending"])
+            _sz, _mt = payload.get("size"), payload.get("mtime_ns")
+            state["status_stat"] = ([int(_sz), int(_mt)]
+                                    if isinstance(_sz, int) and not isinstance(_sz, bool)
+                                    and isinstance(_mt, int) and not isinstance(_mt, bool)
+                                    else None)
             for name, e in payload["per_model"].items():
                 entry = self._agg_entry_model()
                 for field in ("predictions", "resolved", "scored", "correct", "pending",
@@ -988,6 +1002,88 @@ class PredictionLogStore:
         self._fallback_cache["status"] = (stat_key, copy.deepcopy(result))
         return result
 
+    def _write_counts_cache(self, stat_key, count: int, pending: int,
+                            invalid: int, chain_head: str) -> None:
+        """DIAG-001o (0.2.85): best-effort крихітний кеш status-лічильників."""
+        payload = {"size": int(stat_key[0]), "mtime_ns": int(stat_key[1]),
+                   "count": int(count), "pending": int(pending),
+                   "invalid_lines": int(invalid), "chain_head": str(chain_head)}
+        payload["sha256"] = _fingerprint(payload)
+        tmp_path = self._counts_cache_path.with_suffix(".tmp")
+        try:
+            tmp_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+            os.replace(tmp_path, self._counts_cache_path)
+        except OSError:
+            pass
+
+    def _load_counts_cache(self) -> dict | None:
+        """DIAG-001o: валідований кеш лічильників (будь-який stat) або None."""
+        try:
+            payload = json.loads(self._counts_cache_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        if not isinstance(payload, dict):
+            return None
+        try:
+            body = {key: value for key, value in payload.items() if key != "sha256"}
+            if _fingerprint(body) != payload.get("sha256"):
+                return None
+            result = {"size": int(payload["size"]), "mtime_ns": int(payload["mtime_ns"]),
+                      "count": int(payload["count"]), "pending": int(payload["pending"]),
+                      "invalid_lines": int(payload["invalid_lines"]),
+                      "chain_head": str(payload["chain_head"])}
+        except (KeyError, TypeError, ValueError):
+            return None
+        if result["size"] < 0 or result["count"] < 0 or result["pending"] < 0 \
+                or result["invalid_lines"] < 0 or result["pending"] > result["count"]:
+            return None
+        return result
+
+    def _status_tail_delta(self, cache: dict, stat_key) -> dict | None:
+        """DIAG-001o: точні status-лічильники = кеш префікса + валідований
+        хвіст журналу. Caller holds _lock; хвіст у нормі — секунди дописувань
+        від останнього persist'у. Будь-який розрив ланцюга — None (далі
+        чесний ensure/scan шлях), ніяких наближених цифр."""
+        covered = cache["size"]
+        chain_head = cache["chain_head"]
+        if not (0 <= covered < stat_key[0]) or stat_key[0] - covered > 512 * 1024 * 1024:
+            return None
+        if self._prefix_tail_record_id(covered) != chain_head:
+            return None
+        count, pending, invalid = cache["count"], cache["pending"], cache["invalid_lines"]
+        expected_prev = chain_head
+        linked = False
+        try:
+            with self._path.open("rb") as handle:
+                handle.seek(covered)
+                for raw in handle:
+                    for line in raw.decode("utf-8").splitlines():
+                        record, expected_prev = self._validated_record(line, expected_prev)
+                        if record is None:
+                            if not linked:
+                                return None
+                            invalid += 1
+                            continue
+                        if not linked:
+                            if record.get("prev_fingerprint") != chain_head:
+                                return None
+                            linked = True
+                        if record.get("kind") == "resolution":
+                            pending -= 1
+                            if pending < 0:
+                                return None
+                        elif self._is_prediction(record):
+                            count += 1
+                            if record.get("actual_direction") is None:
+                                pending += 1
+        except (OSError, UnicodeDecodeError):
+            return None
+        if not linked or self._file_stat_key() != stat_key:
+            return None
+        result = {"count": count, "pending": pending, "invalid_lines": invalid}
+        self._write_counts_cache(stat_key, count, pending, invalid, expected_prev)
+        return result
+
     def _persist_disk_status(self, result: dict) -> None:
         """Caller holds _lock. Best-effort запис кешу status() під failed-stat."""
         if self._agg_failed_stat is None:
@@ -1018,6 +1114,11 @@ class PredictionLogStore:
         на повну перебудову, як раніше."""
         if self._agg_state is not None:
             if self._agg_state_stat == self._file_stat_key():
+                return True
+            # DIAG-001o (0.2.85): статус-лічильники стану точні для поточного
+            # stat (напр. після catch-up зі старого сайдкара) — стан готовий.
+            if self._status_stat_key(self._agg_state) == self._file_stat_key():
+                self._agg_state_stat = self._file_stat_key()
                 return True
             self._agg_state = None
             self._agg_state_stat = None
@@ -1167,6 +1268,7 @@ class PredictionLogStore:
             return False
         if self._file_stat_key() != stat_key:
             return False  # зовнішній запис під час catch-up — не встановлюємо
+        state["status_stat"] = [stat_key[0], stat_key[1]]
         self._agg_state = state
         self._agg_state_stat = stat_key
         self._agg_hasher = hasher
@@ -1208,6 +1310,14 @@ class PredictionLogStore:
                 return None
         except (OSError, ValueError, UnicodeDecodeError):
             return None
+
+    @staticmethod
+    def _status_stat_key(state: dict):
+        """DIAG-001o: stat (размер, mtime_ns) — для швидкого шляху status()."""
+        value = state.get("status_stat")
+        if isinstance(value, (list, tuple)) and len(value) == 2:
+            return int(value[0]), int(value[1])
+        return None
 
     def _agg_chain_catch_up(self, state: dict, covered_size: int, chain_head: str,
                             stat_key: tuple[int, int]) -> bool:
@@ -1251,6 +1361,7 @@ class PredictionLogStore:
             return False
         if not linked or self._file_stat_key() != stat_key:
             return False  # хвіст порожній/зовнішній запис під час catch-up
+        state["status_stat"] = [stat_key[0], stat_key[1]]
         self._agg_state = state
         self._agg_state_stat = stat_key
         self._agg_hasher = None
@@ -1331,6 +1442,15 @@ class PredictionLogStore:
             os.replace(tmp_path, self._agg_path)
         except OSError:
             pass
+        else:
+            # DIAG-001o (0.2.85): крихітний кеш статус-лічильників для того
+            # самого stat — наступний холодний старт відповість status() за
+            # мілісекунди, без парсингу великого сайдкара. Best-effort.
+            state = self._agg_state
+            counts_stat = self._status_stat_key(state) or stat_key
+            self._write_counts_cache(counts_stat, int(state["status_count"]),
+                                     int(state["status_pending"]), int(state["invalid"]),
+                                     str(state.get("chain_head", "")))
 
     def _agg_build_from_list(self, records: list[dict], invalid: int) -> dict | None:
         """Build incremental state from an ordered record list; None if a
@@ -1373,6 +1493,7 @@ class PredictionLogStore:
                 and self._cache_stat == stat_key):
             state = self._agg_build_from_list(self._records_cache, self._cache_invalid)
             if state is not None:
+                state["status_stat"] = [stat_key[0], stat_key[1]]
                 self._agg_state = state
                 self._agg_state_stat = stat_key
                 self._clear_agg_failure()
@@ -1391,6 +1512,8 @@ class PredictionLogStore:
         if hasher is not None and self._agg_state_stat[0] >= 0:
             self._agg_hasher = hasher
             self._agg_hasher_size = self._agg_state_stat[0]
+            if state.get("status_stat") is None:
+                state["status_stat"] = [self._agg_state_stat[0], self._agg_state_stat[1]]
         else:
             self._agg_hasher = None
             self._agg_hasher_size = 0
@@ -1418,6 +1541,7 @@ class PredictionLogStore:
             if state is None:
                 self._mark_agg_failed(scan_stat)
                 return None, records, invalid
+            state["status_stat"] = [scan_stat[0], scan_stat[1]]
             self._install_agg_state(state)
             return state, None, None
         # DIAG-001f: стрімінговий build без списку всіх записів у RAM
@@ -1455,6 +1579,7 @@ class PredictionLogStore:
         keys: dict = {}
         invalid = 0
         expected_prev = ""
+        stat_at_start = self._file_stat_key()
         state = self._agg_empty_state(0)
         try:
             handle = self._path.open("rb")
@@ -1486,6 +1611,9 @@ class PredictionLogStore:
                             self._agg_apply_prediction(state, record)
         if state is not None:
             state["invalid"] = invalid
+            # DIAG-001o: лічильники точні рівно для прочитаних байтів;
+            # повний стабільний скан (consumed == size) піниться на stat.
+            state["status_stat"] = [consumed, stat_at_start[1]]
         return keys, invalid, hasher, state
 
     @staticmethod
@@ -2925,11 +3053,30 @@ class PredictionLogStore:
             cached = self._fallback_result("status")
             if cached is not None:
                 return cached
+            # DIAG-001o (0.2.85): швидкі шляхи холодного старту — живий стан
+            # у пам'яті або крихітний кеш лічильників для того самого stat
+            # (без парсингу великого сайдкара і без повного скану під локом).
+            stat_now = self._file_stat_key()
+            if self._agg_state is not None and (
+                    self._agg_state_stat == stat_now
+                    or self._status_stat_key(self._agg_state) == stat_now):
+                return {"count": self._agg_state["status_count"],
+                        "pending": self._agg_state["status_pending"],
+                        "invalid_lines": self._agg_state["invalid"]}
+            counts_cache = self._load_counts_cache()
+            if counts_cache is not None and counts_cache["size"] == stat_now[0] \
+                    and counts_cache["mtime_ns"] == stat_now[1]:
+                return {"count": counts_cache["count"], "pending": counts_cache["pending"],
+                        "invalid_lines": counts_cache["invalid_lines"]}
             # DIAG-001d: холодний старт — дисковий кеш того самого stat
             # віддає статус без скану взагалі (і без хешу/catch-up).
             disk = self._load_disk_status()
             if disk is not None:
                 return disk
+            if counts_cache is not None:
+                delta = self._status_tail_delta(counts_cache, stat_now)
+                if delta is not None:
+                    return delta
             state, records, invalid = self._agg_ready_state()
             if state is not None:
                 return {"count": state["status_count"],

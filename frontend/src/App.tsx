@@ -7,7 +7,7 @@ import { api, candleSelectionMatches, fmt, type CandleSnapshot, type CoinStatist
 import { fmtPrice, formatReceivedTime, freshnessLabel, freshnessTitle, loadWorkspaceSettings, saveWorkspaceSettings, type WorkspaceSettings } from './lib/presentation';
 
 // Єдина версія інтерфейсу: футер колись лишився на 0.1.47, бо магія чисел не оновлювалася разом із бампами.
-const APP_VERSION = '0.2.84';
+const APP_VERSION = '0.2.85';
 const coins = [
   {symbol:'BTCUSDT', name:'Bitcoin', ticker:'BTC', color:'#f7931a', icon:'₿'},
   {symbol:'ETHUSDT', name:'Ethereum', ticker:'ETH', color:'#8b9eff', icon:'◆'},
@@ -400,7 +400,8 @@ export default function App() {
   useEffect(()=>{void loadParquet()},[loadParquet]);
   const loadDataset=useCallback(async()=>{try{setDataset(await api.historyDatasetStatus())}catch{setDataset(null)}},[]);
   useEffect(()=>{void loadDataset()},[loadDataset]);
-  const loadPredictionJournal=useCallback(async()=>{try{setPredictionJournal(await api.predictionJournalStatus())}catch{setPredictionJournal(null)}},[]);
+  const predictionJournalInFlightRef=useRef(false);
+  const loadPredictionJournal=useCallback(async()=>{if(predictionJournalInFlightRef.current)return;predictionJournalInFlightRef.current=true;try{setPredictionJournal(await api.predictionJournalStatus())}catch{setPredictionJournal(null)}finally{predictionJournalInFlightRef.current=false}},[]);
   useEffect(()=>{void loadPredictionJournal()},[loadPredictionJournal]);
   const loadStorage=useCallback(async(includeUnpinned=false)=>{
     try{setStorageReport(includeUnpinned?await api.systemStorageCleanup({apply:false,include_unpinned_parquet:true}):await api.systemStorage())}catch{/* наступне оновлення спробує ще раз */}

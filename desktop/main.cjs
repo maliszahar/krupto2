@@ -72,6 +72,10 @@ const LONG_RUNNING_API_ROUTES = new Set([
   // Обидва раніше рвалися за 30 с / за лімітом розміру (живий лог 0.2.83).
   '/api/predictions/joint',
   '/api/predictions/experiments',
+  // DIAG-001o (0.2.85): перший холодний status() може один раз прогнати
+  // журнали (кеш лічильників далі робить його миттєвим) — 30 с на цьому
+  // шляху давали стіну тайм-аутів у живому логу 0.2.84.
+  '/api/predictions/status',
 ]);
 function isLongRunningApiRoute(route) {
   return LONG_RUNNING_API_ROUTES.has(String(route).split('?')[0]);

@@ -105,6 +105,9 @@ def test_cold_status_catches_up_without_rescan(tmp_path, monkeypatch):
     calls = _count_scans(store2, monkeypatch)
     assert store2.status() == {"count": 6, "pending": 0, "invalid_lines": 0}
     assert calls["total"] == 0  # catch-up (hash або chain) + tail parse only
+    # DIAG-001o: status() віддав лічильники з кешу/хвоста без catch-up;
+    # повний agg-стан (і persist сайдкара) піднімає перший stats-виклик.
+    store2.per_symbol_stats()
     refreshed = _read_sidecar(store2)
     assert refreshed["size"] == store1.path.stat().st_size
     # DIAG-001e: catch-up іде ланцюгом без читання префікса, тож refreshed
@@ -117,6 +120,7 @@ def test_cold_status_single_scan_without_sidecar(tmp_path, monkeypatch):
     store1 = PredictionLogStore(tmp_path)
     store1.append_many([_record(bar_index=i) for i in range(6)])
     _sidecar_path(store1).unlink(missing_ok=True)
+    store1._counts_cache_path.unlink(missing_ok=True)  # DIAG-001o: і кеш лічильників
 
     store2 = PredictionLogStore(tmp_path)
     calls = _count_scans(store2, monkeypatch)
@@ -299,9 +303,15 @@ def test_v4_sidecar_stale_tail_catches_up_via_chain_without_scan(tmp_path, monke
     assert _read_sidecar(store1)["size"] < store1.path.stat().st_size
 
     store2 = PredictionLogStore(tmp_path)
+    # DIAG-001m: без фонового rebuild-потоку store2 детерміновано лишається
+    # на agg v5 (інакше потік встигає встановити v6 до порівняння нижче).
+    store2._spawn_agg_rebuild = lambda: None
     calls = _count_scans(store2, monkeypatch)
     assert store2.status() == {"count": 5, "pending": 5, "invalid_lines": 0}
     assert calls["records"] == 0  # chain catch-up over the tail only
+    # DIAG-001o: status() міг віддати лічильники з кешу/хвоста; апгрейд
+    # сайдкара на диску робить перший stats-виклик (agg ensure/catch-up).
+    store2.per_symbol_stats()
     upgraded = _read_sidecar(store2)
     assert upgraded["version"] == 5  # agg_version 5 у пам'яті → v5 на диску
     # DIAG-001b: chain catch-up свідомо НЕ хешує префікс на шляху status() —
@@ -370,7 +380,9 @@ def test_v4_chain_catchup_bad_sidecar_head_falls_back_to_scan(tmp_path, monkeypa
     store2 = PredictionLogStore(tmp_path)
     calls = _count_scans(store2, monkeypatch)
     assert store2.status() == {"count": 4, "pending": 4, "invalid_lines": 0}
-    # prefix tail id != sidecar head -> потоковий build-скан (DIAG-001f)
+    # DIAG-001o: status() у цьому сценарії віддає лічильники з кешу/хвоста;
+    # prefix tail id != sidecar head -> потоковий build-скан на stats-шляху.
+    store2.per_symbol_stats()
     assert calls["builds"] == 1
     assert calls["records"] == 0
 
@@ -514,6 +526,7 @@ def test_append_lf_bytes_and_prefix_hash_invariant(tmp_path):
     store1.append_many([_record(bar_index=i) for i in range(3, 5)])
     store2 = PredictionLogStore(tmp_path)
     assert store2.status()["count"] == 5  # catch-up over the new tail
+    store2.per_symbol_stats()  # DIAG-001o: persist refreshed сайдкара — на stats-шляху
     payload2 = _read_sidecar(store2)
     # DIAG-001e: chain catch-up не читає префікс, тож prefix_sha256 може
     # бути відсутній у refreshed сайдкарі; коли присутній — точний.
@@ -689,6 +702,33 @@ def test_legacy_symbol_and_model_stats_spawn_rebuild(tmp_path, monkeypatch):
     model_row = store2.per_model_stats()["logistic"]
     assert model_row["pred_up"] is None
     assert spawns == [True, True]
+
+
+def test_status_cold_start_uses_counts_cache_without_scan(tmp_path, monkeypatch):
+    # DIAG-001o (0.2.85): холодний status() не парсить великий сайдкар і не
+    # сканує журнал — крихітний кеш лічильників для того самого stat.
+    store1 = PredictionLogStore(tmp_path)
+    store1.append_many([_record(bar_index=1), _record(bar_index=2), _pending(3)])
+    assert store1.status() == {"count": 3, "pending": 1, "invalid_lines": 0}
+
+    store2 = PredictionLogStore(tmp_path)
+    calls = _count_scans(store2, monkeypatch)
+    assert store2.status() == {"count": 3, "pending": 1, "invalid_lines": 0}
+    assert calls["total"] == 0
+
+
+def test_status_tail_delta_after_appends_without_persist(tmp_path, monkeypatch):
+    # DIAG-001o: журнал виріс після persist'у (патч не переписав сайдкар) —
+    # status() дораховує лише валідований хвіст, без повного скану.
+    store1 = PredictionLogStore(tmp_path)
+    store1.append_many([_record(bar_index=1), _record(bar_index=2)])
+    assert store1.status() == {"count": 2, "pending": 0, "invalid_lines": 0}
+    store1.append_many([_pending(3), _record(bar_index=4)])
+
+    store2 = PredictionLogStore(tmp_path)
+    calls = _count_scans(store2, monkeypatch)
+    assert store2.status() == {"count": 4, "pending": 1, "invalid_lines": 0}
+    assert calls["builds"] == 0 and calls["records"] == 0
 
 
 def test_confidence_levels():
