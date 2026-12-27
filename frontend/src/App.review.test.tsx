@@ -970,8 +970,8 @@ describe('0.1.62 topbar cleanup, sidebar settings/logs, auto dataset rebuild', (
     await act(async () => { logsButton.click(); });
     const area = container.querySelector<HTMLTextAreaElement>('.logs-text')!;
     expect(area).toBeTruthy();
-    expect(area.value).toContain('Версія: 0.2.62');
-    expect(container.querySelector('footer.footer')?.textContent).toContain('0.2.62'); // футер без застарілої 0.1.47
+    expect(area.value).toContain('Версія: 0.2.63');
+    expect(container.querySelector('footer.footer')?.textContent).toContain('0.2.63'); // футер без застарілої 0.1.47
     expect(area.value).toContain('Самоперевірка:');
     const copyButton = [...container.querySelectorAll<HTMLButtonElement>('button')]
       .find(button => button.textContent?.includes('Копіювати діагностику'))!;
@@ -2212,6 +2212,11 @@ describe('0.1.106 forecasts page (PRED-002 list)', () => {
     expect(container.textContent).toContain('AI4 · Krok (відстань %)');
     expect(container.textContent).toContain('AI5 · Bliz (1m+5m спільна)');
     expect(container.textContent).toContain('AI6 · Hrom (boosting)');
+    // 0.2.63: імʼя моделі тримаєш мишкою 3 с — зʼявляється короткий опис (has-tooltip).
+    const genriTip = [...container.querySelectorAll('[data-tooltip]')].find(el => (el.getAttribute('data-tooltip') ?? '').includes('Genri (AI1)'));
+    expect(genriTip?.getAttribute('data-tooltip') ?? '').toContain('лінійна модель');
+    const hromTip = [...container.querySelectorAll('[data-tooltip]')].find(el => (el.getAttribute('data-tooltip') ?? '').includes('Hrom (AI6)'));
+    expect(hromTip?.getAttribute('data-tooltip') ?? '').toContain('60 раундів');
     expect(container.textContent).toContain('0.31%');
     expect(container.textContent).toContain('ПОМИЛКА ВІДСТАНІ');
     expect(container.textContent).toContain('0.42%');
