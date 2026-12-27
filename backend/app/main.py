@@ -4350,7 +4350,9 @@ async def signals_top(payload: TopSignalsRequest):
         candidates = list(SYMBOLS)
     if not candidates:
         candidates = list(SYMBOLS)
-    per_model = _get_prediction_log().per_model_stats()
+    # Off the event loop: a cold journal re-read takes seconds on a large log
+    # and would otherwise freeze every other route (field log, 0.2.72 dev run).
+    per_model = await asyncio.to_thread(_get_prediction_log().per_model_stats)
     try:
         return await asyncio.to_thread(
             _run_heavy, scan_top_signals, _get_history_store(), interval,

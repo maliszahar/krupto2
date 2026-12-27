@@ -117,9 +117,10 @@
 | UI-007 | P0 / 01 | Збереження робочого простору (монета, інтервал, меню, сторінка) після перезапуску | TESTED | `frontend/src/lib/presentation.ts` validate-on-load; Vitest round-trip/fallback/storage-error tests (0.1.15); Windows/Electron runtime UNVERIFIED |
 | UI-008 | P0 / 01 | Описи елементів меню після 3 с наведення мишки | IMPLEMENTED | `has-tooltip` CSS (transition-delay 3s на hover, миттєво на focus) + `data-tooltip` у пунктів меню/кнопок; Vitest перевіряє атрибути й наявність 3s-delay правила; візуально на Windows ще не підтверджено |
 | DUR-001 | P0 / 06 | Стан безпеки (ризики, захисні ордери, лімітні ордери, режим комісій) пишеться атомарно з fsync до rename | TESTED | `backend/app/durable_io.py` (`atomic_write_text`: fsync файлу до `os.replace`, fsync каталогу на POSIX); застосовано в `risk.py`, `protective.py`, `limit_orders.py`, `fee_settings.py`; `backend/tests/test_durable_io.py` (6 тестів, 3 з них падають на старому коді). Відновлення після реального відключення живлення НЕ відтворено; Windows-поведінка fsync каталогу не перевірена (UNVERIFIED) |
+| PERF-001 | P0 / 14 | Важкий журнал прогнозів не блокує event loop backend (усі маршрути живі під навантаженням) | TESTED | `backend/app/main.py` `signals_top`: `per_model_stats` переведено в `asyncio.to_thread` (раніше синхронно в async-обробнику); `backend/tests/test_event_loop_responsive.py` (до фіксу 0 тіків за 0.6 с блокування, після — ≥20). ВІДКРИТО: `/api/predictions/list` і `recent_predictions` перераховують увесь журнал після кожного запису (~7.5 с на 100 тис. записів, виміряно в sandbox); на журналі в сотні тисяч рядків це перевищує 30 с. Потребує інкрементних агрегатів, див. KNOWN_ISSUES |
 
 Підсумок нижче генерується та перевіряється `scripts/check_requirements.py`; не редагуйте його вручну.
 
 <!-- generated-requirements-summary:start -->
-**Згенеровано перевіркою:** 104 унікальних ID. IMPLEMENTED 16; TESTED 52; IN_PROGRESS 15; NOT_STARTED 0; DEFERRED 17; BLOCKED 2; VERIFIED 2.
+**Згенеровано перевіркою:** 105 унікальних ID. IMPLEMENTED 16; TESTED 53; IN_PROGRESS 15; NOT_STARTED 0; DEFERRED 17; BLOCKED 2; VERIFIED 2.
 <!-- generated-requirements-summary:end -->
