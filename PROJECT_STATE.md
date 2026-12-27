@@ -5,7 +5,12 @@
 
 
 
-## Останній реліз: 0.2.59 (allowlist Electron-мосту наздогнав API)
+## Останній реліз: 0.2.60 (тихий автозапуск тренування на свіжій базі)
+
+- Автозапуск масового тренування на порожній історії більше не спамить консоль 422-йками/стек-трейсами: `wallet:post` віддає чисті помилки (як `market:get` з 0.2.46), а фронт спершу перевіряє статус історії й за відсутності монет із 300+ свічками пропускає прогін із однією нотою-підказкою.
+- Перевірки: Python 686 / Vitest 137 / Node 36, build OK (Linux sandbox; Windows не верифіковано).
+
+## Попередній реліз: 0.2.59 (allowlist Electron-мосту наздогнав API)
 
 - Фікс за живим логом користувача (zip 0.9.0): allowlist у `desktop/security.cjs` не містив маршрутів, доданих після STOR-001 (0.4.0) — notifications, storage/cleanup, limit-orders(+evaluate/cancel), fee-settings, topup, reset падали через Electron IPC «Цей запит не дозволений». Додано маршрути GET/POST, валідатори тіл (`isAllowedStoragePostBody`, `isAllowedLimitOrderPostBody`, гілки topup/reset/fee-settings/notifications-test) та гілки диспетчеризації в `desktop/main.cjs`.
 - Перевірки: Python 686 / Vitest 136 / Node 36, build OK (Linux sandbox; Windows не верифіковано).

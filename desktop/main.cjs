@@ -663,29 +663,39 @@ ipcMain.handle('data-dir:get', async (event) => {
 ipcMain.handle('data-dir:migrate', async (event, mode) => migrateDataDir(event, mode));
 
 ipcMain.handle('wallet:post', async (event, route, body) => {
-  const bodyAllowed = typeof route === 'string' && route.startsWith('/api/system/storage/')
-    ? isAllowedStoragePostBody(route, body)
-    : typeof route === 'string' && route.startsWith('/api/wallet/limit-orders')
-    ? isAllowedLimitOrderPostBody(route, body)
-    : typeof route === 'string' && route.startsWith('/api/system/instruments/')
-    ? isAllowedInstrumentsPostBody(route, body)
-    : typeof route === 'string' && route.startsWith('/api/system/resources')
-    ? isAllowedResourcesPostBody(route, body)
-    : typeof route === 'string' && route.startsWith('/api/recovery/')
-    ? isAllowedRecoveryPostBody(route, body)
-    : typeof route === 'string' && route.startsWith('/api/paper-cycle/')
-    ? isAllowedPaperCyclePostBody(route, body)
-    : typeof route === 'string' && route.startsWith('/api/risk/')
-    ? isAllowedRiskPostBody(route, body)
-    : typeof route === 'string' && route.startsWith('/api/protective/')
-      ? isAllowedProtectivePostBody(route, body)
-      : typeof route === 'string' && route.startsWith('/api/history/')
-        ? isAllowedHistoryPostBody(route, body)
-        : isAllowedWalletPostBody(route, body);
-  if (!isAllowedApiRoute(route, 'POST') || !bodyAllowed) {
-    throw new Error('Цей запит не дозволений.');
+  try {
+    const bodyAllowed = typeof route === 'string' && route.startsWith('/api/system/storage/')
+      ? isAllowedStoragePostBody(route, body)
+      : typeof route === 'string' && route.startsWith('/api/wallet/limit-orders')
+      ? isAllowedLimitOrderPostBody(route, body)
+      : typeof route === 'string' && route.startsWith('/api/system/instruments/')
+      ? isAllowedInstrumentsPostBody(route, body)
+      : typeof route === 'string' && route.startsWith('/api/system/resources')
+      ? isAllowedResourcesPostBody(route, body)
+      : typeof route === 'string' && route.startsWith('/api/recovery/')
+      ? isAllowedRecoveryPostBody(route, body)
+      : typeof route === 'string' && route.startsWith('/api/paper-cycle/')
+      ? isAllowedPaperCyclePostBody(route, body)
+      : typeof route === 'string' && route.startsWith('/api/risk/')
+      ? isAllowedRiskPostBody(route, body)
+      : typeof route === 'string' && route.startsWith('/api/protective/')
+        ? isAllowedProtectivePostBody(route, body)
+        : typeof route === 'string' && route.startsWith('/api/history/')
+          ? isAllowedHistoryPostBody(route, body)
+          : isAllowedWalletPostBody(route, body);
+    if (!isAllowedApiRoute(route, 'POST') || !bodyAllowed) {
+      throw new Error('Цей запит не дозволений.');
+    }
+    return await callLocalBackend(event, route, { method: 'POST', body });
+  } catch (error) {
+    // 0.2.60: як і market:get (0.2.46) — інтерфейс отримує той самий текст,
+    // але без стек-трейсу в консолі: автозапуск тренування на свіжій базі
+    // чесно отримував 422 «немає монет із 300+ свічок» по кожному інтервалу.
+    const message = error?.message ?? String(error);
+    const clean = new Error(message);
+    clean.stack = message;
+    throw clean;
   }
-  return callLocalBackend(event, route, { method: 'POST', body });
 });
 
 if (ownsSingleInstanceLock) {

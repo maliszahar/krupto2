@@ -5,6 +5,10 @@
 
 
 
+## 0.2.60 — тихий автозапуск тренування на свіжій базі (фікс за логом користувача)
+
+- Python 686 passed (без змін); Vitest 137 passed (+1: автозапуск пропускається без монет із 300+ свічок); Node-security 36 passed; build OK. Лог користувача: стек-трейси `wallet:post` «Немає монет із щонайменше 300 свічок на інтервалі 1m/3m…» — автозапуск тренування при старті на свіжій базі по кожному інтервалу отримував чесну 422 від `/api/history/per-bar-all`, а `wallet:post` (на відміну від `market:get` з 0.2.46) пробрасував помилку зі стеком у консоль. Тепер: 1) `wallet:post` у `desktop/main.cjs` — чисті помилки без стек-трейсу (інтерфейс отримує той самий текст); 2) автозапуск у `App.tsx` спершу перевіряє статус історії тим самим правилом, що backend (`_per_bar_bulk_symbols`: ≥300 свічок), і на порожній базі пропускається з однією нотою-підказкою; статус недоступний — попередній шлях (повний цикл). Ручний масовий прогін кнопкою — без змін (422 із підказкою показується в ноті).
+
 ## 0.2.59 — allowlist Electron-мосту наздогнав API (фікс за логом користувача)
 
 - Python 686 passed (без змін); Vitest 136 passed (без змін, лише версія); Node-security 36 passed (+1 регресійний тест мосту); build OK. Живий лог користувача на zip 0.9.0: повторювані «Цей запит не дозволений» для `market:get` кожні ~5 с — allowlist у `desktop/security.cjs` відставав від API з часів STOR-001 (0.4.0): не було notifications (поллінг UI), storage + cleanup, limit-orders (+evaluate/cancel), fee-settings, topup, reset; через Electron IPC усі вони падали (у браузері — ні). Додано GET/POST маршрути + валідатори тіл (topup/reset/fee-settings/notifications-test; нові `isAllowedStoragePostBody` та `isAllowedLimitOrderPostBody`) і гілки диспетчеризації в `desktop/main.cjs`. Аудит api.ts↔allowlist чистий.

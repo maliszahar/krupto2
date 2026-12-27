@@ -970,8 +970,8 @@ describe('0.1.62 topbar cleanup, sidebar settings/logs, auto dataset rebuild', (
     await act(async () => { logsButton.click(); });
     const area = container.querySelector<HTMLTextAreaElement>('.logs-text')!;
     expect(area).toBeTruthy();
-    expect(area.value).toContain('Версія: 0.2.59');
-    expect(container.querySelector('footer.footer')?.textContent).toContain('0.2.59'); // футер без застарілої 0.1.47
+    expect(area.value).toContain('Версія: 0.2.60');
+    expect(container.querySelector('footer.footer')?.textContent).toContain('0.2.60'); // футер без застарілої 0.1.47
     expect(area.value).toContain('Самоперевірка:');
     const copyButton = [...container.querySelectorAll<HTMLButtonElement>('button')]
       .find(button => button.textContent?.includes('Копіювати діагностику'))!;
@@ -1639,6 +1639,9 @@ describe('0.2.42 launch auto-training', () => {
       recorded: 0, skipped_done: 0, failed: [], current: null,
       started_at: null, finished_at: null, cancelled: false, cancel_requested: false, error: null,
     } as never);
+    // 0.2.60: статус історії недоступний (undefined) — автозапуск іде повним
+    // циклом за інтервалами, як раніше; інакше попередній тест лишає свій мок.
+    mockedApi.historyStatus.mockResolvedValue(undefined as never);
     mockedApi.historyPerBarAll.mockResolvedValue({
       running: false, interval: '1m', horizon: 5, total: 2, done: 2,
       recorded: 3, skipped_done: 1, failed: [], current: null,
@@ -1657,6 +1660,32 @@ describe('0.2.42 launch auto-training', () => {
     }
     expect(container.textContent).toContain('Автозапуск тренування завершено');
     expect(container.textContent).toContain('1m: 2/2 монет, +3 прогнозів');
+  });
+
+  it('skips auto-training when no coin has 300+ candles yet (fresh DB, 0.2.60)', async () => {
+    localStorage.setItem('crypto-ai-scalper.workspace.v1', JSON.stringify({
+      symbol: 'BTCUSDT', interval: '1m', sidebarOpen: true, page: 'Навчання ШІ',
+    }));
+    mockedApi.historyPerBarAll.mockClear();
+    mockedApi.historyPerBarAllStatus.mockResolvedValue({
+      running: false, interval: '1m', horizon: 5, total: 0, done: 0,
+      recorded: 0, skipped_done: 0, failed: [], current: null,
+      started_at: null, finished_at: null, cancelled: false, cancel_requested: false, error: null,
+    } as never);
+    mockedApi.historyStatus.mockResolvedValue({
+      entries: [{symbol: 'BTCUSDT', interval: '1m', candles: 120}],
+      total_bytes: 0, last_error: null,
+    } as never);
+    vi.useFakeTimers();
+    try{
+      await renderApp();
+      await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    }finally{
+      vi.useRealTimers();
+    }
+    expect(mockedApi.historyPerBarAll).not.toHaveBeenCalled();
+    expect(container.textContent).toContain('Автозапуск тренування пропущено');
+    mockedApi.historyStatus.mockResolvedValue(undefined as never);
   });
 });
 

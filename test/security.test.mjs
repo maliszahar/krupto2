@@ -42,6 +42,8 @@ test('candle HTTP operation budget is shorter than Electron IPC timeout', () => 
   assert.match(main, /data-folder\.txt/);
   assert.match(main, /CRYPTO_AI_SCALPER_DATA_DIR: dataDirInfo\(\)\.current/);
   assert.match(main, /ipcMain\.handle\('data-dir:migrate'/);
+  // 0.2.60: wallet:post отримав чисті помилки без стек-трейсу, як market:get (0.2.46).
+  assert.equal(main.split('clean.stack = message').length - 1, 2);
   const preload = fs.readFileSync(new URL('../desktop/preload.cjs', import.meta.url), 'utf8');
   assert.match(preload, /migrateDataDir/);
   // 0.2.31: саму папку програми перенаправляємо в підпапку data.

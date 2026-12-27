@@ -7,7 +7,7 @@ import { api, candleSelectionMatches, fmt, type CandleSnapshot, type CoinStatist
 import { fmtPrice, formatReceivedTime, freshnessLabel, freshnessTitle, loadWorkspaceSettings, saveWorkspaceSettings, type WorkspaceSettings } from './lib/presentation';
 
 // Єдина версія інтерфейсу: футер колись лишився на 0.1.47, бо магія чисел не оновлювалася разом із бампами.
-const APP_VERSION = '0.2.59';
+const APP_VERSION = '0.2.60';
 const coins = [
   {symbol:'BTCUSDT', name:'Bitcoin', ticker:'BTC', color:'#f7931a', icon:'₿'},
   {symbol:'ETHUSDT', name:'Ethereum', ticker:'ETH', color:'#8b9eff', icon:'◆'},
@@ -825,10 +825,25 @@ export default function App() {
         await new Promise(resolve=>setTimeout(resolve,20000));
         const recheck=await api.historyPerBarAllStatus();
         if(!recheck||typeof recheck!=='object'||recheck.running)return;
+        // 0.2.60: на свіжій базі (жодної монети з 300+ свічками) масовий прогін
+        // кожним інтервалом падав чесною 422-йкою — автозапуск лише засмічував
+        // консоль. Те саме правило, що в backend (_per_bar_bulk_symbols);
+        // статус історії недоступний — ідемо старим шляхом (цикл + catch).
+        let intervalsToRun:string[]=HISTORY_INTERVALS;
+        try{
+          const hs=await api.historyStatus();
+          if(hs&&Array.isArray(hs.entries)){
+            intervalsToRun=HISTORY_INTERVALS.filter(iv=>hs.entries.some(entry=>entry.interval===iv&&Number(entry.candles??0)>=300));
+          }
+        }catch{/* статус історії недоступний — лишаємо повний цикл */}
+        if(!intervalsToRun.length){
+          setHistoryNote('Автозапуск тренування пропущено: ще немає монет із щонайменше 300 свічок — спершу зберіть історію в «Стан системи» та експортуйте в Parquet.');
+          return;
+        }
         const summaries:string[]=[];
-        for(const iv of HISTORY_INTERVALS){
+        for(const iv of intervalsToRun){
           // пауза між інтервалами — інтерфейс отримує чистий час на поллінги
-          if(iv!==HISTORY_INTERVALS[0])await new Promise(resolve=>setTimeout(resolve,5000));
+          if(iv!==intervalsToRun[0])await new Promise(resolve=>setTimeout(resolve,5000));
           setPerBarAllBusy(true);
           setHistoryNote(`Автозапуск тренування (${iv}): запускаю масовий прогін прогнозів по всіх монетах…`);
           let status:Awaited<ReturnType<typeof api.historyPerBarAll>>;
