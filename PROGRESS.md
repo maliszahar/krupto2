@@ -780,3 +780,10 @@
 - Перевірка: `backend/tests/test_requirements.py` (5 passed), `npm test` (exit 0). Реальне закриття вікна на Windows — UNVERIFIED.
 - Розслідування таймаутів з логу 27.12: GIL-конкуренція підтверджена мікро-бенчмарком (loop ~73 тіки/3 с при фоновому CPU проти ~300 ідеальних), але зв'язок із 30-секундними таймаутами користувача НЕ доведено. Глобальний `sys.setswitchinterval` не змінено.
 - Зупинка dev-сервера при закритті вікна: у коді `scripts/dev.mjs` шлях є (`stopOnExit` → `shutdown` → `viteServer.close()`). Залишок Vite у користувача найімовірніше від старого процесу (порт 5173 був зайнятий). UNVERIFIED.
+
+## DIAG-001 (діагностичний журнал)
+- Новий `backend/app/diag_log.py`: файл `<папка даних>/logs/diagnostics.log` (ротація 5 МБ × 3).
+- Записи: `LOOP_LAG` (loop заблоковано ≥0.5 с), `SLOW_HTTP` (запит Binance ≥2 с або з помилкою, лише шлях і статус, без query), `CANDLE_FAIL` (бюджет свічок 10 с: на якому етапі — час сервера чи klines), `BACKFILL_SLOW_PAGE` (сторінка добору ≥1 с).
+- `scripts/DIAGNOSTICS.bat` показує шлях до журналу і останні 60 рядків.
+- Тести: `backend/tests/test_diag_log.py` (4). Backend pytest 735 passed, `npm test` exit 0.
+- Відкрито: реальний файл на машині користувача ще не отримано (UNVERIFIED).

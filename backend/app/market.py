@@ -12,6 +12,8 @@ from typing import Any
 
 import httpx
 
+from .diag_log import log_slow_http, record
+
 BASE_URL = "https://api.binance.com"
 # Featured five keep the dashboard polling snapshot small; any other
 # USDT pair (Stage 07 universe) is reachable per-symbol on demand.
@@ -330,11 +332,20 @@ class BinancePublicClient:
         if timeout_seconds is not None:
             request_options["timeout"] = timeout_seconds
         _started = time.monotonic()
+        _status: int | None = None
+        _error: str | None = None
         try:
             response = await self._client.get(path, **request_options)
+            _status = getattr(response, "status_code", None)
+        except BaseException as exc:
+            _error = type(exc).__name__
+            raise
         finally:
             # LATENCY-001: measured even when the request itself failed.
-            self._record_fetch(self._fetch_label(path), time.monotonic() - _started)
+            _elapsed = time.monotonic() - _started
+            self._record_fetch(self._fetch_label(path), _elapsed)
+            # DIAG-001: slow or failed outbound calls go to the diagnostic log.
+            log_slow_http(path, _elapsed, _status, _error)
         status_code = getattr(response, "status_code", 200)
         if status_code in (418, 429):
             retry_after = self._retry_after_seconds(response)
@@ -452,17 +463,26 @@ class BinancePublicClient:
         def remaining_budget() -> float:
             return max(0.001, deadline - time.monotonic())
 
+        stage = "server_time"
         try:
             async with asyncio.timeout(CANDLE_OPERATION_BUDGET_SECONDS):
                 server_time_ms, server_time_read_at = await self._get_server_time_ms(
                     timeout_seconds=remaining_budget(),
                 )
+                stage = "klines"
                 candles_response = await self._get(
                     "/api/v3/klines",
                     params={"symbol": symbol, "interval": interval, "limit": expected_count},
                     timeout_seconds=remaining_budget(),
                 )
         except (TimeoutError, httpx.TimeoutException) as exc:
+            # DIAG-001: which stage consumed the budget (server time vs klines).
+            record(
+                "CANDLE_FAIL",
+                f"symbol={symbol} interval={interval} stage={stage} "
+                f"elapsed={CANDLE_OPERATION_BUDGET_SECONDS - remaining_budget():.3f}s "
+                f"error={type(exc).__name__}",
+            )
             raise CandleOperationTimeoutError(
                 f"Перевищено загальний бюджет {CANDLE_OPERATION_BUDGET_SECONDS:.1f} с для отримання свічок."
             ) from exc

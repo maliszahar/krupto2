@@ -128,6 +128,7 @@ from .limit_orders import (CANCELLED as LIMIT_CANCELLED, FILLED as LIMIT_FILLED,
 from .protective import ProtectiveError, ProtectiveOrder, ProtectiveStore, new_order, position_risk_usdt
 from .risk import (RiskConfig, RiskError, RiskStore, daily_loss_fraction, drawdown_fraction,
                    evaluate_entry, pearson_correlation)
+from .diag_log import configure_diagnostic_log, loop_lag_monitor, record as diag_record
 from .wallet import (
     SNAPSHOT_NAME_RE,
     PaperTradeResult,
@@ -188,6 +189,12 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     parquet_task = asyncio.create_task(_parquet_auto_refresh_loop())
     # 0.2.71: реєстр інструментів сам підтягує снапшот, коли порожній/старий.
     instruments_task = asyncio.create_task(_instruments_auto_sync_loop())
+    # DIAG-001: журнал діагностики у папці даних + монітор затримок loop.
+    try:
+        configure_diagnostic_log(default_data_dir())
+    except OSError:
+        pass
+    loop_monitor_task = asyncio.create_task(loop_lag_monitor())
     # REC-001 (0.2.15): звірка при старті — після аварійного завершення
     # нові входи лишаються заблокованими, доки вердикт не чистий.
     # 0.2.70: НЕ чекаємо її тут. Холодна звірка синхронно читає обидва
@@ -245,6 +252,11 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         instruments_task.cancel()
         try:
             await instruments_task
+        except asyncio.CancelledError:
+            pass
+        loop_monitor_task.cancel()
+        try:
+            await loop_monitor_task
         except asyncio.CancelledError:
             pass
         if watchdog is not None:
@@ -4560,7 +4572,12 @@ async def _backfill_symbol(store: HistoryStore, symbol: str, interval: str) -> d
             # backfill по одній парі за раз і показує прогрес; разом із
             # паузою між парами це тримає темп нижче вагових лімітів Binance.
             await asyncio.sleep(0.3)
+        _page_started = time.monotonic()
         page = await service.fetch_history_page(symbol, interval, start, 1000)
+        _page_elapsed = time.monotonic() - _page_started
+        if _page_elapsed >= 1.0:
+            # DIAG-001: повільна сторінка добору — видно, скільки триває кожен крок.
+            diag_record("BACKFILL_SLOW_PAGE", f"symbol={symbol} interval={interval} page={_page_index} elapsed={_page_elapsed:.3f}s rows={len(page)}")
         # AUD-06: ще формовану за біржовим годинником свічку не зберігаємо,
         # навіть якщо локальний годинник хоста випереджає біржу.
         page = [c for c in page if int(c["close_time_ms"]) < now_ms]
