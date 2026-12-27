@@ -253,3 +253,40 @@ def test_status_disk_cache_cold_start_without_validation(tmp_path, monkeypatch):
     store3 = PredictionJournalStore(tmp_path)
     assert store3.status()["count"] == 2
     assert validations["count"] == 2
+
+
+def test_append_uses_disk_status_cache_without_rescan(tmp_path, monkeypatch):
+    # DIAG-001g: append після холодного старту бере seq/prev із дискового
+    # кешу (той самий stat) — без перечитування/валідації всього журналу
+    # (раніше кожен append масового прогону сканував журнал цілком).
+    store1 = PredictionJournalStore(tmp_path)
+    first = store1.append(_record())
+    second = store1.append(_record("ETHUSDT"))
+
+    validations = {"count": 0}
+    original_valid = PredictionJournalStore._record_valid
+
+    def counting(record):
+        validations["count"] += 1
+        return original_valid(record)
+
+    monkeypatch.setattr(PredictionJournalStore, "_record_valid", staticmethod(counting))
+    store2 = PredictionJournalStore(tmp_path)  # холодні пам'ятні кеші
+    third = store2.append(_record("SOLUSDT"))
+    assert validations["count"] == 0  # disk cache hit: жодного скану
+    assert third["seq"] == 3
+    assert third["prev_fingerprint"] == second["record_id"]
+    assert store2.status()["count"] == 3
+
+    # Нова сесія так само дописує без скану, ланцюг цілий.
+    store3 = PredictionJournalStore(tmp_path)
+    fourth = store3.append(_record("BNBUSDT"))
+    assert fourth["seq"] == 4
+    assert fourth["prev_fingerprint"] == third["record_id"]
+    assert validations["count"] == 0
+    # І чесна валідація всього журналу (без кешів) сходиться.
+    monkeypatch.undo()
+    store4 = PredictionJournalStore(tmp_path)
+    store4._status_cache_path.unlink(missing_ok=True)
+    assert store4.status()["count"] == 4
+    assert first["seq"] == 1

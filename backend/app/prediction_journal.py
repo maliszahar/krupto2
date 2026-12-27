@@ -365,14 +365,33 @@ class PredictionJournalStore:
             raise PredictionJournalError(
                 f"Запис журналу прогнозів не серіалізується в JSON: {exc}") from exc
         with self._lock:
-            records, invalid = self._read_records()
+            # DIAG-001g: seq/prev/invalid — з дискового статус-кешу того
+            # самого stat (SHA-256 цілісності), коли він є. Раніше КОЖЕН
+            # append перечитував і fingerprint-валідував увесь журнал
+            # арени; понад стелю кешу записів — на кожен append масового
+            # прогону (сотні монет), під локом.
+            pre_stat = self._file_stat_key()
+            records = None
+            disk = self._load_disk_status()
+            if disk is not None:
+                count, invalid, tail = disk
+                prev_id = tail[-1].get("record_id") if tail else ""
+                if count > 0 and not isinstance(prev_id, str):
+                    disk = None  # хвіст без record_id — чесний повний скан
+                else:
+                    records_count = count
+            if disk is None:
+                records, invalid = self._read_records()
+                records_count = len(records)
+                tail = records[-_MAX_STATUS_RECORDS:]
+                prev_id = records[-1]["record_id"] if records else ""
             if invalid:
                 raise PredictionJournalError(
                     f"Журнал прогнозів містить пошкоджені рядки ({invalid}) — "
                     "дописування зупинено, щоб не подовжувати биту історію. "
                     "Надішліть цей текст розробнику.")
-            stored_body["seq"] = len(records) + 1
-            stored_body["prev_fingerprint"] = records[-1]["record_id"] if records else ""
+            stored_body["seq"] = records_count + 1
+            stored_body["prev_fingerprint"] = prev_id
             stored_body["recorded_at"] = datetime.now(timezone.utc).isoformat()
             stored = {**stored_body, "record_id": _fingerprint(stored_body)}
             self._path.parent.mkdir(parents=True, exist_ok=True)
@@ -380,20 +399,30 @@ class PredictionJournalStore:
                 handle.write(_canonical(stored) + "\n")
                 handle.flush()
                 os.fsync(handle.fileno())
-            # DIAG-001: кеш подовжуємо щойно записаним валідним записом
-            # (records вище — чесне свіже читання під цим самим локом);
+            # DIAG-001: кеш подовжуємо щойно записаним валідним записом;
             # понад стелю кеш скидаємо, наступне читання просканує файл.
-            if len(records) <= _JOURNAL_CACHE_MAX:
-                self._cache_records = [*records, stored]
-                self._cache_stat = self._file_stat_key()
-                self._cache_invalid = invalid
-            else:
-                self._cache_records = None
-                self._cache_stat = None
+            # DIAG-001g (дискова гілка): пам'ятний кеш подовжуємо лише
+            # якщо він був валідний для pre-append stat.
+            if records is not None:
+                if len(records) <= _JOURNAL_CACHE_MAX:
+                    self._cache_records = [*records, stored]
+                    self._cache_stat = self._file_stat_key()
+                    self._cache_invalid = invalid
+                else:
+                    self._cache_records = None
+                    self._cache_stat = None
+            elif self._cache_records is not None and self._cache_stat == pre_stat:
+                if len(self._cache_records) + 1 <= _JOURNAL_CACHE_MAX:
+                    self._cache_records.append(stored)
+                    self._cache_stat = self._file_stat_key()
+                    self._cache_invalid = invalid
+                else:
+                    self._cache_records = None
+                    self._cache_stat = None
             # DIAG-001d: дисковий статус-кеш оновлюємо тим самим записом —
             # холодний старт після цього append'у не сканує журнал.
             self._persist_disk_status(
-                len(records) + 1, invalid, [*records, stored][-_MAX_STATUS_RECORDS:])
+                records_count + 1, invalid, (tail + [stored])[-_MAX_STATUS_RECORDS:])
             return stored
 
     def per_symbol_runs(self) -> dict[str, int]:

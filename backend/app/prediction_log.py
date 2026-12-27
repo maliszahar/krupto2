@@ -62,6 +62,13 @@ PREDICTION_LOG_VERSION = "per-bar-predictions-v2"
 # піки сканів) — процес бекенду сягав 14,2 ГБ RAM; стелю знижено до
 # 100 тис., а гарячі шляхи (status/stats/recent) ідуть потоково.
 _RECORDS_CACHE_MAX = 100_000
+# DIAG-001g (27.12): поріг потокового хешування префікса в persist —
+# до цього розміру відсутній інкрементний хешер добудовується одним
+# проходом без парсингу (bounded вартість під локом); на гігантському
+# журналі користувача (2,6 ГБ) це секунди під _lock на перших
+# append/status після рестарту — там сайдкар пишеться без хешу, а
+# точний пін (size+mtime+chain_head) і chain catch-up працюють без нього.
+_PREFIX_HASH_MAX_BYTES = 128 * 1024 * 1024
 MODEL_VERSION = "logistic-stdlib-v1"
 
 
@@ -948,27 +955,36 @@ class PredictionLogStore:
     def _persist_agg_state(self, force: bool = False, hash_prefix: bool = True) -> None:
         """Best-effort sidecar write. Caller holds _lock.
 
-        Троттлінг 2 с: повна серіалізація стану на кожен append при великому
-        pending_index коштує дорого; пропуск запису лише означає, що після
-        аварійного завершення сайдкар покриватиме префікс журналу —
+        Троттлінг 30 с (DIAG-001g, було 2 с): повна серіалізація стану
+        (per_symbol scored_bars — на журналі користувача ~мільйон
+        рядків) коштує секунди під _lock; кожні 2 с під час масового
+        прогону лок був зайнятий саме серіалізацією, і status() чекав
+        за ним до таймауту. Пропуск запису лише означає, що після
+        аварійного завершення сайдкар покриватиме старіший префікс —
         _ensure_agg_state наздожене хвіст інкрементно (DIAG-001)."""
         if self._agg_state is None:
             return
         now = time.monotonic()
-        if not force and now - self._agg_last_persist < 2.0:
+        if not force and now - self._agg_last_persist < 30.0:
             return
         self._agg_last_persist = now
         stat_key = self._file_stat_key()
-        # DIAG-001b: prefix_sha256 береться з живого інкрементного хешера;
-        # відсутній хешер потоково хешується один раз (без парсингу) —
-        # кожен v5-сайдкар несе хеш префікса, тож точний пін і hash
-        # catch-up однаково сильні. Єдиний виняток — chain catch-up
-        # (hash_prefix=False): там повний хеш свідомо відкладено з
-        # критичного шляху першого status(), сайдкар тимчасово без нього.
-        if hash_prefix:
-            prefix_sha256 = self._ensure_prefix_hasher(stat_key[0])
-        elif self._agg_hasher is not None and self._agg_hasher_size == stat_key[0]:
+        # DIAG-001g: prefix_sha256 — з живого інкрементного хешера;
+        # відсутній хешер добудовується потоково ЛИШЕ до порогу
+        # _PREFIX_HASH_MAX_BYTES. Раніше перший persist після рестарту
+        # хешував увесь журнал під локом (2,6 ГБ користувача — секунди
+        # саме на шляху перших append/status). Сайдкар без хешу
+        # однаково проходить точний пін (size+mtime+chain_head,
+        # гілка RA-16) і chain catch-up; hash catch-up лишається
+        # доступним, коли хешер живий (після скану/верифікації в сесії).
+        if hash_prefix and self._agg_hasher is not None \
+                and self._agg_hasher_size == stat_key[0]:
             prefix_sha256 = self._agg_hasher.hexdigest()
+        elif hash_prefix and 0 <= stat_key[0] <= _PREFIX_HASH_MAX_BYTES:
+            # Малий журнал: добудувати хешер одним потоковим проходом
+            # (інваріант DIAG-001 «кожен v5-сайдкар несе хеш префікса»
+            # зберігається, де вартість обмежена).
+            prefix_sha256 = self._ensure_prefix_hasher(stat_key[0])
         else:
             prefix_sha256 = None
         payload = self._agg_state_to_payload(self._agg_state, stat_key, prefix_sha256)
@@ -1828,19 +1844,31 @@ class PredictionLogStore:
         (раніше кожна зміна stat на великому журналі тримала всі
         dict-записи в RAM).
         """
+        # DIAG-001g: потоковий прохід НЕ тримає _lock (на журналі 2,6 ГБ
+        # це десятки секунд — status()/append чекали за ним до таймаутів).
+        # Знімок append-only файлу: конкурентний append під час проходу
+        # робить результат старшим на один батч; кешування за stat у
+        # recent_predictions такий результат не затвердить.
         with self._lock:
             stat_key = self._file_stat_key()
             if self._cache_valid and self._records_cache is not None \
                     and self._cache_stat == stat_key:
-                return self._recent_from_list(
-                    list(self._records_cache), self._cache_invalid, limit)
-            return self._recent_streaming(limit)
+                records = list(self._records_cache)
+                invalid = self._cache_invalid
+            else:
+                records = None
+                invalid = 0
+        if records is not None:
+            return self._recent_from_list(records, invalid, limit)
+        return self._recent_streaming(limit)
 
     def _recent_streaming(self, limit: int = 100) -> dict:
         """Той самий результат, що _recent_from_list, але одним
         потоковим проходом: dict'и записів не утримуються — лише
         мінімальні кортежі полів предиктів і (actual, correct) резолюцій.
-        Caller holds _lock (узгоджений знімок, як у _read_records)."""
+        Без _lock (DIAG-001g): append-only журнал безпечно читати
+        конкурентно; частковий останній рядок під час запису батчу
+        порахується invalid у цьому знімку і не закешується."""
         resolutions: dict[str, tuple] = {}
         # (position, record_id, symbol, interval, horizon_bars, bar_index,
         #  bar_open_time_ms, predicted_direction, prob, pred_ret, act_ret,
