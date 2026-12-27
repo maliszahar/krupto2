@@ -934,6 +934,41 @@ export type LabRaceReport = {
   leaders: { total: string | null; day: string | null; week: string | null; month: string | null };
   combo_votes: LabComboVotes | null;
 };
+// SIG-001 (0.2.66): обʼєднаний сигнал по монетах (шанс угору зараз).
+export type TopSignalModel = {
+  strategy: string;
+  prob_up: number | null;
+  weight: number;
+  direction: string | null;
+};
+export type TopSignalCoin = {
+  symbol: string;
+  combined_prob_up: number | null;
+  agreement_up_pct: number | null;
+  signal_label: string;
+  direction: string;
+  score: number;
+  models: TopSignalModel[];
+  regression: { predicted_return_pct: number; direction: string; weight: number } | null;
+  bar_index: number;
+  bar_open_time_ms: number | null;
+  horizon_bars: number;
+  train_rows: number;
+  bars: number;
+};
+export type TopSignalsReport = {
+  mode: string;
+  signals_version?: string;
+  interval: string;
+  horizon_bars: number;
+  weights_basis: string;
+  weights: Record<string, number>;
+  coins: TopSignalCoin[];
+  skipped: { symbol: string; reason: string }[];
+  considered: number;
+  candidates_total: number;
+  note?: string;
+};
 export type BaselineReport = {
   mode?: string;
   folds_count?: number;
@@ -1167,6 +1202,8 @@ export const api = {
         ...(barriers?.takeProfitPct !== undefined ? {backtest_take_profit_pct: barriers.takeProfitPct} : {})}),
   labRace: (symbol:string, interval:string, budgetUsdt=10000, horizon=5) =>
     post<LabRaceReport>('/api/lab/race', {symbol, interval, budget_usdt: budgetUsdt, horizon}),
+  topSignals: (interval:string, limit=8) =>
+    post<TopSignalsReport>('/api/signals/top', {interval, limit}),
   historyParquetExport: (symbol:string, interval:string) =>
     post<HistoryParquetExportResult>('/api/history/parquet', {symbol, interval}),
 };

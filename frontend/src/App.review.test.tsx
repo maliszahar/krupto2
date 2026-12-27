@@ -47,6 +47,7 @@ vi.mock('./lib/api', async importOriginal => {
       historyBacktest: vi.fn(),
       historyBacktestModel: vi.fn(),
       labRace: vi.fn(),
+      topSignals: vi.fn(),
       walletStatus: vi.fn(),
       walletSell: vi.fn(),
       walletLimitOrders: vi.fn(),
@@ -971,8 +972,8 @@ describe('0.1.62 topbar cleanup, sidebar settings/logs, auto dataset rebuild', (
     await act(async () => { logsButton.click(); });
     const area = container.querySelector<HTMLTextAreaElement>('.logs-text')!;
     expect(area).toBeTruthy();
-    expect(area.value).toContain('Версія: 0.2.65');
-    expect(container.querySelector('footer.footer')?.textContent).toContain('0.2.65'); // футер без застарілої 0.1.47
+    expect(area.value).toContain('Версія: 0.2.66');
+    expect(container.querySelector('footer.footer')?.textContent).toContain('0.2.66'); // футер без застарілої 0.1.47
     expect(area.value).toContain('Самоперевірка:');
     const copyButton = [...container.querySelectorAll<HTMLButtonElement>('button')]
       .find(button => button.textContent?.includes('Копіювати діагностику'))!;
@@ -2114,6 +2115,58 @@ describe('0.2.64 competition lab (LAB-001 virtual-money race)', () => {
     expect(container.textContent).toContain('Лідери: загалом — COMBO (голосування)');
     expect(container.textContent).toContain('підсумок — вниз');
     expect(container.textContent).toContain('справжній гаманець не задіяно');
+  });
+});
+
+describe('0.2.66 combined top signals (SIG-001)', () => {
+  it('fetches the top list and renders combined chance, label and per-model votes', async () => {
+    localStorage.setItem('crypto-ai-scalper.workspace.v1', JSON.stringify({
+      symbol: 'BTCUSDT', interval: '1m', sidebarOpen: true, page: 'Стан системи',
+    }));
+    mockedApi.historyDatasetStatus.mockResolvedValue({
+      datasets: [{dataset_id: 'abc', interval: '1m', as_of_ms: null, built_at: '2026-12-21T10:00:00Z', status: 'OK', series_count: 5, ok_count: 5, degraded_count: 0, invalid_count: 0, error_count: 0, total_rows: 10000, total_missing_steps: 0, total_feature_rows: 9900}],
+      count: 1,
+    } as never);
+    const coin = (symbol: string, prob: number, label: string, direction: string, agree: number) => ({
+      symbol, combined_prob_up: prob, agreement_up_pct: agree, signal_label: label,
+      direction, score: prob - 0.5, bar_index: 999, bar_open_time_ms: 1700053640000,
+      horizon_bars: 5, train_rows: 900, bars: 1200,
+      models: [
+        {strategy: 'logistic', prob_up: 0.8, weight: 8.0, direction: 'UP'},
+        {strategy: 'forest', prob_up: 0.4, weight: 2.0, direction: 'DOWN'},
+        {strategy: 'book_agent', prob_up: 0.71, weight: 11.0, direction: 'UP'},
+      ],
+      regression: {predicted_return_pct: 0.25, direction: 'UP', weight: 3.0},
+    });
+    mockedApi.topSignals.mockResolvedValue({
+      mode: 'top_signals', signals_version: 'signals-stdlib-v1', interval: '1m',
+      horizon_bars: 5, weights_basis: 'arena_accuracy',
+      weights: {logistic: 8.0, forest: 2.0, knn: 0, boosting: 0, book_agent: 11.0, multi_1m5m: 0, regression: 3.0},
+      coins: [coin('BTCUSDT', 0.72, 'Сильний угору', 'up', 90),
+              coin('ETHUSDT', 0.51, 'Суперечка моделей', 'flat', 50)],
+      skipped: [{symbol: 'SOLUSDT', reason: 'мало історії: 40 свічок (треба ≥ 300)'}],
+      considered: 3, candidates_total: 24,
+      note: 'Це довідка за минулими свічами, не фінансова порада.',
+    } as never);
+    await renderApp();
+    const select = container.querySelector<HTMLSelectElement>('select[aria-label="Кількість монет у топі сигналів"]')!;
+    expect(select).not.toBeNull();
+    const setter = Object.getOwnPropertyDescriptor(
+      window.HTMLSelectElement.prototype, 'value')?.set!;
+    setter.call(select, '5');
+    select.dispatchEvent(new Event('change', {bubbles: true}));
+    const button = [...container.querySelectorAll<HTMLButtonElement>('button')]
+      .find(candidate => candidate.textContent?.includes('Топ монет'))!;
+    expect(button).toBeTruthy();
+    await act(async () => { button.click(); });
+    expect(mockedApi.topSignals).toHaveBeenCalledWith('1m', 5);
+    expect(container.textContent).toContain('BTCUSDT');
+    expect(container.textContent).toContain('72%');
+    expect(container.textContent).toContain('Сильний угору');
+    expect(container.textContent).toContain('Суперечка моделей');
+    expect(container.textContent).toContain('Genri 80%');
+    expect(container.textContent).toContain('Krok');
+    expect(container.textContent).toContain('SOLUSDT');
   });
 });
 

@@ -57,6 +57,7 @@ from .baselines import (BaselineError, evaluate_parquet, evaluate_parquet_horizo
                         evaluate_parquet_per_bar,
                         evaluate_parquet_triple_barrier, evaluate_parquet_triple_barrier_model)
 from .lab import LabError, evaluate_parquet_lab_race
+from .signals import SignalsError, scan_top_signals
 from .labels import LabelError
 from .prediction_journal import (
     PredictionJournalError,
@@ -237,7 +238,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         await service.client.close()
 
 
-app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.2.65", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.2.66", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
 logger = logging.getLogger(__name__)
 
@@ -3790,6 +3791,11 @@ async def _exchange_now_ms() -> int:
         return int(datetime.now(timezone.utc).timestamp() * 1000)
 
 
+class TopSignalsRequest(BaseModel):
+    interval: str
+    limit: int = 8
+
+
 class LabRaceRequest(BaseModel):
     symbol: str
     interval: str
@@ -4248,6 +4254,50 @@ async def lab_race(payload: LabRaceRequest):
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except ParquetError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@app.post("/api/signals/top")
+async def signals_top(payload: TopSignalsRequest):
+    """SIG-001 (0.2.66): обʼєднаний сигнал по топ-монетах «на цю хвилину».
+
+    Кандидати — найбільші за 24h обсягом USDT-пари Binance (кеш універсу);
+    кожна монета з достатньою історією в локальному сховищі отримує один
+    зважений шанс угору від моделей арени (ваги — доведена точність із
+    журналу) плюс міру згоди моделей. Без історії монета не вигадується.
+    """
+    interval = payload.interval.strip()
+    if interval not in HISTORY_INTERVALS_MS:
+        raise HTTPException(
+            status_code=422,
+            detail="Інтервал історії підтримується лише 1m, 3m, 5m, 15m або 1h (Stage 07 крок 1).",
+        )
+    limit = payload.limit
+    if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 25:
+        raise HTTPException(status_code=422, detail="Ліміт топу має бути цілим від 1 до 25 монет.")
+    _enforce_ram_guard()
+    try:
+        tickers_payload = await service.universe_tickers()
+        tickers = tickers_payload.get("tickers") or {}
+        def _volume(item):
+            try:
+                return float(item.get("quote_volume_24h") or 0)
+            except (TypeError, ValueError):
+                return 0.0
+        candidates = [
+            symbol for symbol, _info in sorted(
+                tickers.items(), key=lambda pair: (-_volume(pair[1]), pair[0]))
+        ][:limit * 3]
+    except Exception:
+        candidates = list(SYMBOLS)
+    if not candidates:
+        candidates = list(SYMBOLS)
+    per_model = _get_prediction_log().per_model_stats()
+    try:
+        return await asyncio.to_thread(
+            _run_heavy, scan_top_signals, _get_history_store(), interval,
+            candidates, per_model, limit)
+    except SignalsError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @app.post("/api/history/per-bar-all")
