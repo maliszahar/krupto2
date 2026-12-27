@@ -70,7 +70,7 @@ def test_split_is_chronological_with_embargo():
         == report["labeled_rows"]
     assert report["train_rows"] > 0 and report["test_rows"] > 0
     assert set(report["strategies"]) == {
-        "always_up", "majority", "momentum", "mean_reversion", "rsi_rule", "logistic", "forest", "boosting"}
+        "always_up", "majority", "momentum", "mean_reversion", "rsi_rule", "logistic", "forest", "boosting", "book_agent"}
 
 
 def test_flat_forward_returns_are_excluded_and_counted():
@@ -240,7 +240,7 @@ def test_horizon_comparison_summarizes_each_horizon():
     assert report["horizons"] == [1, 5, 15]
     assert [item["horizon_bars"] for item in report["comparisons"]] == [1, 5, 15]
     first = report["comparisons"][0]
-    assert set(first["strategies"]) == {"always_up", "momentum", "logistic", "forest", "boosting"}
+    assert set(first["strategies"]) == {"always_up", "momentum", "logistic", "forest", "boosting", "book_agent"}
     assert first["strategies"]["always_up"]["accuracy_pct"] == 100.0
     assert first["strategies"]["momentum"]["accuracy_pct"] == 100.0
     assert first["strategies"]["logistic"]["scored"] > 0

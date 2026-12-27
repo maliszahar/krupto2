@@ -71,6 +71,10 @@ from .boosting import MODEL_VERSION as BOOSTING_MODEL_VERSION
 from .boosting import predict as _boosting_predict
 from .boosting import predict_proba as _boosting_proba
 from .boosting import train_boosting
+from .agent7 import (
+    BOOK_AGENT_MODEL_VERSION, book_feature_maps, expert_signal_maps,
+    predict_book_agent_proba, train_book_agent,
+)
 from .knn import MODEL_VERSION as KNN_MODEL_VERSION
 from .knn import predict_proba as _knn_proba
 from .knn import train_knn
@@ -88,9 +92,9 @@ from .labels import (
 )
 from .parquet_store import ParquetError, ParquetStore, pylist_columns
 
-STRATEGIES = ("always_up", "majority", "momentum", "mean_reversion", "rsi_rule", "logistic", "forest", "boosting")
+STRATEGIES = ("always_up", "majority", "momentum", "mean_reversion", "rsi_rule", "logistic", "forest", "boosting", "book_agent")
 HORIZON_COMPARISON_HORIZONS = (1, 5, 15, 30)
-HORIZON_COMPARISON_STRATEGIES = ("always_up", "momentum", "logistic", "forest", "boosting")
+HORIZON_COMPARISON_STRATEGIES = ("always_up", "momentum", "logistic", "forest", "boosting", "book_agent")
 _MIN_LABELED = 60
 _MIN_FOLD_TEST = 10
 _MAX_FOLDS = 12
@@ -211,7 +215,7 @@ def _regime_report(regime_pairs: dict, missing: dict) -> dict:
     return report
 
 
-def _fold_pairs(train: list, test: list, majority: int):
+def _fold_pairs(train: list, test: list, majority: int, agent7_ctx=None):
     """Score every strategy on one held-out block + per-model probability terms.
 
     Returns (pairs, prob_data, regime_pairs, missing_regimes): prob_data
@@ -226,8 +230,16 @@ def _fold_pairs(train: list, test: list, majority: int):
     model = train_logistic([(feats, actual) for _i, feats, actual in train])
     forest = train_forest([(feats, actual) for _i, feats, actual in train])
     boosting = train_boosting([(feats, actual) for _i, feats, actual in train])
+    # AI7 (0.2.65): книжкові ознаки + голос лідера гонки з тренування.
+    book_agent = None
+    book_agent_leader = None
+    book_maps_param: dict = {}
+    experts_param: dict = {}
+    if agent7_ctx is not None:
+        book_maps_param, experts_param = agent7_ctx
+        book_agent, book_agent_leader = train_book_agent(train, book_maps_param, experts_param)
     prob_data: dict[str, tuple[list, list]] = {
-        "logistic": ([], []), "forest": ([], []), "boosting": ([], []),
+        "logistic": ([], []), "forest": ([], []), "boosting": ([], []), "book_agent": ([], []),
     }
     for _i, feats, actual in test:
         trend = _trend_regime(feats)
@@ -243,6 +255,13 @@ def _fold_pairs(train: list, test: list, majority: int):
                 predicted = _forest_predict(forest, feats)
             elif name == "boosting":
                 predicted = _boosting_predict(boosting, feats)
+            elif name == "book_agent":
+                if book_agent is None:
+                    predicted = None
+                else:
+                    prob = predict_book_agent_proba(
+                        book_agent, feats, _i, book_maps_param, experts_param, book_agent_leader)
+                    predicted = None if prob is None else (1 if prob >= 0.5 else -1)
             else:
                 predicted = _predict(name, feats, majority)
             if predicted is not None:
@@ -261,6 +280,12 @@ def _fold_pairs(train: list, test: list, majority: int):
             if prob is not None:
                 prob_data[name][0].append((prob - (1.0 if actual == 1 else 0.0)) ** 2)
                 prob_data[name][1].append((prob, actual))
+        if book_agent is not None:
+            prob = predict_book_agent_proba(
+                book_agent, feats, _i, book_maps_param, experts_param, book_agent_leader)
+            if prob is not None:
+                prob_data["book_agent"][0].append((prob - (1.0 if actual == 1 else 0.0)) ** 2)
+                prob_data["book_agent"][1].append((prob, actual))
     return pairs, prob_data, regime_pairs, missing_regimes
 
 
@@ -440,6 +465,8 @@ def evaluate_columns(columns: dict, *, horizon: int = 5, test_fraction: float = 
         raise BaselineError("Частка тестової частини має бути між 0.05 і 0.9.")
 
     labeled, excluded_flat, excluded_gap_rows, n = _build_labeled(columns, horizon, step_ms)
+    # AI7 (0.2.65): причинні книжкові ознаки й експерти гонки за серією.
+    agent7_ctx = (book_feature_maps(columns), expert_signal_maps(columns, labeled))
 
     if folds == 0:
         split = int(len(labeled) * (1 - test_fraction))
@@ -448,7 +475,7 @@ def evaluate_columns(columns: dict, *, horizon: int = 5, test_fraction: float = 
         if not train or not test:
             raise BaselineError("Не вдалося сформувати навчальну/тестову частини без перетину в часі.")
         majority = _majority(train)
-        pairs, prob_data, regime_pairs, missing_regimes = _fold_pairs(train, test, majority)
+        pairs, prob_data, regime_pairs, missing_regimes = _fold_pairs(train, test, majority, agent7_ctx)
         strategies = {}
         for name in STRATEGIES:
             metrics = _metrics(pairs[name])
@@ -494,7 +521,7 @@ def evaluate_columns(columns: dict, *, horizon: int = 5, test_fraction: float = 
     pooled_regime_pairs = _empty_regime_pairs()
     pooled_missing_regimes = {"trend": 0, "volatility": 0}
     pooled_prob_data: dict[str, tuple[list, list]] = {
-        "logistic": ([], []), "forest": ([], []), "boosting": ([], []),
+        "logistic": ([], []), "forest": ([], []), "boosting": ([], []), "book_agent": ([], []),
     }
     fold_reports: list[dict] = []
     cursor = initial
@@ -505,7 +532,7 @@ def evaluate_columns(columns: dict, *, horizon: int = 5, test_fraction: float = 
         test = labeled[cursor:cursor + size]
         train = labeled[:cursor - horizon]
         majority = _majority(train)
-        pairs, prob_data, regime_pairs, missing_regimes = _fold_pairs(train, test, majority)
+        pairs, prob_data, regime_pairs, missing_regimes = _fold_pairs(train, test, majority, agent7_ctx)
         for name in STRATEGIES:
             pooled[name].extend(pairs[name])
         for dimension in ("trend", "volatility"):
@@ -856,7 +883,7 @@ def evaluate_columns_per_bar(columns: dict, *, horizon: int = 5, test_fraction: 
         # а не години). Очікувані бари — ті самі, де ознаки придатні.
         expected = [index for index, feats, _actual in test
                     if _usable_features(feats) is not None]
-        strategies = ("logistic", "forest", "knn", "regression")
+        strategies = ("logistic", "forest", "knn", "regression", "book_agent")
         open_times = columns.get("open_time_ms") or []
 
         def _already_recorded(bar_index: int, strategy_name: str) -> bool:
@@ -924,6 +951,11 @@ def evaluate_columns_per_bar(columns: dict, *, horizon: int = 5, test_fraction: 
         (feats, pct) for _i, feats, _a in train
         if (pct := _actual_return_pct(_i)) is not None
     ]
+    # AI7 (0.2.65): книжкові ознаки + голос лідера гонки, обраного на тренуванні.
+    agent7_book_maps = book_feature_maps(columns)
+    agent7_experts = expert_signal_maps(columns, labeled)
+    book_agent_model, book_agent_leader = train_book_agent(
+        train, agent7_book_maps, agent7_experts)
     regression_model = train_ridge(regression_train_rows)
     # AI5 (0.2.36): та сама тренувальна частина, ширші ознаки 1m+5m.
     multi_logistic_model = None
@@ -945,6 +977,7 @@ def evaluate_columns_per_bar(columns: dict, *, horizon: int = 5, test_fraction: 
     skipped = 0
     recorded_by_model: dict[str, int] = {name: 0 for name, _v, _f, _m in specs}
     recorded_by_model["regression"] = 0
+    recorded_by_model["book_agent"] = 0
     if helper_columns is not None:
         recorded_by_model[MULTI_STRATEGY] = 0
     multi_scored = 0
@@ -982,6 +1015,22 @@ def evaluate_columns_per_bar(columns: dict, *, horizon: int = 5, test_fraction: 
                 "predicted_direction": "UP" if predicted_up else "DOWN",
                 "actual_direction": "UP" if actual == 1 else "DOWN",
                 "correct": is_correct,
+            })
+        # AI7 (0.2.65): розширені ознаки — книга + лідер гонки з тренування.
+        book_prob = predict_book_agent_proba(
+            book_agent_model, feats, index, agent7_book_maps, agent7_experts, book_agent_leader)
+        if book_prob is not None:
+            book_up = book_prob >= 0.5
+            recorded_by_model["book_agent"] += 1
+            predictions.append({
+                "strategy": "book_agent",
+                "model_version": BOOK_AGENT_MODEL_VERSION,
+                "bar_index": index,
+                "bar_open_time_ms": open_time,
+                "predicted_probability_up": round(book_prob, 6),
+                "predicted_direction": "UP" if book_up else "DOWN",
+                "actual_direction": "UP" if actual == 1 else "DOWN",
+                "correct": book_up == (actual == 1),
             })
         # AI4: очікуваний рух у % (зі знаком). Напрям — знак прогнозу;
         # ймовірності тут немає і вона не вигадується.
@@ -1041,7 +1090,7 @@ def evaluate_columns_per_bar(columns: dict, *, horizon: int = 5, test_fraction: 
     return {
         "mode": "per_bar_predictions",
         "strategy": "logistic",
-        "models": ([name for name, _v, _f, _m in specs] + ["regression"]
+        "models": ([name for name, _v, _f, _m in specs] + ["book_agent", "regression"]
                    + ([MULTI_STRATEGY] if helper_columns is not None else [])),
         "regression": _regression_summary(regression_pairs, regression_correct),
         "multi": ({**_regression_summary(multi_ret_pairs, multi_correct),

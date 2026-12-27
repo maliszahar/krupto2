@@ -971,8 +971,8 @@ describe('0.1.62 topbar cleanup, sidebar settings/logs, auto dataset rebuild', (
     await act(async () => { logsButton.click(); });
     const area = container.querySelector<HTMLTextAreaElement>('.logs-text')!;
     expect(area).toBeTruthy();
-    expect(area.value).toContain('Версія: 0.2.64');
-    expect(container.querySelector('footer.footer')?.textContent).toContain('0.2.64'); // футер без застарілої 0.1.47
+    expect(area.value).toContain('Версія: 0.2.65');
+    expect(container.querySelector('footer.footer')?.textContent).toContain('0.2.65'); // футер без застарілої 0.1.47
     expect(area.value).toContain('Самоперевірка:');
     const copyButton = [...container.querySelectorAll<HTMLButtonElement>('button')]
       .find(button => button.textContent?.includes('Копіювати діагностику'))!;
@@ -2251,6 +2251,9 @@ describe('0.1.106 forecasts page (PRED-002 list)', () => {
         {strategy: 'boosting', model_version: 'boosting-stdlib-v1', predictions: 258,
          resolved: 258, scored: 258, correct: 213, pending: 0, coins: 1,
          accuracy_pct: 82.5, accuracy_ci95: [77.3, 86.7], brier: 0.135, log_loss: 0.44},
+        {strategy: 'book_agent', model_version: 'book-agent-stdlib-v1', predictions: 258,
+         resolved: 258, scored: 258, correct: 200, pending: 0, coins: 1,
+         accuracy_pct: 77.5, accuracy_ci95: [72.0, 82.5], brier: 0.16, log_loss: 0.48},
       ],
     } as never);
     await renderApp();
@@ -2262,11 +2265,15 @@ describe('0.1.106 forecasts page (PRED-002 list)', () => {
     expect(container.textContent).toContain('AI4 · Krok (відстань %)');
     expect(container.textContent).toContain('AI5 · Bliz (1m+5m спільна)');
     expect(container.textContent).toContain('AI6 · Hrom (boosting)');
+    expect(container.textContent).toContain('AI7 · Knyha (книга+лідер)');
     // 0.2.63: імʼя моделі тримаєш мишкою 3 с — зʼявляється короткий опис (has-tooltip).
     const genriTip = [...container.querySelectorAll('[data-tooltip]')].find(el => (el.getAttribute('data-tooltip') ?? '').includes('Genri (AI1)'));
     expect(genriTip?.getAttribute('data-tooltip') ?? '').toContain('лінійна модель');
     const hromTip = [...container.querySelectorAll('[data-tooltip]')].find(el => (el.getAttribute('data-tooltip') ?? '').includes('Hrom (AI6)'));
     expect(hromTip?.getAttribute('data-tooltip') ?? '').toContain('60 раундів');
+    // 0.2.65: AI7 Knyha — книжкові ознаки + лідер гонки.
+    const knyhaTip = [...container.querySelectorAll('[data-tooltip]')].find(el => (el.getAttribute('data-tooltip') ?? '').includes('Knyha (AI7)'));
+    expect(knyhaTip?.getAttribute('data-tooltip') ?? '').toContain('книжкових сигналах');
     expect(container.textContent).toContain('0.31%');
     expect(container.textContent).toContain('ПОМИЛКА ВІДСТАНІ');
     expect(container.textContent).toContain('0.42%');

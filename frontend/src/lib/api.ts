@@ -912,6 +912,7 @@ export type LabComboVotes = {
   logistic: number;
   forest: number;
   boosting: number;
+  book_agent?: number;
   combo: number;
   bar_index: number;
   open_time_ms: number | null;

@@ -253,12 +253,12 @@ def test_per_bar_predictions_are_recorded_and_journaled(baselines_client):
     assert body["strategy"] == "logistic"
     assert body["scored"] > 0
     # AI-арена (0.1.110 + AI4 у 0.2.34): запис кожної моделі на тих самих барах.
-    assert body["models"] == ["logistic", "forest", "knn", "boosting", "regression"]
+    assert body["models"] == ["logistic", "forest", "knn", "boosting", "book_agent", "regression"]
     assert body["recorded_by_model"] == {
         "logistic": body["scored"], "forest": body["scored"],
         "knn": body["scored"], "boosting": body["scored"],
-        "regression": body["scored"]}
-    assert body["predictions_recorded"] == 5 * body["scored"]
+        "book_agent": body["scored"], "regression": body["scored"]}
+    assert body["predictions_recorded"] == 6 * body["scored"]
     # AI4: відсоток ходу замість імовірності — свій підсумок у звіті.
     assert body["regression"]["scored"] == body["scored"]
     assert body["regression"]["accuracy_pct"] == 100.0  # суцільно висхідний ряд
@@ -270,13 +270,13 @@ def test_per_bar_predictions_are_recorded_and_journaled(baselines_client):
     journal = status.json()
     record = journal["records"][0]
     assert record["kind"] == "per_bar_predictions"
-    assert record["predictions_recorded"] == 5 * body["scored"]
+    assert record["predictions_recorded"] == 6 * body["scored"]
     assert record["recorded_by_model"]["knn"] == body["scored"]
     assert record["recorded_by_model"]["boosting"] == body["scored"]
     assert record["recorded_by_model"]["regression"] == body["scored"]
     assert record["regression"]["mae_return_pct"] == body["regression"]["mae_return_pct"]
     assert record["correct"] == body["correct"]
-    assert journal["prediction_log"] == {"count": 5 * body["scored"], "pending": 0, "invalid_lines": 0}
+    assert journal["prediction_log"] == {"count": 6 * body["scored"], "pending": 0, "invalid_lines": 0}
 
 
 def test_per_bar_predictions_rerun_is_deduped(baselines_client):
@@ -324,7 +324,7 @@ def test_per_bar_bulk_all_completes_and_rerun_skips_done(baselines_client):
         ("GET", "/api/predictions/arena", {"headers": AUTH})])
     assert arena.status_code == 200, arena.text
     by_strategy = {row["strategy"]: row for row in arena.json()["models"]}
-    assert set(by_strategy) == {"logistic", "forest", "knn", "boosting", "regression"}
+    assert set(by_strategy) == {"logistic", "forest", "knn", "boosting", "book_agent", "regression"}
     assert by_strategy["regression"]["coins"] == 1
     assert by_strategy["regression"]["mae_return_pct"] is not None
 

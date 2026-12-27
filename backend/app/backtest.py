@@ -38,6 +38,9 @@ from .forest import predict_proba as forest_predict_proba
 from .forest import train_forest
 from .boosting import predict_proba as boosting_predict_proba
 from .boosting import train_boosting
+from .agent7 import (
+    book_feature_maps, expert_signal_maps, predict_book_agent_proba, train_book_agent,
+)
 from .history import INTERVALS_MS
 from .fee_engine import FeePolicy
 from .logreg import predict_proba, train_logistic
@@ -48,10 +51,11 @@ DEFAULT_FEE_RATE = 0.001  # 0.1% за бік — ті самі параметр�
 DEFAULT_INITIAL_CASH = 10_000.0
 MIN_SIGNAL_BARS = 60
 RULE_STRATEGIES = ("momentum", "mean_reversion", "rsi_rule")
-MODEL_KINDS = ("logistic", "forest", "boosting")
+MODEL_KINDS = ("logistic", "forest", "boosting", "book_agent")
 MODEL_STRATEGY = "logistic_walkforward"
 FOREST_MODEL_STRATEGY = "forest_walkforward"
 BOOSTING_MODEL_STRATEGY = "boosting_walkforward"
+BOOK_AGENT_MODEL_STRATEGY = "book_agent_walkforward"
 DEFAULT_RETRAIN_EVERY = 100
 # RA-20 (0.2.51): симуляція рахує у float64 (Parquet-ціни — float64), тоді
 # як paper-гаманець веде Decimal-еталони. Всередині застосунку rerun
@@ -275,6 +279,11 @@ def backtest_model_columns(columns: dict, *, horizon: int = 5,
             f"Замало розмічених рядків для walk-forward бектесту ({total}); "
             f"початкове тренування після ембарго має бути ≥ {MIN_SIGNAL_BARS}, "
             "тестова частина — ≥ 20 рядків.")
+    # AI7 (0.2.65): книжкові карти й експерти гонки — раз на серію;
+    # лідер переобирається на кожному перетренуванні лише за тренуванням.
+    agent7_ctx = None
+    if model_kind == "book_agent":
+        agent7_ctx = (book_feature_maps(columns), expert_signal_maps(columns, labeled))
     want_long: dict[int, bool] = {}
     retrains = 0
     cursor = initial
@@ -288,12 +297,21 @@ def backtest_model_columns(columns: dict, *, horizon: int = 5,
         elif model_kind == "boosting":
             model = train_boosting(train_rows)
             predict = boosting_predict_proba
+        elif model_kind == "book_agent":
+            assert agent7_ctx is not None
+            model, book_leader = train_book_agent(train, agent7_ctx[0], agent7_ctx[1])
+            predict = None  # AI7 передбачає збагаченими ознаками нижче
         else:
             model = train_logistic(train_rows)
             predict = predict_proba
         retrains += 1
         for index, feats, _actual in labeled[cursor:block_end]:
-            prob = predict(model, feats)
+            if predict is None:
+                assert agent7_ctx is not None
+                prob = predict_book_agent_proba(
+                    model, feats, index, agent7_ctx[0], agent7_ctx[1], book_leader)
+            else:
+                prob = predict(model, feats)
             if prob is None:
                 continue
             want_long[index] = prob >= 0.5
@@ -308,6 +326,7 @@ def backtest_model_columns(columns: dict, *, horizon: int = 5,
         "mode": "backtest",
         "strategy": (FOREST_MODEL_STRATEGY if model_kind == "forest"
                       else BOOSTING_MODEL_STRATEGY if model_kind == "boosting"
+                      else BOOK_AGENT_MODEL_STRATEGY if model_kind == "book_agent"
                       else MODEL_STRATEGY),
         "backtest_version": BACKTEST_VERSION,
         "arithmetic": "decimal",

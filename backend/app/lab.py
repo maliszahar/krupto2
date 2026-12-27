@@ -1,7 +1,8 @@
 """Лабораторія змагань режимів на віртуальних коштах (LAB-001).
 
 Усі режими — книжкові правила (`book_rules`), класичні правила напряму
-та ML-моделі (Genri/Orest/Hrom), а також COMBO (голосування всіх
+та ML-моделі (Genri/Orest/Hrom), AI7 «Knyha» (книжкові ознаки + лідер гонки),
+а також COMBO (голосування всіх
 джерел) — торгують ОДНОЧАСНО на однаковому віртуальному бюджеті через
 спільне Decimal-ядро simulation-v1, кожен на своєму ізольованому
 in-memory портфелі. Справжній гаманець лабораторія не чіпає ніколи:
@@ -32,6 +33,9 @@ from .forest import train_forest
 from .history import INTERVALS_MS
 from .logreg import predict_proba as _logreg_proba
 from .logreg import train_logistic
+from .agent7 import (
+    book_feature_maps, expert_signal_maps, predict_book_agent_proba, train_book_agent,
+)
 from .parquet_store import ParquetStore
 from .simulation import Bar, InMemoryVenue, run_simulation
 
@@ -41,7 +45,7 @@ RULE_MODES = ("momentum", "mean_reversion", "rsi_rule")
 BOOK_MODES = ("sr_bounce", "candle_pattern", "volume_breakout", "whale_flow")
 ML_MODES = ("logistic", "forest", "boosting")
 MODES = (
-    "combo", "logistic", "forest", "boosting",
+    "combo", "logistic", "forest", "boosting", "book_agent",
     "momentum", "mean_reversion", "rsi_rule",
     "sr_bounce", "candle_pattern", "volume_breakout", "whale_flow",
     "always_up",
@@ -87,6 +91,28 @@ def _ml_probabilities(labeled, train_fn, proba_fn, horizon, retrain_every):
             next_retrain = pos + retrain_every
         index, feats, _actual = labeled[pos]
         probs[index] = proba_fn(model, feats)
+    return probs
+
+
+def _book_agent_probabilities(labeled, book_maps, experts, horizon, retrain_every):
+    """AI7 (0.2.65): як _ml_probabilities, але лідер гонки переобирається
+    на кожному перетренуванні лише за тренувальним вікном."""
+    total = len(labeled)
+    initial = total // 2
+    probs: dict[int, float | None] = {}
+    if initial - horizon < 40:
+        return probs
+    model = None
+    leader = None
+    next_retrain = initial
+    for pos in range(initial, total):
+        if model is None or pos >= next_retrain:
+            model, leader = train_book_agent(
+                labeled[:pos - horizon], book_maps, experts)
+            next_retrain = pos + retrain_every
+        index, feats, _actual = labeled[pos]
+        probs[index] = predict_book_agent_proba(
+            model, feats, index, book_maps, experts, leader)
     return probs
 
 
@@ -216,6 +242,17 @@ def race_lab_columns(columns: dict, *, budget_usdt: float = _DEFAULT_BUDGET,
             for index, _f, _a in labeled
         }
 
+    # AI7 (0.2.65): окрема гонка; у голосуванні COMBO не бере участі
+    # (його голос — лише довідкова інформація в combo_votes).
+    agent7_book_maps = book_feature_maps(columns)
+    agent7_experts = expert_signal_maps(columns, labeled)
+    book_probs = _book_agent_probabilities(
+        labeled, agent7_book_maps, agent7_experts, horizon, retrain_every)
+    signals["book_agent"] = {
+        index: book_probs.get(index) is not None and (book_probs.get(index) or 0.0) >= 0.5
+        for index, _f, _a in labeled
+    }
+
     # COMBO: голосування всіх джерел; нічия/тиша — поза ринком (flat).
     combo: dict[int, bool] = {}
     combo_votes = None
@@ -239,6 +276,8 @@ def race_lab_columns(columns: dict, *, budget_usdt: float = _DEFAULT_BUDGET,
             combo_votes = {
                 **votes,
                 "combo": 1 if total_vote > 0 else -1 if total_vote < 0 else 0,
+                "book_agent": (0 if book_probs.get(index) is None
+                               else (1 if (book_probs.get(index) or 0.0) >= 0.5 else -1)),
                 "bar_index": index,
                 "open_time_ms": times_ms[index] if index < len(times_ms) else None,
             }
