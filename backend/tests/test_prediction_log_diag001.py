@@ -1,0 +1,270 @@
+"""DIAG-001: cold-start journal rescans (fatal/stall logs 2026-12-27).
+
+Regression context (user logs): every backend restart re-read the whole
+prediction journal several times concurrently (status double-scan,
+watched_series, resolve_pending per live cycle) because the aggregate
+sidecar only matched the journal by an exact (size, mtime) pin — any
+append after the last throttled persist invalidated it. On the user's
+620k-line journal each scan peaked at ~1.1 GB; overlapping scans preceded
+the native access-violation crashes seconds after SESSION_START.
+
+These tests pin the fix: v5 sidecar prefix catch-up, single-scan stats,
+agg-based watched_series/resolve_pending, streaming scans.
+"""
+import hashlib
+import json
+
+from backend.app.prediction_journal import _canonical, _fingerprint
+from backend.app.prediction_log import PredictionLogStore
+
+NEW_ESS_FIELDS = ("interval", "horizon_bars", "model_version", "bar_index",
+                  "bar_open_time_ms", "predicted_direction", "record_strategy")
+
+
+def _record(**overrides):
+    record = {
+        "prediction_version": "per-bar-predictions-v1",
+        "symbol": "BTCUSDT",
+        "interval": "1m",
+        "horizon_bars": 5,
+        "strategy": "logistic",
+        "model_version": "logistic-stdlib-v1",
+        "bar_index": 10,
+        "bar_open_time_ms": 600_000,
+        "predicted_probability_up": 0.7,
+        "predicted_direction": "UP",
+        "actual_direction": "UP",
+        "correct": True,
+        "data_sha256": "a" * 64,
+        "source_sha256": "b" * 64,
+        "app_version": "0.1.83",
+    }
+    record.update(overrides)
+    if "bar_open_time_ms" not in overrides \
+            and isinstance(record.get("bar_index"), int) \
+            and not isinstance(record.get("bar_index"), bool):
+        record["bar_open_time_ms"] = 600_000 + record["bar_index"] * 60_000
+    return record
+
+
+def _pending(bar_index, **overrides):
+    return _record(bar_index=bar_index, actual_direction=None, correct=None, **overrides)
+
+
+def _count_scans(store, monkeypatch):
+    calls = {"total": 0, "records": 0}
+    original = store._scan_journal
+
+    def wrapper(*, collect_records):
+        calls["total"] += 1
+        if collect_records:
+            calls["records"] += 1
+        return original(collect_records=collect_records)
+
+    monkeypatch.setattr(store, "_scan_journal", wrapper)
+    return calls
+
+
+def _sidecar_path(store):
+    return store.path.with_suffix(".agg.json")
+
+
+def _read_sidecar(store):
+    return json.loads(_sidecar_path(store).read_text(encoding="utf-8"))
+
+
+def _rewrite_sidecar(store, mutate):
+    payload = _read_sidecar(store)
+    mutate(payload)
+    body = {key: value for key, value in payload.items() if key != "sidecar_sha256"}
+    payload["sidecar_sha256"] = _fingerprint(body)
+    _sidecar_path(store).write_text(
+        json.dumps(payload, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+
+
+def test_cold_status_catches_up_without_rescan(tmp_path, monkeypatch):
+    store1 = PredictionLogStore(tmp_path)
+    store1.append_many([_record(bar_index=i) for i in range(3)])
+    assert store1.status() == {"count": 3, "pending": 0, "invalid_lines": 0}
+    payload = _read_sidecar(store1)
+    assert payload["version"] == 5
+    assert payload["prefix_sha256"] == hashlib.sha256(store1.path.read_bytes()).hexdigest()
+    # Appends right after the persist: throttled sidecar stays at 3 records.
+    store1.append_many([_record(bar_index=i) for i in range(3, 6)])
+    assert _read_sidecar(store1)["size"] < store1.path.stat().st_size
+
+    store2 = PredictionLogStore(tmp_path)
+    calls = _count_scans(store2, monkeypatch)
+    assert store2.status() == {"count": 6, "pending": 0, "invalid_lines": 0}
+    assert calls["total"] == 0  # catch-up only: prefix hash + tail parse
+    refreshed = _read_sidecar(store2)
+    assert refreshed["size"] == store1.path.stat().st_size
+    assert refreshed["prefix_sha256"] == hashlib.sha256(store1.path.read_bytes()).hexdigest()
+
+
+def test_cold_status_single_scan_without_sidecar(tmp_path, monkeypatch):
+    store1 = PredictionLogStore(tmp_path)
+    store1.append_many([_record(bar_index=i) for i in range(6)])
+    _sidecar_path(store1).unlink(missing_ok=True)
+
+    store2 = PredictionLogStore(tmp_path)
+    calls = _count_scans(store2, monkeypatch)
+    assert store2.status()["count"] == 6
+    # DIAG-001 core regression: result + state rebuild used to scan twice.
+    assert calls["records"] == 1
+    # State installed: further stats calls need no scan at all.
+    store2.per_symbol_stats()
+    store2.per_model_stats()
+    store2.latest_predictions()
+    assert calls["records"] == 1
+
+
+def test_catchup_rejects_tampered_prefix_and_rebuilds_honestly(tmp_path):
+    store1 = PredictionLogStore(tmp_path)
+    store1.append_many([_record(bar_index=i) for i in range(4)])
+    store1.status()  # force-persist v5 sidecar covering the whole journal
+
+    lines = store1.path.read_text(encoding="utf-8").splitlines()
+    tampered = json.loads(lines[0])
+    tampered["predicted_probability_up"] = 0.9  # record_id no longer matches
+    lines[0] = _canonical(tampered)
+    store1.path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    store2 = PredictionLogStore(tmp_path)
+    # Prefix hash mismatch -> full rebuild -> damage reported, not hidden.
+    # The tampered FIRST line invalidates itself and breaks the hash chain
+    # for every following record (prev_fingerprint no longer matches), so
+    # the honest rebuild counts all four lines damaged — pre-existing
+    # journal chain semantics, unchanged by DIAG-001.
+    assert store2.status() == {"count": 0, "pending": 0, "invalid_lines": 4}
+
+
+def test_catchup_counts_tail_damage_and_chain_break(tmp_path, monkeypatch):
+    store1 = PredictionLogStore(tmp_path)
+    store1.append_many([_pending(i) for i in range(3)])
+    store1.status()  # persist
+
+    last = json.loads(store1.path.read_text(encoding="utf-8").splitlines()[-1])
+    body = {key: value for key, value in last.items() if key != "record_id"}
+    body["prev_fingerprint"] = "0" * 64  # valid self-fingerprint, broken chain
+    body["record_id"] = _fingerprint(body)
+    with store1.path.open("a", encoding="utf-8") as handle:
+        handle.write("this is not json\n")
+        handle.write("\n")
+        handle.write(_canonical(body) + "\n")
+
+    store2 = PredictionLogStore(tmp_path)
+    calls = _count_scans(store2, monkeypatch)
+    assert store2.status() == {"count": 3, "pending": 3, "invalid_lines": 3}
+    assert calls["total"] == 0  # tail-only catch-up, no full rescan
+
+
+def test_watched_series_from_agg_state_cold(tmp_path, monkeypatch):
+    store1 = PredictionLogStore(tmp_path)
+    store1.append_many([
+        _pending(1),
+        _pending(2, symbol="ETHUSDT", interval="5m", horizon_bars=3),
+        _pending(3),
+    ])
+    store1.status()
+
+    store2 = PredictionLogStore(tmp_path)
+    calls = _count_scans(store2, monkeypatch)
+    assert store2.watched_series() == [("BTCUSDT", "1m", 5), ("ETHUSDT", "5m", 3)]
+    assert calls["total"] == 0
+
+
+def test_watched_series_v4_sidecar_upgrades(tmp_path):
+    store1 = PredictionLogStore(tmp_path)
+    store1.append_many([_pending(1), _pending(2, symbol="ETHUSDT", interval="5m")])
+    store1.status()
+
+    def downgrade(payload):
+        payload["version"] = 4
+        payload.pop("prefix_sha256", None)
+        payload.pop("series", None)
+
+    _rewrite_sidecar(store1, downgrade)
+
+    store2 = PredictionLogStore(tmp_path)
+    assert store2.watched_series() == [("BTCUSDT", "1m", 5), ("ETHUSDT", "5m", 5)]
+    assert _read_sidecar(store2)["version"] == 5  # upgraded on install
+
+
+def test_resolve_pending_via_agg_cold(tmp_path, monkeypatch):
+    store1 = PredictionLogStore(tmp_path)
+    store1.append_many([_pending(i) for i in range(3)])
+    store1.status()  # persist sidecar incl. full pending ess
+
+    store2 = PredictionLogStore(tmp_path)
+    calls = _count_scans(store2, monkeypatch)
+    resolved = store2.resolve_pending(
+        symbol="BTCUSDT", interval="1m",
+        outcomes={600_000: "UP", 660_000: "DOWN"})
+    assert resolved == 2
+    # Agg path: no records scan (one keys-only streaming pass for dedup in
+    # _append_bodies is allowed — it holds no records list in RAM).
+    assert calls["records"] == 0
+    assert store2.status() == {"count": 3, "pending": 1, "invalid_lines": 0}
+
+    # Equivalence: from-records recomputation on a clean store agrees.
+    _sidecar_path(store2).unlink(missing_ok=True)
+    store3 = PredictionLogStore(tmp_path)
+    assert store3.per_symbol_stats() == store2.per_symbol_stats()
+    assert store3.status() == store2.status()
+
+
+def test_resolve_pending_legacy_ess_falls_back_to_records(tmp_path):
+    store1 = PredictionLogStore(tmp_path)
+    store1.append_many([_pending(i) for i in range(2)])
+    store1.status()
+
+    def strip_ess_fields(payload):
+        for ess in payload["pending_index"].values():
+            for field in NEW_ESS_FIELDS:
+                ess.pop(field, None)
+
+    _rewrite_sidecar(store1, strip_ess_fields)
+
+    store2 = PredictionLogStore(tmp_path)
+    resolved = store2.resolve_pending(
+        symbol="BTCUSDT", interval="1m", outcomes={600_000: "UP", 660_000: "FLAT"})
+    assert resolved == 2  # records path handled it
+    assert store2.status() == {"count": 2, "pending": 0, "invalid_lines": 0}
+
+
+def test_streaming_read_semantics_blank_crlf_no_trailing_newline(tmp_path):
+    store1 = PredictionLogStore(tmp_path)
+    store1.append_many([_record(bar_index=i) for i in range(2)])
+    raw = store1.path.read_bytes()
+    # Blank line + garbage + CRLF copy of last line (chain break -> invalid),
+    # and drop the trailing newline so the last line is unterminated.
+    last_line = raw.decode("utf-8").splitlines()[-1]
+    crafted = raw.decode("utf-8") + "\n" + "garbage\n" + last_line + "\r\n"
+    store1.path.write_bytes(crafted.rstrip("\n").encode("utf-8"))
+
+    store2 = PredictionLogStore(tmp_path)
+    records, invalid = store2._read_records()
+    assert len(records) == 2
+    assert invalid == 3  # blank, garbage, chain-broken CRLF duplicate
+
+    store3 = PredictionLogStore(tmp_path)
+    _records, keys, invalid3, _hasher = store3._scan_journal(collect_records=False)
+    assert invalid3 == 3
+    assert keys == store2._keys_cache
+
+
+def test_append_lf_bytes_and_prefix_hash_invariant(tmp_path):
+    store1 = PredictionLogStore(tmp_path)
+    store1.append_many([_record(bar_index=i) for i in range(3)])
+    store1.status()
+    data = store1.path.read_bytes()
+    assert b"\r\n" not in data
+    payload = _read_sidecar(store1)
+    assert payload["prefix_sha256"] == hashlib.sha256(data).hexdigest()
+
+    store1.append_many([_record(bar_index=i) for i in range(3, 5)])
+    store2 = PredictionLogStore(tmp_path)
+    assert store2.status()["count"] == 5  # catch-up over the new tail
+    payload2 = _read_sidecar(store2)
+    assert payload2["prefix_sha256"] == hashlib.sha256(store1.path.read_bytes()).hexdigest()

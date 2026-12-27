@@ -525,3 +525,25 @@ def test_same_account_asset_cannot_be_duplicated_and_balance_uses_normal_side(tm
             Posting("ASSET:SPOT:CASH", AccountType.ASSET, "USDT", credit=Decimal("1")),
         ])
     ledger.close()
+
+
+def test_entries_matches_per_entry_reads_after_bulk_rewrite(tmp_path):
+    # DIAG-001: entries() rewritten from 2N+1 queries (_entry per row) to
+    # two bulk queries — must stay exactly equivalent (order, postings,
+    # decimals, untouched header fields) to the per-entry reader.
+    ledger = Ledger(tmp_path / "entries.sqlite3")
+    ledger.post("seed:001", "OPENING", opening_entry())
+    for index in range(5):
+        ledger.post(f"transfer:{index}", "INTERNAL_TRANSFER", [
+            Posting("ASSET:SPOT:RESERVED", AccountType.ASSET, "USDT", debit=Decimal("0.25")),
+            Posting("ASSET:SPOT:CASH", AccountType.ASSET, "USDT", credit=Decimal("0.25")),
+        ])
+    bulk = ledger.entries()
+    assert [entry.entry_id for entry in bulk] == sorted(entry.entry_id for entry in bulk)
+    assert len(bulk) == 6
+    for entry in bulk:
+        assert entry == ledger._entry(entry.entry_id)
+        assert entry.memo == "" or isinstance(entry.memo, str)
+    assert bulk[0].idempotency_key == "seed:001"
+    assert [p.account_code for p in bulk[0].postings] == ["ASSET:SPOT:CASH", "EQUITY:OPENING"]
+    ledger.close()

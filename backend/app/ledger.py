@@ -489,10 +489,32 @@ class Ledger:
         return LedgerEntry(int(header["entry_id"]), header["idempotency_key"], header["kind"], header["memo"], header["created_at"], postings)
 
     def entries(self) -> list[LedgerEntry]:
+        # DIAG-001: раніше — 2N+1 запитів (_entry на кожен запис: заголовок +
+        # проводки окремо); wallet.snapshot викликає це на кожен статусний
+        # опитувальник, і на великому журналі це секунди під локом у то́му
+        # потоці (fatal-3380: ledger._entry у стеку). Тепер два запити:
+        # заголовки й усі проводки одним JOIN-проходом, групування в Python.
         with self._lock:
             self._ensure_open()
-            rows = self._connection.execute("SELECT entry_id FROM journal_entries ORDER BY entry_id").fetchall()
-            return [self._entry(int(row["entry_id"])) for row in rows]
+            headers = self._connection.execute(
+                "SELECT entry_id, idempotency_key, kind, memo, created_at "
+                "FROM journal_entries ORDER BY entry_id"
+            ).fetchall()
+            postings_by_entry: dict[int, list[Posting]] = {}
+            for row in self._connection.execute(
+                "SELECT p.entry_id, p.account_code, a.account_type, p.asset, p.debit, p.credit "
+                "FROM journal_postings p JOIN ledger_accounts a USING(account_code) "
+                "ORDER BY p.entry_id, p.posting_id"
+            ):
+                postings_by_entry.setdefault(int(row["entry_id"]), []).append(
+                    Posting(row["account_code"], AccountType(row["account_type"]),
+                            row["asset"], Decimal(row["debit"]), Decimal(row["credit"])))
+            return [
+                LedgerEntry(int(header["entry_id"]), header["idempotency_key"], header["kind"],
+                            header["memo"], header["created_at"],
+                            tuple(postings_by_entry.get(int(header["entry_id"]), ())))
+                for header in headers
+            ]
 
     @staticmethod
     def _normalize_lookup(account_code: str, asset: str) -> tuple[str, str]:

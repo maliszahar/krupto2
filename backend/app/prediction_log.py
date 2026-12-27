@@ -38,6 +38,7 @@ together (single-user app, no signing key).
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import math
 import os
@@ -190,6 +191,12 @@ class PredictionLogStore:
         self._agg_state: dict | None = None
         self._agg_state_stat: tuple[int, int] | None = None
         self._agg_last_persist = 0.0  # монотонний час останнього запису сайдкара
+        # DIAG-001: інкрементний SHA-256 префікса журналу, який покриває
+        # _agg_state (digest == sha256(журнал[0:_agg_hasher_size])). Живить
+        # сайдкар v5 (prefix_sha256) для catch-up після рестарту без
+        # повного перечитування; оновлюється на кожен наш append.
+        self._agg_hasher = None
+        self._agg_hasher_size = 0
 
     def _agg_get(self, key, stat_key):
         with self._agg_lock:
@@ -219,6 +226,9 @@ class PredictionLogStore:
     def _agg_empty_state(invalid: int = 0) -> dict:
         return {"invalid": invalid, "status_count": 0, "status_pending": 0,
                 "per_model": {}, "per_symbol": {}, "latest": {}, "latest_by_strategy": {}, "pending_index": {},
+                # DIAG-001: усі серії (symbol, interval, horizon) — watched_series
+                # без скану журналу. None у стані з v4-сайдкару (невідомо).
+                "series": set(),
                 # RA-16: record_id останнього застосованого запису (голова
                 # хеш-ланцюга); сайдкар пінить її разом із хешем вмісту.
                 "chain_head": ""}
@@ -285,6 +295,13 @@ class PredictionLogStore:
 
     def _agg_apply_prediction(self, state: dict, record: dict) -> None:
         state["status_count"] += 1
+        if state.get("series") is not None:
+            series_symbol = record.get("symbol")
+            series_interval = record.get("interval")
+            if isinstance(series_symbol, str) and isinstance(series_interval, str):
+                horizon = record.get("horizon_bars")
+                state["series"].add(
+                    (series_symbol, series_interval, horizon if _is_int(horizon) else 5))
         strategy = record.get("strategy")
         if not (isinstance(strategy, str) and strategy):
             strategy = "unknown"
@@ -306,6 +323,16 @@ class PredictionLogStore:
             state["status_pending"] += 1
             state["pending_index"][record.get("record_id")] = {
                 "symbol": symbol, "strategy": strategy,
+                # DIAG-001: сирі поля запису для побудови resolution-тіла без
+                # скану журналу (resolve_pending через агрегат). strategy тут
+                # нормалізована («unknown»), тому поруч record_strategy.
+                "interval": record.get("interval"),
+                "horizon_bars": record.get("horizon_bars"),
+                "model_version": record.get("model_version"),
+                "bar_index": record.get("bar_index"),
+                "bar_open_time_ms": record.get("bar_open_time_ms"),
+                "predicted_direction": record.get("predicted_direction"),
+                "record_strategy": record.get("strategy"),
                 "probability": record.get("predicted_probability_up"),
                 "predicted_return_pct": record.get("predicted_return_pct"),
                 "actual_return_pct": record.get("actual_return_pct"),
@@ -414,12 +441,16 @@ class PredictionLogStore:
             }
         return out
 
-    def _agg_state_to_payload(self, state: dict, stat_key: tuple[int, int]) -> dict:
-        return {
+    def _agg_state_to_payload(self, state: dict, stat_key: tuple[int, int],
+                              prefix_sha256: str | None = None) -> dict:
+        payload = {
             # RA-16 (0.2.51): v4 — додано chain_head + sidecar_sha256 (хеш
             # від вмісту), бо (size, mtime_ns) дозволяв підмінити статистику
             # сайдкара без зміни журналу. Старі версії перебудує читання.
-            "version": 4, "size": stat_key[0], "mtime_ns": stat_key[1],
+            # DIAG-001: v5 — prefix_sha256 (SHA-256 журналу[0:size]) для
+            # інкрементного catch-up після рестарту та series для
+            # watched_series без перечитування журналу.
+            "version": 5, "size": stat_key[0], "mtime_ns": stat_key[1],
             "chain_head": state.get("chain_head", ""),
             "invalid": state["invalid"],
             "status_count": state["status_count"], "status_pending": state["status_pending"],
@@ -433,15 +464,22 @@ class PredictionLogStore:
             "latest": [[k[0], k[1], k[2], v] for k, v in state["latest"].items()],
             "latest_by_strategy": [[k[0], k[1], k[2], k[3], v] for k, v in state["latest_by_strategy"].items()],
             "pending_index": state["pending_index"],
+            "series": (sorted([list(series) for series in state["series"]])
+                       if state.get("series") is not None else None),
         }
+        if prefix_sha256 is not None:
+            payload["prefix_sha256"] = prefix_sha256
+        return payload
 
     def _agg_state_from_payload(self, payload: dict) -> dict | None:
         # 0.2.47: формат сайдкара 2 (додано latest_by_strategy); 0.2.49
         # (RA-03): версія 3 (scored_bars для effective_bars); 0.2.51
         # (RA-16): версія 4 (chain_head + sidecar_sha256 від вмісту); старі
         # формати не доганяються на око — _ensure_agg_state перебудує їх
-        # з журналу при наступному читанні.
-        if payload.get("version") != 4:
+        # з журналу при наступному читанні. DIAG-001: версія 5 додає
+        # prefix_sha256 + series; v4 лишається читабельною лише точним
+        # піном (size+mtime+chain_head), без catch-up і без series.
+        if payload.get("version") not in (4, 5):
             return None
         try:
             body = {key: value for key, value in payload.items() if key != "sidecar_sha256"}
@@ -480,6 +518,15 @@ class PredictionLogStore:
                 state["latest_by_strategy"][(symbol, interval, int(horizon), str(strategy_name))] = latest_entry
             state["pending_index"] = dict(payload["pending_index"])
             state["chain_head"] = payload.get("chain_head", "")
+            if payload.get("version") == 5 and isinstance(payload.get("series"), list):
+                state["series"] = {
+                    (str(symbol), str(interval), int(horizon))
+                    for symbol, interval, horizon in payload["series"]
+                }
+            else:
+                # v4 або v5 без series: серії невідомі — watched_series
+                # перерахує їх з журналу і встановить повний стан.
+                state["series"] = None
         except (KeyError, TypeError, ValueError, AttributeError):
             return None
         return state
@@ -522,12 +569,22 @@ class PredictionLogStore:
             return None
 
     def _ensure_agg_state(self) -> bool:
-        """True when incremental counters are usable. Caller holds _lock."""
+        """True when incremental counters are usable. Caller holds _lock.
+
+        DIAG-001: окрім точного піна (size, mtime_ns, chain_head), v5-
+        сайдкар, що покриває ПРЕФІКС журналу (дописування після останнього
+        персисту, напр. перед аварійним завершенням), наздоганяється
+        інкрементно: префікс звіряється потоковим SHA-256 без парсингу,
+        далі валідується й застосовується лише хвіст. Будь-яка розбіжність
+        (зміна префікса, розрив ланцюга) — чесний fallback на повну
+        перебудову, як раніше."""
         if self._agg_state is not None:
             if self._agg_state_stat == self._file_stat_key():
                 return True
             self._agg_state = None
             self._agg_state_stat = None
+            self._agg_hasher = None
+            self._agg_hasher_size = 0
         stat_key = self._file_stat_key()
         if stat_key == (-1, -1):
             return False
@@ -535,33 +592,137 @@ class PredictionLogStore:
             payload = json.loads(self._agg_path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return False
-        if payload.get("size") != stat_key[0] or payload.get("mtime_ns") != stat_key[1]:
-            return False
-        # RA-16: сайдкар має належати саме цьому вмісту журналу (голова
-        # ланцюга == хвіст файлу), а не лише цепу (size, mtime_ns).
-        if payload.get("chain_head") != self._journal_tail_record_id():
+        if not isinstance(payload, dict):
             return False
         state = self._agg_state_from_payload(payload)
         if state is None:
             return False
+        covered_size = payload.get("size")
+        prefix_sha256 = payload.get("prefix_sha256")
+        has_prefix = payload.get("version") == 5 and isinstance(prefix_sha256, str) \
+            and isinstance(covered_size, int) and not isinstance(covered_size, bool) \
+            and 0 <= covered_size <= stat_key[0]
+        if has_prefix and covered_size == stat_key[0]:
+            # DIAG-001: v5 із тим самим розміром — піниться вміст (SHA-256
+            # префікса), а не лише mtime: на ФС із грубою зернистістю часу
+            # (FAT/exFAT, деякі sandbox) перезапис того самого розміру
+            # лишає mtime_ns незмінним, і старий пін сліпнув до підміни.
+            hasher = self._verify_prefix(covered_size, prefix_sha256)
+            if hasher is None:
+                return False  # вміст префікса змінено — повна перебудова
+            self._agg_state = state
+            self._agg_state_stat = stat_key
+            self._agg_hasher = hasher
+            self._agg_hasher_size = stat_key[0]
+            return True
+        # RA-16: сайдкар має належати саме цьому вмісту журналу (голова
+        # ланцюга == хвіст файлу), а не лише цепу (size, mtime_ns).
+        if payload.get("size") == stat_key[0] and payload.get("mtime_ns") == stat_key[1] \
+                and payload.get("chain_head") == self._journal_tail_record_id():
+            self._agg_state = state
+            self._agg_state_stat = stat_key
+            return True
+        if has_prefix:
+            return self._agg_catch_up(state, covered_size, prefix_sha256, stat_key)
+        return False
+
+    def _verify_prefix(self, covered_size: int, prefix_sha256: str):
+        """Потоковий SHA-256 журналу[0:covered_size] (без парсингу).
+
+        Повертає хешер (готовий до продовження хвостом) або None при
+        невідповідності/коротшому файлі."""
+        hasher = hashlib.sha256()
+        remaining = covered_size
+        try:
+            with self._path.open("rb") as handle:
+                while remaining > 0:
+                    chunk = handle.read(min(1 << 20, remaining))
+                    if not chunk:
+                        return None
+                    hasher.update(chunk)
+                    remaining -= len(chunk)
+        except OSError:
+            return None
+        return hasher if hasher.hexdigest() == prefix_sha256 else None
+
+    def _agg_catch_up(self, state: dict, covered_size: int, prefix_sha256: str,
+                      stat_key: tuple[int, int]) -> bool:
+        """Advance a prefix-verified sidecar state over the journal tail.
+
+        Caller holds _lock. On success the state is installed and persisted
+        at the current file version; on any mismatch nothing is installed."""
+        hasher = self._verify_prefix(covered_size, prefix_sha256)
+        if hasher is None:
+            return False  # префікс змінено/журнал коротший — повна перебудова
+        expected_prev = state.get("chain_head", "")
+        try:
+            with self._path.open("rb") as handle:
+                handle.seek(covered_size)
+                for raw in handle:
+                    hasher.update(raw)
+                    for line in raw.decode("utf-8").splitlines():
+                        record, expected_prev = self._validated_record(line, expected_prev)
+                        if record is None:
+                            state["invalid"] += 1
+                            continue
+                        if record.get("kind") == "resolution":
+                            if not self._agg_apply_resolution(state, record):
+                                return False
+                        elif self._is_prediction(record):
+                            self._agg_apply_prediction(state, record)
+        except (OSError, UnicodeDecodeError):
+            return False
+        if self._file_stat_key() != stat_key:
+            return False  # зовнішній запис під час catch-up — не встановлюємо
         self._agg_state = state
         self._agg_state_stat = stat_key
+        self._agg_hasher = hasher
+        self._agg_hasher_size = stat_key[0]
+        self._persist_agg_state(force=True)
         return True
+
+    def _ensure_prefix_hasher(self, size: int) -> str | None:
+        """Hexdigest SHA-256 журналу[0:size], підтримуючи інкрементний хешер.
+
+        Caller holds _lock. Якщо живий хешер уже покриває саме цей розмір —
+        digest без читання файлу; інакше файл потоково перехешовується один
+        раз (сталість гарантується stat-перевірками викликачів)."""
+        if size < 0:
+            return None
+        if self._agg_hasher is not None and self._agg_hasher_size == size:
+            return self._agg_hasher.hexdigest()
+        hasher = hashlib.sha256()
+        remaining = size
+        try:
+            with self._path.open("rb") as handle:
+                while remaining > 0:
+                    chunk = handle.read(min(1 << 20, remaining))
+                    if not chunk:
+                        return None
+                    hasher.update(chunk)
+                    remaining -= len(chunk)
+        except OSError:
+            return None
+        self._agg_hasher = hasher
+        self._agg_hasher_size = size
+        return hasher.hexdigest()
 
     def _persist_agg_state(self, force: bool = False) -> None:
         """Best-effort sidecar write. Caller holds _lock.
 
         Троттлінг 2 с: повна серіалізація стану на кожен append при великому
         pending_index коштує дорого; пропуск запису лише означає, що після
-        аварійного завершення сайдкар застаріє за stat і один раз
-        перерахується з журналу (коректність не страждає)."""
+        аварійного завершення сайдкар покриватиме префікс журналу —
+        _ensure_agg_state наздожене хвіст інкрементно (DIAG-001)."""
         if self._agg_state is None:
             return
         now = time.monotonic()
         if not force and now - self._agg_last_persist < 2.0:
             return
         self._agg_last_persist = now
-        payload = self._agg_state_to_payload(self._agg_state, self._file_stat_key())
+        stat_key = self._file_stat_key()
+        payload = self._agg_state_to_payload(
+            self._agg_state, stat_key, self._ensure_prefix_hasher(stat_key[0]))
         # RA-16: хеш від вмісту сайдкара; будь-яка правка полів без
         # перерахунку хеша відхиляється при читанні (перебудова з журналу).
         payload["sidecar_sha256"] = _fingerprint(payload)
@@ -612,20 +773,134 @@ class PredictionLogStore:
                 self._agg_state = state
                 self._agg_state_stat = stat_key
 
-    def _build_agg_state_from_records(self) -> None:
-        with self._lock:
-            records, invalid = self._read_records()
-            state = self._agg_build_from_list(records, invalid)
-            if state is None:
-                self._agg_state = None
-                self._agg_state_stat = None
-                return
-            self._agg_state = state
-            self._agg_state_stat = self._file_stat_key()
-            self._persist_agg_state(force=True)
+    def _install_agg_state(self, state: dict, hasher=None) -> None:
+        """Caller holds _lock: state стає живим агрегатом, сайдкар — force.
+
+        DIAG-001: раніше кожен stats-метод сканував журнал ДВІЧІ (результат
+        + перебудова стану). Тепер один скан: стан будується з тих самих
+        записів і результат читається зі стану."""
+        self._agg_state = state
+        self._agg_state_stat = self._file_stat_key()
+        if hasher is not None and self._agg_state_stat[0] >= 0:
+            self._agg_hasher = hasher
+            self._agg_hasher_size = self._agg_state_stat[0]
+        else:
+            self._agg_hasher = None
+            self._agg_hasher_size = 0
+        self._persist_agg_state(force=True)
+
+    def _agg_ready_state(self):
+        """(state, records, invalid) для stats-методів. Caller holds _lock.
+
+        Щонайбільше один скан журналу: свіжі агрегати — без скану;
+        відсутні/застарілі — один стрімінговий скан будує стан (і кеші
+        ключів/записів), результат береться зі стану. state is None лише
+        для несумісного журналу (resolution без prediction): тоді
+        рекорди того самого скану віддаються на чесний fallback."""
+        if self._ensure_agg_state():
+            return self._agg_state, None, None
+        scan_stat = self._file_stat_key()
+        records, keys, invalid, hasher = self._scan_journal(collect_records=True)
+        stable = self._file_stat_key() == scan_stat
+        if stable:
+            self._keys_cache = keys
+            self._cache_stat = scan_stat
+            self._cache_invalid = invalid
+            self._cache_valid = True
+            self._records_cache = records if len(records) <= _RECORDS_CACHE_MAX else None
+        state = self._agg_build_from_list(records, invalid)
+        if state is None:
+            return None, records, invalid
+        self._install_agg_state(state, hasher if stable else None)
+        return state, None, None
+
+    @staticmethod
+    def _validated_record(line: str, expected_prev: str) -> tuple[dict | None, str]:
+        """Один рядок журналу → (record, наступна голова ланцюга).
+
+        (None, prev) для пошкодженого рядка; пошкоджені рядки ланцюг НЕ
+        просувають. Валідація тотожна історичному повному читанню:
+        форма, SHA-256 fingerprint (record_id), prev_fingerprint-ланцюг."""
+        if not line.strip():
+            return None, expected_prev
+        try:
+            record = json.loads(line)
+        except ValueError:
+            return None, expected_prev
+        if not isinstance(record, dict) or not _shape_valid(record):
+            return None, expected_prev
+        record_id = record.get("record_id")
+        if not isinstance(record_id, str) or not record_id:
+            return None, expected_prev
+        body = {key: value for key, value in record.items() if key != "record_id"}
+        try:
+            if _fingerprint(body) != record_id:
+                return None, expected_prev
+        except (TypeError, ValueError):
+            return None, expected_prev
+        chain_prev = record.get("prev_fingerprint")
+        if chain_prev is not None and chain_prev != expected_prev:
+            return None, expected_prev
+        return record, record_id
+
+    def _scan_journal(self, *, collect_records: bool):
+        """Один стрімінговий прохід журналу (рядок за рядком у бінарному
+        режимі — без копій усього файлу в RAM: раніше read_text +
+        splitlines тримали 2–3 розміри файлу плюс список записів).
+
+        Повертає (records|None, keys, invalid, hasher); hasher покриває
+        рівно спожиті байти. Декодування суворе (як read_text раніше):
+        UnicodeDecodeError пробросається викликачу."""
+        hasher = hashlib.sha256()
+        records: list[dict] | None = [] if collect_records else None
+        keys: dict = {}
+        invalid = 0
+        expected_prev = ""
+        try:
+            handle = self._path.open("rb")
+        except FileNotFoundError:
+            return records, keys, invalid, hasher
+        with handle:
+            for raw in handle:
+                hasher.update(raw)
+                # splitlines на шматку з тим самим результатом, що й на
+                # всьому тексті (межі рядків усередині JSON-рядків пише
+                # сам застосунок екрануванням _canonical).
+                for line in raw.decode("utf-8").splitlines():
+                    record, expected_prev = self._validated_record(line, expected_prev)
+                    if record is None:
+                        invalid += 1
+                        continue
+                    if records is not None:
+                        records.append(record)
+                    if record.get("kind") != "resolution":
+                        keys.setdefault(
+                            (record.get("symbol"), record.get("interval")), set()).add(
+                            prediction_dedup_key(record))
+        return records, keys, invalid, hasher
+
+    def _refresh_keys_cache(self) -> int:
+        """Ключі дедупу + лічильник пошкоджених рядків одним стрімінговим
+        проходом без утримання списку записів. Caller holds _lock."""
+        stat_key = self._file_stat_key()
+        if stat_key == (-1, -1):
+            self._keys_cache = {}
+            self._records_cache = []
+            self._cache_stat = stat_key
+            self._cache_invalid = 0
+            self._cache_valid = True
+            return 0
+        _records, keys, invalid, _hasher = self._scan_journal(collect_records=False)
+        if self._file_stat_key() == stat_key:
+            self._keys_cache = keys
+            self._records_cache = None  # записів не тримали — кеш записів недійсний
+            self._cache_stat = stat_key
+            self._cache_invalid = invalid
+            self._cache_valid = True
+        return invalid
 
     def _read_records(self) -> tuple[list[dict], int]:
-        """Valid records in order + count of damaged lines (full read)."""
+        """Valid records in order + count of damaged lines (streaming read)."""
         stat_key = self._file_stat_key()
         if self._cache_valid and self._records_cache is not None \
                 and self._cache_stat == stat_key:
@@ -637,48 +912,8 @@ class PredictionLogStore:
             self._keys_cache = {}
             self._records_cache = []
             return [], 0
-        records: list[dict] = []
-        invalid = 0
-        # RA-16: хеш-ланцюг — prev_fingerprint кожного запису має вказувати
-        # на попередній валідний record_id ("" — перший). Записи без поля
-        # (legacy до 0.2.51) приймаються, ланцюг ведеться далі від них.
-        expected_prev = ""
-        keys_cache: dict[tuple[str, str], set[tuple]] = {}
-        lines = self._path.read_text(encoding="utf-8").splitlines()
-        for line in lines:
-            if not line.strip():
-                invalid += 1
-                continue
-            try:
-                record = json.loads(line)
-            except ValueError:
-                invalid += 1
-                continue
-            if not isinstance(record, dict) or not _shape_valid(record):
-                invalid += 1
-                continue
-            record_id = record.get("record_id")
-            if not isinstance(record_id, str) or not record_id:
-                invalid += 1
-                continue
-            body = {key: value for key, value in record.items() if key != "record_id"}
-            try:
-                if _fingerprint(body) != record_id:
-                    invalid += 1
-                    continue
-            except (TypeError, ValueError):
-                invalid += 1
-                continue
-            chain_prev = record.get("prev_fingerprint")
-            if chain_prev is not None and chain_prev != expected_prev:
-                invalid += 1
-                continue
-            records.append(record)
-            expected_prev = record_id
-            if record.get("kind") != "resolution":
-                keys_cache.setdefault(
-                    (record.get("symbol"), record.get("interval")), set()).add(
-                    prediction_dedup_key(record))
+        records, keys_cache, invalid, _hasher = self._scan_journal(collect_records=True)
+        assert records is not None
         if self._file_stat_key() == stat_key:
             self._cache_stat = stat_key
             self._cache_invalid = invalid
@@ -688,15 +923,23 @@ class PredictionLogStore:
         return list(records), invalid
 
     def _invalid_count(self) -> int:
-        """Damaged-line count, from cache when the file is unchanged."""
+        """Damaged-line count, from cache when the file is unchanged.
+
+        DIAG-001: холодний шлях — стрімінговий прохід лише ключів/лічильника
+        (без утримання списку всіх записів у RAM)."""
         if self._cache_valid and self._cache_stat == self._file_stat_key():
             return self._cache_invalid
-        _records, invalid = self._read_records()
-        return invalid
+        return self._refresh_keys_cache()
 
     def _append_bodies(self, bodies: list[dict]) -> int:
         """Fingerprint and append already-validated bodies. Caller holds the lock."""
         self._agg_seed_state()
+        if self._agg_state is None:
+            # DIAG-001: холодний екземпляр — інкрементний catch-up із
+            # сайдкара ДО запису (покриває префікс включно з хвостом після
+            # останнього персисту), щоб пакет застосувався до актуального
+            # стану, а перший append після рестарту не сканував журнал.
+            self._ensure_agg_state()
         # RA-11 (0.2.51): дедуплікація під локом у момент append.
         # Викликачі в main спершу читають prediction_keys, потім окремим
         # to_thread дописують — між цим вікном ручний live і фоновий цикл
@@ -706,7 +949,9 @@ class PredictionLogStore:
         # resolved_ids у resolve_pending).
         if self._keys_cache is None or not self._cache_valid \
                 or self._cache_stat != self._file_stat_key():
-            self._read_records()
+            # DIAG-001: для дедупу потрібні лише ключі — стрімінговий
+            # прохід без списку записів (повне читання не тримає RAM).
+            self._refresh_keys_cache()
         seen_in_batch: set[tuple] = set()
         unique_bodies: list[dict] = []
         for body in bodies:
@@ -737,11 +982,20 @@ class PredictionLogStore:
             stored_records.append(stored)
             lines.append(_canonical(stored))
         was_valid = self._cache_valid
+        size_before = self._file_stat_key()[0]
+        # DIAG-001: бінарний запис — точні байти відомі заздалегідь
+        # (текстовий режим на Windows дописував \r\n і ламав і префіксний
+        # хеш сайдкара, і арифметику cold-path). Читачі журналу до обох
+        # закінчень рядків нечутливі (splitlines).
+        payload_bytes = ("\n".join(lines) + "\n").encode("utf-8")
         self._path.parent.mkdir(parents=True, exist_ok=True)
-        with self._path.open("a", encoding="utf-8") as handle:
-            handle.write("\n".join(lines) + "\n")
+        with self._path.open("ab") as handle:
+            handle.write(payload_bytes)
             handle.flush()
             os.fsync(handle.fileno())
+        if self._agg_hasher is not None and self._agg_hasher_size == size_before:
+            self._agg_hasher.update(payload_bytes)
+            self._agg_hasher_size += len(payload_bytes)
         if was_valid:
             # Інкрементно оновлюємо кеші: наступні append/keys не перечитують
             # весь журнал (ключеве для масового прогону на сотні монет).
@@ -765,17 +1019,8 @@ class PredictionLogStore:
         # 0.2.40: інкрементно оновлюємо персистентні агрегати тим самим
         # пакетом записів (під тим самим локом) і зберігаємо сайдкар —
         # після рестарту статистика не перераховує журнал.
-        if self._agg_state is None:
-            # Холодний екземпляр (перший append після рестарту): підхоплюємо
-            # сайдкар, якщо він відповідає префіксу файлу до цього пакета.
-            try:
-                payload = json.loads(self._agg_path.read_text(encoding="utf-8"))
-            except (OSError, ValueError):
-                payload = None
-            if payload is not None:
-                added_bytes = sum(len(line.encode("utf-8")) + 1 for line in lines)
-                if payload.get("size") == self._file_stat_key()[0] - added_bytes:
-                    self._agg_state = self._agg_state_from_payload(payload)
+        # DIAG-001: холодний екземпляр уже наздогнав префікс вище
+        # (_ensure_agg_state до запису); тут лише застосовуємо пакет.
         if self._agg_state is not None:
             ok = True
             for stored in stored_records:
@@ -789,6 +1034,8 @@ class PredictionLogStore:
             else:
                 self._agg_state = None
                 self._agg_state_stat = None
+                self._agg_hasher = None
+                self._agg_hasher_size = 0
         return len(lines)
 
     def append_many(self, records: list[dict]) -> int:
@@ -846,9 +1093,64 @@ class PredictionLogStore:
         with self._lock:
             if (self._keys_cache is None or not self._cache_valid
                     or self._cache_stat != self._file_stat_key()):
-                self._read_records()
+                # DIAG-001: стрімінговий прохід лише ключів (без списку записів)
+                self._refresh_keys_cache()
             assert self._keys_cache is not None
             return set(self._keys_cache.get((symbol, interval), set()))
+
+    def _resolve_pending_via_agg(self, symbol: str, interval: str, outcomes: dict,
+                                  app_version=None) -> int | None:
+        """Resolution bodies from the incremental pending_index (DIAG-001).
+
+        Caller holds _lock. Returns None → caller falls back to the records
+        path (identical matching/body rules): no usable aggregate state,
+        damaged lines present (records path raises honestly), or a legacy
+        pending entry without the raw prediction fields (v4 sidecar)."""
+        if not self._ensure_agg_state():
+            return None
+        state = self._agg_state
+        if state["invalid"]:
+            return None
+        required = ("interval", "horizon_bars", "model_version", "bar_index",
+                    "bar_open_time_ms", "predicted_direction", "record_strategy")
+        bodies = []
+        for pid, ess in state["pending_index"].items():
+            if ess.get("symbol") != symbol:
+                if "symbol" not in ess:
+                    return None  # належність до серії невідома — records path
+                continue
+            if any(field not in ess for field in required):
+                return None  # legacy ess: records path has the full record
+            if ess.get("interval") != interval:
+                continue
+            # RA-10: матчинг за часом свічки; legacy без часу — bar_index
+            # (той самий підхід, що й у records-шляху нижче).
+            open_time = ess.get("bar_open_time_ms")
+            if _is_int(open_time):
+                outcome = outcomes.get(open_time)
+            else:
+                outcome = outcomes.get(ess.get("bar_index"))
+            if outcome not in ("UP", "DOWN", "FLAT"):
+                continue
+            bodies.append({
+                "prediction_version": PREDICTION_LOG_VERSION,
+                "kind": "resolution",
+                "symbol": symbol,
+                "interval": interval,
+                "horizon_bars": ess.get("horizon_bars"),
+                "strategy": ess.get("record_strategy"),
+                "model_version": ess.get("model_version"),
+                "bar_index": ess.get("bar_index"),
+                "bar_open_time_ms": ess.get("bar_open_time_ms"),
+                "prediction_record_id": pid,
+                "actual_direction": outcome,
+                "correct": None if outcome == "FLAT"
+                else ess.get("predicted_direction") == outcome,
+                "app_version": app_version,
+            })
+        if not bodies:
+            return 0
+        return self._append_bodies(bodies)
 
     def resolve_pending(self, *, symbol: str, interval: str, outcomes: dict,
                         app_version=None) -> int:
@@ -862,6 +1164,12 @@ class PredictionLogStore:
         if not isinstance(outcomes, dict):
             raise PredictionLogError("Результати свічок для закриття прогнозів мають бути словником.")
         with self._lock:
+            # DIAG-001: живий agg-стан уже знає всі pending — жодного скану
+            # журналу на кожен live-цикл (раніше: повне читання під локом).
+            resolved_via_agg = self._resolve_pending_via_agg(
+                symbol, interval, outcomes, app_version)
+            if resolved_via_agg is not None:
+                return resolved_via_agg
             records, invalid = self._read_records()
             if invalid:
                 raise PredictionLogError(
@@ -913,9 +1221,20 @@ class PredictionLogStore:
         The background live loop (0.1.88) watches exactly these series —
         the user opts a series in by running a live prediction for it
         once; nothing is watched for a fresh install.
+
+        DIAG-001: береться з інкрементного агрегату (series у сайдкарі v5) —
+        без скану журналу під локом на кожен refresh live-циклу. Повний
+        скан лише коли стану немає або він без series (v4), і тоді він
+        заодно встановлює повний стан одним проходом.
         """
         with self._lock:
-            records, _invalid = self._read_records()
+            if self._ensure_agg_state() and self._agg_state.get("series") is not None:
+                return sorted(self._agg_state["series"])
+            records, invalid = self._read_records()
+            state = self._agg_build_from_list(records, invalid)
+            if state is not None:
+                self._install_agg_state(state)
+                return sorted(state["series"])
         seen: set[tuple[str, str, int]] = set()
         for record in records:
             if not self._is_prediction(record):
@@ -929,15 +1248,15 @@ class PredictionLogStore:
 
     def per_symbol_stats(self) -> dict[str, dict]:
         # 0.2.40: інкрементні лічильники (пам'ять + дисковий сайдкар) замість
-        # перерахунку журналу; за розбіжності — чесний повний перерахунок.
+        # перерахунку журналу; за розбіжності — чесний повний перерахунок
+        # (DIAG-001: один скан на результат і на стан, а не два).
         with self._lock:
-            if self._ensure_agg_state():
+            state, records, _invalid = self._agg_ready_state()
+            if state is not None:
                 return self._finalize_per_symbol()
-        result = self._per_symbol_stats_from_records()
-        self._build_agg_state_from_records()
-        return result
+        return self._per_symbol_stats_from_records(records)
 
-    def _per_symbol_stats_from_records(self) -> dict[str, dict]:
+    def _per_symbol_stats_from_records(self, records: list[dict]) -> dict[str, dict]:
         """Per-symbol prediction accounting for the coin statistics page (0.1.93).
 
         ``resolved`` counts every closed prediction; ``scored`` only those
@@ -946,8 +1265,6 @@ class PredictionLogStore:
         Brier is the mean squared error of ``predicted_probability_up``
         against the realised UP=1/DOWN=0 outcome over scored predictions.
         """
-        with self._lock:
-            records, _invalid = self._read_records()
         resolutions: dict[str, dict] = {}
         for record in records:
             if record.get("kind") == "resolution":
@@ -1016,22 +1333,20 @@ class PredictionLogStore:
         return stats
 
     def per_model_stats(self) -> dict[str, dict]:
+        # DIAG-001: один скан на результат і на стан (було два).
         with self._lock:
-            if self._ensure_agg_state():
+            state, records, _invalid = self._agg_ready_state()
+            if state is not None:
                 return self._finalize_per_model()
-        result = self._per_model_stats_from_records()
-        self._build_agg_state_from_records()
-        return result
+        return self._per_model_stats_from_records(records)
 
-    def _per_model_stats_from_records(self) -> dict[str, dict]:
+    def _per_model_stats_from_records(self, records: list[dict]) -> dict[str, dict]:
         """Per-strategy prediction accounting for the model arena (0.1.110).
 
         Same honesty rules as ``per_symbol_stats`` (FLAT resolves but does
         not score), grouped by the model that made the forecast across
         ALL recorded coins — «хто краще вгадує» among AI1–AI4 (AI4: відсоток ходу).
         """
-        with self._lock:
-            records, _invalid = self._read_records()
         resolutions: dict[str, dict] = {}
         for record in records:
             if record.get("kind") == "resolution":
@@ -1100,8 +1415,10 @@ class PredictionLogStore:
         арени на серію»; paper-цикл передає закріплену в налаштуваннях
         стратегію сигналу й тому ніколи не торгує за чужу ймовірність.
         """
+        # DIAG-001: один скан на результат і на стан (було два).
         with self._lock:
-            if self._ensure_agg_state():
+            state, records, _invalid = self._agg_ready_state()
+            if state is not None:
                 if strategy is None:
                     return copy.deepcopy(self._agg_state["latest"])
                 return {
@@ -1109,11 +1426,10 @@ class PredictionLogStore:
                     for (symbol, interval, horizon, name), entry in self._agg_state["latest_by_strategy"].items()
                     if name == strategy
                 }
-        result = self._latest_predictions_from_records(strategy)
-        self._build_agg_state_from_records()
-        return result
+        return self._latest_predictions_from_records(strategy, records)
 
-    def _latest_predictions_from_records(self, strategy: str | None = None) -> dict[tuple[str, str, int], dict]:
+    def _latest_predictions_from_records(self, strategy: str | None,
+                                         records: list[dict]) -> dict[tuple[str, str, int], dict]:
         """Newest prediction per (symbol, interval, horizon) — paper-cycle input (0.1.94).
 
         The background paper cycle (PAPER-001) trades only on these:
@@ -1123,8 +1439,6 @@ class PredictionLogStore:
         that one model compete — a newer record of another model never
         overwrites the configured signal strategy's latest bar.
         """
-        with self._lock:
-            records, _invalid = self._read_records()
         latest: dict[tuple[str, str, int], dict] = {}
         for record in records:
             if not self._is_prediction(record):
@@ -1297,19 +1611,16 @@ class PredictionLogStore:
         }
 
     def status(self) -> dict:
+        # DIAG-001: один скан на результат і на стан (було два поспіль);
+        # холодний старт — catch-up із сайдкара взагалі без скану.
         with self._lock:
-            if self._ensure_agg_state():
-                return {"count": self._agg_state["status_count"],
-                        "pending": self._agg_state["status_pending"],
-                        "invalid_lines": self._agg_state["invalid"]}
-        result = self._status_from_records()
-        self._build_agg_state_from_records()
-        return result
-
-    def _status_from_records(self) -> dict:
-        """Honest counts: predictions, still-pending ones, damaged lines."""
-        with self._lock:
-            records, invalid = self._read_records()
+            state, records, invalid = self._agg_ready_state()
+            if state is not None:
+                return {"count": state["status_count"],
+                        "pending": state["status_pending"],
+                        "invalid_lines": state["invalid"]}
+        # Несумісний журнал (resolution без prediction): чесні підрахунки
+        # з того самого скану (_agg_ready_state віддав records).
         resolved_ids = self._resolved_ids(records)
         predictions = [r for r in records if self._is_prediction(r)]
         pending = sum(1 for r in predictions if r["record_id"] not in resolved_ids)
