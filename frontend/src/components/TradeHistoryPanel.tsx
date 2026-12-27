@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, RefreshCw } from 'lucide-react';
 import { api, fmt, type TradeRecord } from '../lib/api';
 import { fmtPrice } from '../lib/presentation';
@@ -41,6 +41,10 @@ export function TradeHistoryPanel({onOpenCoin}: {onOpenCoin?: (symbol: string) =
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [filter, setFilter] = useState<ResultFilter>('ALL');
+  // DIAG-001r (0.2.88): таблиця рендериться порціями по 20 (як огляд монет
+  // і реєстр експериментів) — тисячі рядків одразу гальмували сторінку.
+  const [visibleCount, setVisibleCount] = useState(20);
+  const sentinelRef = useRef<HTMLDivElement | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -67,6 +71,8 @@ export function TradeHistoryPanel({onOpenCoin}: {onOpenCoin?: (symbol: string) =
     return { sells: sells.length, wins: wins.length, losses: losses.length, totalNet, winRate };
   }, [trades]);
 
+  useEffect(() => { setVisibleCount(20); }, [trades, filter]);
+
   const bySymbol = useMemo(() => {
     const totals = new Map<string, { sells: number; net: number; basis: number }>();
     for (const trade of trades) {
@@ -90,6 +96,32 @@ export function TradeHistoryPanel({onOpenCoin}: {onOpenCoin?: (symbol: string) =
       return filter === 'PROFIT' ? amount > 0 : amount < 0;
     });
   }, [trades, filter]);
+
+  useEffect(() => {
+    const node = sentinelRef.current;
+    if (!node) return;
+    const loadMore = () => setVisibleCount(count => visible.length ? Math.min(count + 20, visible.length) : count);
+    let observer: IntersectionObserver | null = null;
+    if (typeof IntersectionObserver !== 'undefined') {
+      observer = new IntersectionObserver(entries => {
+        if (entries.some(entry => entry.isIntersecting)) loadMore();
+      }, {rootMargin: '0px'});
+      observer.observe(node);
+    }
+    const onScrollOrWheel = () => {
+      const rect = node.getBoundingClientRect();
+      if (rect.top <= window.innerHeight) loadMore();
+    };
+    window.addEventListener('wheel', onScrollOrWheel, {capture: true, passive: true});
+    window.addEventListener('scroll', onScrollOrWheel, {capture: true, passive: true});
+    window.addEventListener('resize', onScrollOrWheel, {passive: true});
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener('wheel', onScrollOrWheel, {capture: true});
+      window.removeEventListener('scroll', onScrollOrWheel, {capture: true});
+      window.removeEventListener('resize', onScrollOrWheel);
+    };
+  }, [visible.length, visibleCount]);
 
   const filterButton = (value: ResultFilter, label: string) => (
     <button
@@ -159,6 +191,7 @@ export function TradeHistoryPanel({onOpenCoin}: {onOpenCoin?: (symbol: string) =
           {visible.length === 0 ? (
             <p className="wallet-note">Немає угод із таким результатом.</p>
           ) : (
+            <>
             <div className="table-wrap">
               <table>
                 <thead>
@@ -168,7 +201,7 @@ export function TradeHistoryPanel({onOpenCoin}: {onOpenCoin?: (symbol: string) =
                   </tr>
                 </thead>
                 <tbody>
-                  {visible.map((trade, index) => (
+                  {visible.slice(0, visibleCount).map((trade, index) => (
                     <tr key={`${trade.idempotency_key}-${index}`}>
                       <td>{timeLabel(trade.created_at)}</td>
                       <td>{onOpenCoin ? <button type="button" className="coin-link" onClick={() => onOpenCoin(trade.symbol)} title="Відкрити графік монети">{trade.symbol}</button> : <b>{trade.symbol}</b>}</td>
@@ -184,6 +217,16 @@ export function TradeHistoryPanel({onOpenCoin}: {onOpenCoin?: (symbol: string) =
                 </tbody>
               </table>
             </div>
+            <div ref={sentinelRef} className="table-sentinel" aria-hidden="true" />
+            <div className="table-more-row">
+              {visibleCount < visible.length && (
+                <button type="button" className="text-button" onClick={() => setVisibleCount(count => Math.min(count + 20, visible.length))}>
+                  Показати ще · залишилось {visible.length - visibleCount}
+                </button>
+              )}
+              <span>{`Показано ${Math.min(visibleCount, visible.length)} з ${visible.length}${visibleCount < visible.length ? ' · крутіть коліщатком униз — підвантажиться ще' : ''}`}</span>
+            </div>
+            </>
           )}
 
           {bySymbol.length > 0 && (

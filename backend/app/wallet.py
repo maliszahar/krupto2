@@ -167,6 +167,9 @@ class SpotPaperWallet:
         self._backup_directory = Path(backup_directory).expanduser().resolve()
         self._lock = RLock()
         self.last_snapshot_error: str | None = None
+        # DIAG-001r (0.2.88): display-only мемо історії угод за токеном
+        # голови журналу (торгові шляхи його не використовують).
+        self._trade_history_cache: tuple | None = None
 
     def _create_snapshot(self, *, after_write: bool = False) -> Path | None:
         timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
@@ -692,6 +695,11 @@ class SpotPaperWallet:
             open_total = sum((s["buy_fees"] - s["allocated"] for s in state.values()), Decimal("0"))
         return allocated_total, open_total, sell_fees_total
 
+    def ledger_head_token(self) -> tuple[int, int]:
+        """DIAG-001r (0.2.88): токен голови леджера для display-кешів."""
+        with self._lock:
+            return self._ledger.head_token()
+
     def trade_history(self) -> tuple[TradeRecord, ...]:
         """All executed paper trades from the journal, newest first.
 
@@ -700,8 +708,16 @@ class SpotPaperWallet:
         An uninitialized/empty journal yields an empty tuple.
         """
         with self._lock:
+            # DIAG-001r: повторні виклики без нових записів віддають кеш
+            # (токен змінюється кожним post'ом — історія завжди свіжа
+            # після угод; snapshot()/торгівля кеш не чіпають).
+            token = self._ledger.head_token()
+            if self._trade_history_cache is not None \
+                    and self._trade_history_cache[0] == token:
+                return self._trade_history_cache[1]
             entries = self._ledger.entries()
             if not entries:
+                self._trade_history_cache = (token, ())
                 return ()
             self._require_known_journal(entries)
             records: list[TradeRecord] = []
@@ -743,7 +759,9 @@ class SpotPaperWallet:
                         fee_asset=result.fee_asset, fee_bnb=result.fee_bnb,
                         fee_base=result.fee_base,
                     ))
-            return tuple(reversed(records))
+            result = tuple(reversed(records))
+            self._trade_history_cache = (token, result)
+            return result
 
     def lookup_trade(self, trade_key: str, expected_kind: str) -> PaperTradeResult | None:
         """Read-only replay lookup (Stage 06: risk gate must not block a replay).

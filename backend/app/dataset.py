@@ -251,6 +251,17 @@ def _representative_skipped(series: list[dict], limit: int = 3) -> list[dict]:
     ]
 
 
+def _representative_degraded(series: list[dict], limit: int = 5) -> list[dict]:
+    """DIAG-001r (0.2.88): серії з прогалинами на ймення — людина має
+    бачити, ЯКІ монети дозбирати, а не лише їхню кількість."""
+    degraded = [s for s in series if s.get("status") == "DEGRADED"]
+    return [
+        {"symbol": s.get("symbol"), "interval": s.get("interval"),
+         "missing_steps": s.get("missing_steps", 0), "rows": s.get("rows", 0)}
+        for s in degraded[:limit]
+    ]
+
+
 def _error_series_entry(symbol: str, interval: str, message: str,
                         status: str = "ERROR") -> dict:
     """One ERROR/SKIPPED series row: a bad series never sinks the build."""
@@ -458,6 +469,7 @@ class DatasetStore:
             "label_excluded": label_excluded,
             "first_errors": _representative_errors(series),
             "first_skipped": _representative_skipped(series),
+            "first_degraded": _representative_degraded(series),
             "series": series,
         }
         with self._lock:
@@ -509,6 +521,14 @@ class DatasetStore:
                     "label_excluded": raw.get("label_excluded"),
                     "first_errors": raw.get("first_errors", []),
                     "first_skipped": raw.get("first_skipped", []),
+                    "first_degraded": raw.get("first_degraded", []),
+                    "degraded_series": [
+                        {"symbol": s.get("symbol"), "interval": s.get("interval"),
+                         "missing_steps": s.get("missing_steps", 0),
+                         "rows": s.get("rows", 0)}
+                        for s in (raw.get("series") or [])
+                        if isinstance(s, dict) and s.get("status") == "DEGRADED"
+                    ][:100],
                 })
         datasets.sort(key=lambda d: str(d.get("built_at") or ""), reverse=True)
         return {"datasets": datasets[:50], "count": len(datasets)}

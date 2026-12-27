@@ -600,6 +600,9 @@ export type DatasetReport = {
   label_excluded?: Record<string, number>;
   first_errors?: {symbol: string; issue: string}[];
   first_skipped?: {symbol: string; issue: string}[];
+  // DIAG-001r (0.2.88): серії з прогалинами на ймення.
+  first_degraded?: {symbol: string; interval: string; missing_steps: number; rows: number}[];
+  degraded_series?: {symbol: string; interval: string; missing_steps: number; rows: number}[];
   series: DatasetSeriesResult[];
 };
 export type DatasetStatusEntry = {
@@ -625,6 +628,9 @@ export type DatasetStatusEntry = {
   label_excluded?: Record<string, number> | null;
   first_errors?: {symbol: string; issue: string}[];
   first_skipped?: {symbol: string; issue: string}[];
+  // DIAG-001r (0.2.88): серії з прогалинами на ймення.
+  first_degraded?: {symbol: string; interval: string; missing_steps: number; rows: number}[];
+  degraded_series?: {symbol: string; interval: string; missing_steps: number; rows: number}[];
 };
 export type HistoryDatasetStatus = {
   datasets: DatasetStatusEntry[];

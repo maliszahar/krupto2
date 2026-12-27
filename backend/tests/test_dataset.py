@@ -140,6 +140,13 @@ def test_build_degraded_when_gap(tmp_path):
     assert report["status"] == "DEGRADED"
     assert report["total_missing_steps"] == 1
     assert report["series"][0]["coverage_pct"] == 75.0
+    # DIAG-001r (0.2.88): серія з прогалиною названа на ймення.
+    assert report["first_degraded"] == [
+        {"symbol": "BTCUSDT", "interval": "1m", "missing_steps": 1, "rows": 3}
+    ]
+    entry = datasets.status()["datasets"][0]
+    assert entry["degraded_series"][0]["symbol"] == "BTCUSDT"
+    assert entry["first_degraded"][0]["missing_steps"] == 1
 
 
 def test_build_as_of_excludes_rows_received_later(tmp_path):

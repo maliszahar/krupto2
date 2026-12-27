@@ -145,3 +145,16 @@ describe('TradeHistoryPanel fee asset (FEE-001, 0.7.0)', () => {
     expect(container.textContent).toContain('0.00125000 BNB');
   });
 });
+
+describe('TradeHistoryPanel pagination (DIAG-001r, 0.2.88)', () => {
+  it('shows 20 rows first and reveals the rest on demand', async () => {
+    const many = Array.from({length: 25}, (_unused, index) => trade({idempotency_key: `page-${index}`}));
+    mockedApi.walletTrades.mockResolvedValue({trades: many, count: 25, mode: 'PAPER_ONLY'} as never);
+    await act(async () => { root.render(<TradeHistoryPanel />); });
+    expect(container.textContent).toContain('Показано 20 з 25');
+    const more = buttonWith('Показати ще');
+    expect(more).toBeTruthy();
+    await act(async () => { more!.click(); });
+    expect(container.textContent).toContain('Показано 25 з 25');
+  });
+});

@@ -16,6 +16,27 @@ def opening_entry(key: str = "seed:spot:001") -> list[Posting]:
     ]
 
 
+def test_head_token_changes_with_every_post(tmp_path):
+    # DIAG-001r (0.2.88): токен голови журналу = (кількість, max id);
+    # стабільний без нових записів та при ідемпотентному повторі.
+    ledger = Ledger(tmp_path / "head-token.sqlite3")
+    empty = ledger.head_token()
+    assert empty == (0, 0)
+    assert ledger.head_token() == empty
+    ledger.post("seed:spot:001", "OPENING", opening_entry())
+    after_first = ledger.head_token()
+    assert after_first[0] == 1 and after_first[1] > empty[1]
+    ledger.post("seed:spot:001", "OPENING", opening_entry())  # replay: без нового запису
+    assert ledger.head_token() == after_first
+    ledger.post("reserve:001", "INTERNAL_TRANSFER", [
+        Posting("ASSET:SPOT:RESERVED", AccountType.ASSET, "USDT", debit=Decimal("0.10000001")),
+        Posting("ASSET:SPOT:CASH", AccountType.ASSET, "USDT", credit=Decimal("0.10000001")),
+    ])
+    after_second = ledger.head_token()
+    assert after_second[0] == 2 and after_second[1] > after_first[1]
+    ledger.close()
+
+
 def test_golden_opening_and_internal_reservation_preserve_exact_balances(tmp_path):
     ledger = Ledger(tmp_path / "paper-ledger.sqlite3")
     ledger.post("seed:spot:001", "OPENING", opening_entry())

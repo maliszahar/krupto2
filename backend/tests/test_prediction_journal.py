@@ -319,3 +319,17 @@ def test_symbols_snapshot_matches_separate_reads(tmp_path):
     assert runs == {"BTCUSDT": 4, "ETHUSDT": 1}
     assert latest["BTCUSDT"]["total_return_pct"] == 11.3
     assert "ETHUSDT" not in latest
+
+
+def test_experiment_registry_cached_until_journal_changes(tmp_path):
+    # DIAG-001r (0.2.88): готовий реєстр не перегруповується, доки stat
+    # журналу незмінний; новий запис інвалідує кеш за stat-ключем.
+    store = PredictionJournalStore(tmp_path)
+    store.append(_record())
+    first = store.experiment_registry()
+    second = store.experiment_registry()
+    assert second is first
+    store.append(_record())
+    third = store.experiment_registry()
+    assert third is not first
+    assert third["totals"]["journal_records"] == first["totals"]["journal_records"] + 1

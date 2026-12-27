@@ -163,6 +163,10 @@ beforeEach(() => {
     label_counts: {TP_FIRST: 1800, SL_FIRST: 4200, TIMEOUT: 1340, AMBIGUOUS: 17},
     label_counts_pct: {TP_FIRST: 24.47, SL_FIRST: 57.09, TIMEOUT: 18.21, AMBIGUOUS: 0.23},
     label_excluded: {missing_atr: 65, zero_atr: 0, insufficient_future: 120, gap_in_lookahead: 0},
+    first_degraded: [
+      {symbol: 'BTCUSDT', interval: '1m', missing_steps: 12, rows: 4000},
+      {symbol: 'ETHUSDT', interval: '1m', missing_steps: 5, rows: 3542},
+    ],
     series: [],
   } as never);
   mockedApi.systemSelfcheck.mockResolvedValue({
@@ -513,6 +517,7 @@ describe('dataset build button (0.1.37, DATA-003)', () => {
     expect(mockedApi.historyDatasetBuild).toHaveBeenCalledWith('ALL', '1m');
     expect(container.textContent).toContain('Датасет abc123abc123abcd (1m): є прогалини в даних');
     expect(container.textContent).toContain('Пропущено свічок загалом: 17');
+    expect(container.textContent).toContain('Серії з прогалинами: BTCUSDT (1m): пропущено свічок 12');
     expect(container.textContent).toContain('Повних рядків ознак: 7,400');
     expect(container.textContent).toContain('Міток triple-barrier: розмічено 7,357');
     expect(container.textContent).toContain('спочатку тейк 1,800 (24.47%)');
@@ -993,8 +998,8 @@ describe('0.1.62 topbar cleanup, sidebar settings/logs, auto dataset rebuild', (
     await act(async () => { logsButton.click(); });
     const area = container.querySelector<HTMLTextAreaElement>('.logs-text')!;
     expect(area).toBeTruthy();
-    expect(area.value).toContain('Версія: 0.2.87');
-    expect(container.querySelector('footer.footer')?.textContent).toContain('0.2.87'); // футер без застарілої 0.1.47
+    expect(area.value).toContain('Версія: 0.2.88');
+    expect(container.querySelector('footer.footer')?.textContent).toContain('0.2.88'); // футер без застарілої 0.1.47
     expect(area.value).toContain('Самоперевірка:');
     const copyButton = [...container.querySelectorAll<HTMLButtonElement>('button')]
       .find(button => button.textContent?.includes('Копіювати діагностику'))!;

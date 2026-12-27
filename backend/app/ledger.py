@@ -538,6 +538,19 @@ class Ledger:
             ).fetchall()
             return {(row["account_code"], row["asset"]): Decimal(row["amount"]) for row in rows}
 
+    def head_token(self) -> tuple[int, int]:
+        """DIAG-001r (0.2.88): дешевий токен стану журналу (count, max id).
+
+        Два індексні агреґати замість повного проходу — display-кеші
+        (статуси/історія угод) звіряють свіжість ним; кожен post змінює
+        токен гарантовано."""
+        with self._lock:
+            self._ensure_open()
+            row = self._connection.execute(
+                "SELECT COUNT(*), COALESCE(MAX(entry_id), 0) FROM journal_entries"
+            ).fetchone()
+            return int(row[0]), int(row[1])
+
     def _assert_no_orphan_postings(self) -> None:
         orphan = self._connection.execute(
             "SELECT p.posting_id, p.entry_id FROM journal_postings p "

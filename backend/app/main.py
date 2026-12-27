@@ -257,7 +257,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         await service.client.close()
 
 
-app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.2.87", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.2.88", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
 logger = logging.getLogger(__name__)
 
@@ -1361,6 +1361,36 @@ async def candles(symbol: str, interval: str = Query("1m"), limit: int = Query(1
 _WALLET_AMOUNT_PATTERN = re.compile(r"^\d+(\.\d+)?$")
 
 
+# DIAG-001r (0.2.88): display-кеш снапшоту гаманця за токеном голови
+# журналу (TTL 30 с). wallet/status і protective/status опитувалися
+# кожні кілька секунд і кожен перечитував+аудитив увесь журнал угод
+# (подвійна робота на кожен тік). Кеш — лише для статусних payload'ів:
+# кожен post у журнал змінює токен (стан після угод одразу свіжий),
+# а торгові/ризикові шляхи викликають wallet.snapshot() напряму
+# (повний свіжий аудит) і кеш не зачіпають.
+_WALLET_SNAPSHOT_CACHE: dict = {"wallet": None, "token": None, "at": 0.0, "snapshot": None}
+_WALLET_SNAPSHOT_CACHE_LOCK = threading.Lock()
+
+
+def _wallet_snapshot_cached():
+    wallet = _get_wallet()
+    token = wallet.ledger_head_token()
+    now = time.monotonic()
+    with _WALLET_SNAPSHOT_CACHE_LOCK:
+        # Ідентичність гаманця в ключі: різні леджери можуть збігатися за
+        # (count, max id) — чужий снапшот ніколи не віддається.
+        if _WALLET_SNAPSHOT_CACHE["snapshot"] is not None \
+                and _WALLET_SNAPSHOT_CACHE.get("wallet") is wallet \
+                and _WALLET_SNAPSHOT_CACHE["token"] == token \
+                and now - _WALLET_SNAPSHOT_CACHE["at"] < 30.0:
+            return _WALLET_SNAPSHOT_CACHE["snapshot"]
+    snapshot = wallet.snapshot()
+    with _WALLET_SNAPSHOT_CACHE_LOCK:
+        _WALLET_SNAPSHOT_CACHE.update(
+            {"wallet": wallet, "token": token, "at": now, "snapshot": snapshot})
+    return snapshot
+
+
 @app.get("/api/wallet/trades")
 async def wallet_trades():
     """Executed paper trades from the journal, newest first (history UI)."""
@@ -1397,7 +1427,7 @@ async def wallet_status():
         # 0.2.46: snapshot() перечитує весь журнал угод — у потоці, щоб він
         # не блокував event loop (ціни/свічки/heartbeat) під навантаженням.
         return await asyncio.to_thread(
-            lambda: _wallet_payload(_get_wallet().snapshot(), _current_fee_mode()))
+            lambda: _wallet_payload(_wallet_snapshot_cached(), _current_fee_mode()))
     except WalletError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except OSError as exc:
@@ -3149,7 +3179,7 @@ async def _protective_status_payload() -> dict:
     store = _get_protective_store()
 
     def _load_orders_and_snapshot():
-        return store.list_orders(), _get_wallet().snapshot()
+        return store.list_orders(), _wallet_snapshot_cached()
 
     # 0.2.40: синхронні читання сховищ — у потоці, не на event loop
     # (під GIL-навантаженням фоновим прогоном пустіли саме такі запити).

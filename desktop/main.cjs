@@ -78,6 +78,8 @@ const LONG_RUNNING_API_ROUTES = new Set([
   '/api/predictions/status',
   // DIAG-001q (0.2.87): арена віддає ще й глобальний рейтинг із першими місцями.
   '/api/predictions/arena',
+  // DIAG-001r (0.2.88): історія всіх угод може перевищувати стандартну стелю.
+  '/api/wallet/trades',
 ]);
 function isLongRunningApiRoute(route) {
   return LONG_RUNNING_API_ROUTES.has(String(route).split('?')[0]);

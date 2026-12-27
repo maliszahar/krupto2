@@ -24,6 +24,21 @@ def _wallet(tmp_path, opening="10000"):
     return ledger, wallet
 
 
+def test_trade_history_is_memoized_until_ledger_changes(tmp_path):
+    # DIAG-001r (0.2.88): display-шлях історії угод кешується за токеном
+    # голови журналу; нова угода токен змінює — історія завжди свіжа.
+    _ledger, wallet = _wallet(tmp_path)
+    wallet.buy_market("BTCUSDT", D("1000"), D("100000"), POLICY, "memo-buy")
+    first = wallet.trade_history()
+    assert len(first) == 1
+    assert wallet.trade_history() is first
+    wallet.sell_market("BTCUSDT", D("0.00499"), D("110000"), POLICY, "memo-sell")
+    refreshed = wallet.trade_history()
+    assert len(refreshed) == 2
+    assert refreshed[0].idempotency_key == "memo-sell"
+    assert refreshed[0].side == "SELL"
+
+
 def test_buy_spends_amount_including_fee_and_records_position(tmp_path):
     ledger, wallet = _wallet(tmp_path)
     result = wallet.buy_market("BTCUSDT", D("1000"), D("100000"), POLICY, "buy-1")

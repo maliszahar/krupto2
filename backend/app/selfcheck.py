@@ -265,8 +265,14 @@ def _dataset_check(dataset_store, history_store=None) -> dict:
                       f"Останній датасет (інтервал {latest.get('interval') or '—'}) зібрано не повністю ({counts}).{error_note}{skipped_note}",
                       "Натисніть «Зробити все автоматично» ще раз — ПОШКОДЖЕНІ Parquet-серії переекспортуються автоматично; вручну: «Експорт у Parquet» для цього інтервалу, потім «Зібрати датасет». Серії, яких просто немає для цього інтервалу (монета не тягнеться на ньому), автоматично виключаються з датасету і помилками не рахуються.")
     if overall == "DEGRADED":
+        degraded = latest.get("degraded_series") or latest.get("first_degraded") or []
+        names = ", ".join(
+            f"{item.get('symbol')} ({item.get('interval') or '—'}): пропущено свічок {item.get('missing_steps')}"
+            for item in degraded[:5] if isinstance(item, dict) and item.get("symbol"))
+        more = f" та інші ({len(degraded) - 5} серій)" if len(degraded) > 5 else ""
+        degraded_note = f" Серії з прогалинами: {names}{more}." if names else ""
         return _check("dataset", "Датасет даних (DATA-003)", "warn",
-                      f"Останній датасет із прогалинами ({counts}; пропущено свічок: {latest.get('total_missing_steps')}).{skipped_note}",
+                      f"Останній датасет із прогалинами ({counts}; пропущено свічок: {latest.get('total_missing_steps')}).{degraded_note}{skipped_note}",
                       "Дозберіть історію кнопками вище, переекспортуйте в Parquet і зберіть датасет ще раз.")
     return _check("dataset", "Датасет даних (DATA-003)", "ok",
                   f"Останній датасет цілий ({counts}).{skipped_note}")

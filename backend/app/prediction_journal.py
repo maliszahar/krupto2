@@ -275,6 +275,11 @@ class PredictionJournalStore:
         # DIAG-001d: дисковий статус-кеш (count/invalid/хвіст): холодний
         # старт віддає status() без повного скану журналу арени.
         self._status_cache_path = self._path.with_suffix(".status.json")
+        # DIAG-001r (0.2.88): кеш готового реєстру експериментів за stat
+        # журналу — повторні виклики (сторінка «Битва AI» + оновлення)
+        # не перегруповують усі записи щоразу.
+        self._registry_cache_stat: tuple[int, int] | None = None
+        self._registry_cache_result: dict | None = None
 
     @property
     def path(self) -> Path:
@@ -563,46 +568,55 @@ class PredictionJournalStore:
         experiment with 30 runs and 29 negatives cannot pose as a win.
         """
         with self._lock:
+            stat_key = self._file_stat_key()
+            # DIAG-001r (0.2.88): готовий реєстр для незмінного журналу
+            # віддається з кешу — без перегрупування всіх записів.
+            if self._registry_cache_result is not None \
+                    and self._registry_cache_stat == stat_key:
+                return self._registry_cache_result
             records, invalid = self._read_records()
-        grouped: dict[tuple, dict] = {}
-        for record in records:
-            for key, metric_label, metric, negative in _experiment_entries(record):
-                row = grouped.get(key)
-                if row is None:
-                    row = {
-                        "kind": key[0], "symbol": key[1], "interval": key[2],
-                        "strategy": key[3], "variant": key[4],
-                        "runs": 0, "negative_runs": 0,
-                        "metric_label": metric_label,
-                        "best_pct": None, "worst_pct": None,
-                        "first_seq": record.get("seq"), "last_seq": record.get("seq"),
-                    }
-                    grouped[key] = row
-                row["runs"] += 1
-                if negative:
-                    row["negative_runs"] += 1
-                if isinstance(metric, (int, float)) and not isinstance(metric, bool):
-                    value = float(metric)
-                    row["best_pct"] = value if row["best_pct"] is None else max(row["best_pct"], value)
-                    row["worst_pct"] = value if row["worst_pct"] is None else min(row["worst_pct"], value)
-                row["last_seq"] = record.get("seq")
-        experiments = sorted(
-            grouped.values(),
-            key=lambda r: (-r["runs"], r["kind"], r["symbol"], r["strategy"], r["variant"]))
-        return {
-            "experiments": experiments,
-            "totals": {
-                "experiments": len(experiments),
-                "journal_records": len(records),
-                "experiment_runs": sum(row["runs"] for row in experiments),
-                "negative_runs": sum(row["negative_runs"] for row in experiments),
-                "experiments_with_negatives": sum(
-                    1 for row in experiments if row["negative_runs"] > 0),
+            grouped: dict[tuple, dict] = {}
+            for record in records:
+                for key, metric_label, metric, negative in _experiment_entries(record):
+                    row = grouped.get(key)
+                    if row is None:
+                        row = {
+                            "kind": key[0], "symbol": key[1], "interval": key[2],
+                            "strategy": key[3], "variant": key[4],
+                            "runs": 0, "negative_runs": 0,
+                            "metric_label": metric_label,
+                            "best_pct": None, "worst_pct": None,
+                            "first_seq": record.get("seq"), "last_seq": record.get("seq"),
+                        }
+                        grouped[key] = row
+                    row["runs"] += 1
+                    if negative:
+                        row["negative_runs"] += 1
+                    if isinstance(metric, (int, float)) and not isinstance(metric, bool):
+                        value = float(metric)
+                        row["best_pct"] = value if row["best_pct"] is None else max(row["best_pct"], value)
+                        row["worst_pct"] = value if row["worst_pct"] is None else min(row["worst_pct"], value)
+                    row["last_seq"] = record.get("seq")
+            experiments = sorted(
+                grouped.values(),
+                key=lambda r: (-r["runs"], r["kind"], r["symbol"], r["strategy"], r["variant"]))
+            result = {
+                "experiments": experiments,
+                "totals": {
+                    "experiments": len(experiments),
+                    "journal_records": len(records),
+                    "experiment_runs": sum(row["runs"] for row in experiments),
+                    "negative_runs": sum(row["negative_runs"] for row in experiments),
+                    "experiments_with_negatives": sum(
+                        1 for row in experiments if row["negative_runs"] > 0),
+                    "invalid_lines": invalid,
+                },
                 "invalid_lines": invalid,
-            },
-            "invalid_lines": invalid,
-        }
+            }
 
+            self._registry_cache_stat = stat_key
+            self._registry_cache_result = result
+            return result
 
 def _experiment_entries(record: dict):
     """Yield (key, metric_label, metric_pct|None, negative|None) per record.

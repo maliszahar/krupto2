@@ -344,6 +344,7 @@ def test_selfcheck_unavailable_skipped_pair_is_not_actionable(tmp_path):
     assert checks["dataset"]["status"] == "warn"  # прогалина BTC лишається
     assert "Пари без історії на Binance автоматично пропускаються" in detail
     assert "SNDKBUSDT" in detail
+    assert "Серії з прогалинами: BTCUSDT (1m): пропущено свічок 1" in detail
     assert "виключено без Parquet" not in detail
 
 
