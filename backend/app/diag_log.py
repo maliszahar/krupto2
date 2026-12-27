@@ -37,6 +37,8 @@ _logger.propagate = False
 _logger.setLevel(logging.INFO)
 _configured_path: Path | None = None
 _stall_file = None
+_fatal_file = None
+FATAL_FILE_PREFIX = "fatal"
 
 
 def configure_diagnostic_log(data_dir: str | Path) -> Path:
@@ -55,6 +57,7 @@ def configure_diagnostic_log(data_dir: str | Path) -> Path:
     _logger.addHandler(handler)
     _configured_path = path
     _open_stall_file(directory)
+    _enable_fatal_dump(directory)
     _logger.info("SESSION_START pid=%s", _pid())
     return path
 
@@ -67,6 +70,22 @@ def _open_stall_file(directory: Path) -> Path:
         if _stall_file is not None:
             _stall_file.close()
         _stall_file = open(path, "a", encoding="utf-8")  # noqa: SIM115 - kept open for faulthandler
+    return path
+
+
+def _enable_fatal_dump(directory: Path) -> Path:
+    """DIAG-001c: write the Python stack of all threads on a native crash.
+
+    faulthandler catches access violations (0xC0000005) and similar fatal
+    signals, which otherwise end the process with no Python traceback.
+    """
+    global _fatal_file
+    path = directory / f"{FATAL_FILE_PREFIX}-{os.getpid()}.log"
+    if _fatal_file is None or _fatal_file.name != str(path):
+        if _fatal_file is not None:
+            _fatal_file.close()
+        _fatal_file = open(path, "a", encoding="utf-8")  # noqa: SIM115 - kept open for faulthandler
+    faulthandler.enable(file=_fatal_file, all_threads=True)
     return path
 
 

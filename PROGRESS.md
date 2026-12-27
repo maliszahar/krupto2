@@ -794,6 +794,10 @@
 - Аналіз `diagnostics-2.log` (27.12, 13:43–14:14): 259 LOOP_LAG (медіана 1.4 с, макс 23.3 с), 344 SLOW_HTTP (ConnectTimeout через 18–36 с, 24hr до 61.9 с), 19 CANDLE_FAIL (stage=server_time і klines). Функцію, що блокує, файл не називає: потрібен `stall-<pid>.log` з нового запуску.
 - Тести: backend 737 passed.
 
+## Версія 0.2.81
+- DIAG-001c: `faulthandler.enable` у `logs/fatal-<pid>.log`. Тести diag: 7 passed. Версію піднято до 0.2.81.
+- diagnostics-3.log: після перезапусків кожен новий backend одразу отримує пачку запитів ticker/24hr і bookTicker (поновлення опитування з фронтенду), loop лагає 1–6 с, потім падіння 0xC0000005. Стек падіння ще не отримано (UNVERIFIED).
+
 ## Версія 0.2.80
 - Піднято версію з 0.2.72 до 0.2.80 (package.json, package-lock.json, backend API, футер і тест UI). Тести: Vitest 140 passed, Node 37 pass.
 - backend-start.log (27.12, 12:20–12:21): 6 падінь із кодом 3221225477 (0xC0000005, access violation). Процес падав у перші секунди після старту, після 5 спроб backend не відновився. Python-трейсбеку немає, тож причина в нативному коді (кандидати: pyarrow/numpy). UNVERIFIED. Наступний крок: `faulthandler.enable()` у файл у папці даних, щоб зафіксувати стек при access violation.

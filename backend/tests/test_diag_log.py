@@ -1,6 +1,7 @@
 """DIAG-001: diagnostic log records real timing problems and nothing else."""
 
 import asyncio
+import faulthandler
 import os
 import time
 
@@ -93,3 +94,9 @@ def test_log_lines_carry_pid(tmp_path):
     path = diag_log.configure_diagnostic_log(tmp_path)
     diag_log.record("TEST_LINE", "x=1")
     assert f"pid={os.getpid()} TEST_LINE x=1" in _read(path)
+
+
+def test_fatal_dump_is_enabled_and_file_created(tmp_path):
+    diag_log.configure_diagnostic_log(tmp_path)
+    assert faulthandler.is_enabled()
+    assert (tmp_path / "logs" / f"fatal-{os.getpid()}.log").exists()
