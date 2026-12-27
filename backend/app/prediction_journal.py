@@ -32,6 +32,9 @@ from pathlib import Path
 
 JOURNAL_VERSION = "prediction-journal-v1"
 _MAX_STATUS_RECORDS = 50
+# DIAG-001: стеля stat-кешу записів (як у prediction_log): понад неї кожне
+# читання лишається чесним повним скануванням, але RAM не утримується.
+_JOURNAL_CACHE_MAX = 400_000
 
 
 class PredictionJournalError(ValueError):
@@ -259,14 +262,35 @@ class PredictionJournalStore:
     def __init__(self, data_dir: str | Path) -> None:
         self._path = Path(data_dir).expanduser() / "prediction_journal" / "journal.jsonl"
         self._lock = threading.Lock()
+        # DIAG-001 (27.12): stat-кеш розпарсених записів. Раніше КОЖЕН
+        # status()/append() перечитував і_fingerprint-валідував весь журнал
+        # арени; predictions/status і звірка кличуть status() регулярно,
+        # і на великому журналі це секунди під локом на старті (разом із
+        # prediction_log.status — за межами IPC-бюджетів 8/30 с).
+        self._cache_stat: tuple[int, int] | None = None
+        self._cache_records: list[dict] | None = None
+        self._cache_invalid: int = 0
 
     @property
     def path(self) -> Path:
         return self._path
 
+    def _file_stat_key(self) -> tuple[int, int]:
+        try:
+            stat = self._path.stat()
+        except OSError:
+            return (-1, -1)
+        return (stat.st_size, stat.st_mtime_ns)
+
     def _read_records(self) -> tuple[list[dict], int]:
-        """Valid records in order + count of damaged lines."""
-        if not self._path.exists():
+        """Valid records in order + count of damaged lines (stat-cached)."""
+        stat_key = self._file_stat_key()
+        if self._cache_records is not None and self._cache_stat == stat_key:
+            return list(self._cache_records), self._cache_invalid
+        if stat_key == (-1, -1):
+            self._cache_stat = stat_key
+            self._cache_records = []
+            self._cache_invalid = 0
             return [], 0
         records: list[dict] = []
         invalid = 0
@@ -296,7 +320,11 @@ class PredictionJournalStore:
                 continue
             records.append(record)
             expected_prev = record["record_id"]
-        return records, invalid
+        if self._file_stat_key() == stat_key and len(records) <= _JOURNAL_CACHE_MAX:
+            self._cache_stat = stat_key
+            self._cache_records = records
+            self._cache_invalid = invalid
+        return list(records), invalid
 
     @staticmethod
     def _record_valid(record: dict) -> bool:
@@ -344,6 +372,16 @@ class PredictionJournalStore:
                 handle.write(_canonical(stored) + "\n")
                 handle.flush()
                 os.fsync(handle.fileno())
+            # DIAG-001: кеш подовжуємо щойно записаним валідним записом
+            # (records вище — чесне свіже читання під цим самим локом);
+            # понад стелю кеш скидаємо, наступне читання просканує файл.
+            if len(records) <= _JOURNAL_CACHE_MAX:
+                self._cache_records = [*records, stored]
+                self._cache_stat = self._file_stat_key()
+                self._cache_invalid = invalid
+            else:
+                self._cache_records = None
+                self._cache_stat = None
             return stored
 
     def per_symbol_runs(self) -> dict[str, int]:

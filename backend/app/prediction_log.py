@@ -624,6 +624,18 @@ class PredictionLogStore:
             return True
         if has_prefix:
             return self._agg_catch_up(state, covered_size, prefix_sha256, stat_key)
+        # DIAG-001 (27.12, таймаути status на холодному старті): legacy v4
+        # (або v5 без prefix_sha256) хешем префікса не звірити. Якщо журнал
+        # лише виріс від покритої межі, наздоганяємо за хеш-ланцюгом:
+        # останній запис префікса у файлі == chain_head сайдкара, а перший
+        # запис хвоста явно посилається на нього. Без цього перший
+        # status() після оновлення з 0.2.83 робив повний скан (620 тис.
+        # рядків) і не вкладався в IPC-таймаути 8/30 с.
+        chain_head = payload.get("chain_head")
+        if isinstance(covered_size, int) and not isinstance(covered_size, bool) \
+                and isinstance(chain_head, str) \
+                and 0 <= covered_size < stat_key[0]:
+            return self._agg_chain_catch_up(state, covered_size, chain_head, stat_key)
         return False
 
     def _verify_prefix(self, covered_size: int, prefix_sha256: str):
@@ -674,6 +686,94 @@ class PredictionLogStore:
             return False
         if self._file_stat_key() != stat_key:
             return False  # зовнішній запис під час catch-up — не встановлюємо
+        self._agg_state = state
+        self._agg_state_stat = stat_key
+        self._agg_hasher = hasher
+        self._agg_hasher_size = stat_key[0]
+        self._persist_agg_state(force=True)
+        return True
+
+    def _prefix_tail_record_id(self, covered_size: int) -> str | None:
+        """record_id останнього повного рядка журналу[0:covered_size].
+
+        Межа префікса має бути кінцем рядка (байт перед нею — переведення
+        рядка): інакше запис не міг бути зроблений цим застосунком під
+        цей вміст файлу. None — межу/запис не підтверджено."""
+        if covered_size == 0:
+            return ""
+        try:
+            with self._path.open("rb") as handle:
+                handle.seek(covered_size - 1)
+                if handle.read(1) != b"\n":
+                    return None
+                buffer = b""
+                position = covered_size - 1  # перед кінцевим переведенням рядка
+                while position > 0:
+                    step = min(position, 65536)
+                    position -= step
+                    handle.seek(position)
+                    buffer = handle.read(step) + buffer
+                    lines = buffer.split(b"\n")
+                    for raw in reversed(lines[1:]):
+                        if raw.strip():
+                            record = json.loads(raw.decode("utf-8"))
+                            rid = record.get("record_id") if isinstance(record, dict) else None
+                            return rid if isinstance(rid, str) else None
+                    buffer = lines[0]
+                if buffer.strip():
+                    record = json.loads(buffer.decode("utf-8"))
+                    rid = record.get("record_id") if isinstance(record, dict) else None
+                    return rid if isinstance(rid, str) else None
+                return None
+        except (OSError, ValueError, UnicodeDecodeError):
+            return None
+
+    def _agg_chain_catch_up(self, state: dict, covered_size: int, chain_head: str,
+                            stat_key: tuple[int, int]) -> bool:
+        """Advance a legacy (v4) sidecar state over the journal tail.
+
+        Caller holds _lock. Зв'язок хвоста зі станом доводиться хеш-
+        ланцюгом на межі: останній запис префікса у файлі має бути
+        chain_head сайдкара, а перший запис хвоста — валідним і явно
+        мати prev_fingerprint == chain_head. Префікс потоково хешується
+        (без парсингу) для майбутніх v5-персистів. Будь-який розрив —
+        False і чесна повна перебудова, як раніше."""
+        if self._prefix_tail_record_id(covered_size) != chain_head:
+            return False
+        hasher = hashlib.sha256()
+        expected_prev = chain_head
+        linked = False
+        try:
+            with self._path.open("rb") as handle:
+                remaining = covered_size
+                while remaining > 0:
+                    chunk = handle.read(min(1 << 20, remaining))
+                    if not chunk:
+                        return False  # журнал коротший за покритий префікс
+                    hasher.update(chunk)
+                    remaining -= len(chunk)
+                for raw in handle:
+                    hasher.update(raw)
+                    for line in raw.decode("utf-8").splitlines():
+                        record, expected_prev = self._validated_record(line, expected_prev)
+                        if record is None:
+                            if not linked:
+                                return False  # хвіст не доводить зв'язок із префіксом
+                            state["invalid"] += 1
+                            continue
+                        if not linked:
+                            if record.get("prev_fingerprint") != chain_head:
+                                return False  # без явного лінку префіксу не довіряємо
+                            linked = True
+                        if record.get("kind") == "resolution":
+                            if not self._agg_apply_resolution(state, record):
+                                return False
+                        elif self._is_prediction(record):
+                            self._agg_apply_prediction(state, record)
+        except (OSError, UnicodeDecodeError):
+            return False
+        if not linked or self._file_stat_key() != stat_key:
+            return False  # хвіст порожній/зовнішній запис під час catch-up
         self._agg_state = state
         self._agg_state_stat = stat_key
         self._agg_hasher = hasher

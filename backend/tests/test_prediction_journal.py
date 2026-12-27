@@ -190,3 +190,34 @@ def test_hash_chain_detects_rewrite_with_recomputed_fingerprints(tmp_path):
     assert status["invalid_lines"] >= 1
     with pytest.raises(PredictionJournalError, match="пошкоджені рядки"):
         fresh.append(_record("ADAUSDT"))
+
+
+def test_status_served_from_stat_cache_until_file_changes(tmp_path, monkeypatch):
+    # DIAG-001 (27.12): status() перестав перечитувати журнал арени на
+    # кожен виклик; зовнішня зміна файлу (stat) мусить ловитися чесно.
+    from pathlib import Path
+
+    store = PredictionJournalStore(tmp_path)
+    store.append(_record())
+    store.append(_record("ETHUSDT"))
+    assert store.status()["count"] == 2
+
+    original_read_text = Path.read_text
+
+    def forbidden(self, *args, **kwargs):
+        raise AssertionError("journal re-read despite valid stat cache")
+
+    monkeypatch.setattr(Path, "read_text", forbidden)
+    try:
+        assert store.status()["count"] == 2
+    finally:
+        monkeypatch.setattr(Path, "read_text", original_read_text)
+
+    # External damage changes stat -> honest rescan, append refused.
+    path = tmp_path / "prediction_journal" / "journal.jsonl"
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write("garbage\n")
+    status = store.status()
+    assert status["count"] == 2 and status["invalid_lines"] == 1
+    with pytest.raises(PredictionJournalError, match="пошкоджені рядки"):
+        store.append(_record("ADAUSDT"))

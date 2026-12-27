@@ -254,6 +254,89 @@ def test_streaming_read_semantics_blank_crlf_no_trailing_newline(tmp_path):
     assert keys == store2._keys_cache
 
 
+def _downgrade_to_v4(store):
+    """Rewrite the on-disk sidecar as a legacy v4 (no prefix hash, no series)
+    and freeze the in-memory persist throttle so follow-up appends leave
+    the v4 sidecar stale — the user's 0.2.83 → fix upgrade scenario."""
+    import time as _time
+
+    def downgrade(payload):
+        payload["version"] = 4
+        payload.pop("prefix_sha256", None)
+        payload.pop("series", None)
+
+    _rewrite_sidecar(store, downgrade)
+    store._agg_last_persist = _time.monotonic()
+
+
+def test_v4_sidecar_stale_tail_catches_up_via_chain_without_scan(tmp_path, monkeypatch):
+    store1 = PredictionLogStore(tmp_path)
+    store1.append_many([_pending(i) for i in range(3)])
+    store1.status()
+    _downgrade_to_v4(store1)
+    store1.append_many([_pending(3), _pending(4)])
+    assert _read_sidecar(store1)["version"] == 4
+    assert _read_sidecar(store1)["size"] < store1.path.stat().st_size
+
+    store2 = PredictionLogStore(tmp_path)
+    calls = _count_scans(store2, monkeypatch)
+    assert store2.status() == {"count": 5, "pending": 5, "invalid_lines": 0}
+    assert calls["records"] == 0  # chain catch-up over the tail only
+    upgraded = _read_sidecar(store2)
+    assert upgraded["version"] == 5
+    assert upgraded["prefix_sha256"] == hashlib.sha256(store1.path.read_bytes()).hexdigest()
+
+    _sidecar_path(store2).unlink(missing_ok=True)
+    store3 = PredictionLogStore(tmp_path)
+    assert store3.per_symbol_stats() == store2.per_symbol_stats()
+    assert store3.status() == store2.status()
+
+
+def test_v4_chain_catchup_broken_first_link_falls_back_to_scan(tmp_path, monkeypatch):
+    store1 = PredictionLogStore(tmp_path)
+    store1.append_many([_pending(i) for i in range(3)])
+    store1.status()
+    _downgrade_to_v4(store1)
+    store1.append_many([_pending(3)])
+
+    # Break the tail link externally: valid self-fingerprint, wrong prev.
+    lines = store1.path.read_text(encoding="utf-8").splitlines()
+    tail = json.loads(lines[-1])
+    body = {key: value for key, value in tail.items() if key != "record_id"}
+    body["prev_fingerprint"] = "0" * 64
+    body["record_id"] = _fingerprint(body)
+    lines[-1] = _canonical(body)
+    store1.path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    store2 = PredictionLogStore(tmp_path)
+    calls = _count_scans(store2, monkeypatch)
+    # Honest fallback: prefix counted, broken tail line reported damaged.
+    assert store2.status() == {"count": 3, "pending": 3, "invalid_lines": 1}
+    assert calls["records"] == 1
+
+
+def test_v4_chain_catchup_bad_sidecar_head_falls_back_to_scan(tmp_path, monkeypatch):
+    store1 = PredictionLogStore(tmp_path)
+    store1.append_many([_pending(i) for i in range(3)])
+    store1.status()
+
+    def corrupt_head(payload):
+        payload["version"] = 4
+        payload.pop("prefix_sha256", None)
+        payload.pop("series", None)
+        payload["chain_head"] = "f" * 64
+
+    _rewrite_sidecar(store1, corrupt_head)
+    import time as _time
+    store1._agg_last_persist = _time.monotonic()
+    store1.append_many([_pending(3)])
+
+    store2 = PredictionLogStore(tmp_path)
+    calls = _count_scans(store2, monkeypatch)
+    assert store2.status() == {"count": 4, "pending": 4, "invalid_lines": 0}
+    assert calls["records"] == 1  # prefix tail id != sidecar head -> full scan
+
+
 def test_append_lf_bytes_and_prefix_hash_invariant(tmp_path):
     store1 = PredictionLogStore(tmp_path)
     store1.append_many([_record(bar_index=i) for i in range(3)])
