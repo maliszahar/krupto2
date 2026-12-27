@@ -972,8 +972,8 @@ describe('0.1.62 topbar cleanup, sidebar settings/logs, auto dataset rebuild', (
     await act(async () => { logsButton.click(); });
     const area = container.querySelector<HTMLTextAreaElement>('.logs-text')!;
     expect(area).toBeTruthy();
-    expect(area.value).toContain('Версія: 0.2.67');
-    expect(container.querySelector('footer.footer')?.textContent).toContain('0.2.67'); // футер без застарілої 0.1.47
+    expect(area.value).toContain('Версія: 0.2.68');
+    expect(container.querySelector('footer.footer')?.textContent).toContain('0.2.68'); // футер без застарілої 0.1.47
     expect(area.value).toContain('Самоперевірка:');
     const copyButton = [...container.querySelectorAll<HTMLButtonElement>('button')]
       .find(button => button.textContent?.includes('Копіювати діагностику'))!;
@@ -1629,6 +1629,44 @@ describe('0.2.23 per-bar predictions for all coins (bulk)', () => {
     expect(container.textContent).toContain('Масовий прогін завершено: 2 монет');
     expect(container.textContent).toContain('записано 42 нових прогнозів по свічках');
   });
+  it('keeps watching the bulk run across a transient polling failure (0.2.68)', async () => {
+    localStorage.setItem('crypto-ai-scalper.workspace.v1', JSON.stringify({
+      symbol: 'BTCUSDT', interval: '1m', sidebarOpen: true, page: 'Навчання ШІ',
+    }));
+    mockedApi.historyDatasetStatus.mockResolvedValue({
+      datasets: [{dataset_id: 'abc', interval: '1m', as_of_ms: null, built_at: '2026-12-21T10:00:00Z', status: 'OK', series_count: 5, ok_count: 5, degraded_count: 0, invalid_count: 0, error_count: 0, total_rows: 10000, total_missing_steps: 0, total_feature_rows: 9900}],
+      count: 1,
+    } as never);
+    mockedApi.historyStatus.mockResolvedValue({
+      entries: [{symbol: 'BTCUSDT', interval: '1m', candles: 1000}],
+      total_bytes: 0, last_error: null,
+    } as never);
+    const base = {interval: '1m', horizon: 5, total: 2, skipped_done: 0, failed: [] as string[],
+      current: null, started_at: '2026-12-26T10:00:00Z', finished_at: null,
+      cancelled: false, cancel_requested: false, error: null};
+    mockedApi.historyPerBarAll.mockResolvedValue({...base, running: true, done: 0, recorded: 0} as never);
+    let calls = 0;
+    mockedApi.historyPerBarAllStatus.mockImplementation(async () => {
+      calls += 1;
+      if (calls === 1) return {...base, running: true, done: 0, recorded: 0} as never; // автозапуск бачить: прогін уже йде
+      if (calls === 2) throw new Error('IPC timeout'); // збій полінгу під навантаженням тренування
+      if (calls === 3) return {...base, running: true, done: 1, recorded: 7} as never;
+      return {...base, running: false, done: 2, recorded: 21, finished_at: '2026-12-26T10:02:00Z'} as never;
+    });
+    vi.useFakeTimers();
+    try {
+      await renderApp();
+      const button = [...container.querySelectorAll<HTMLButtonElement>('button')]
+        .find(candidate => candidate.textContent?.includes('Прогнози по всіх монетах'))!;
+      await act(async () => { button.click(); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(20000); });
+    } finally { vi.useRealTimers(); }
+    expect(mockedApi.historyPerBarAll).toHaveBeenCalledWith('1m', 5);
+    expect(container.textContent).toContain('Масовий прогін завершено: 2 монет');
+    expect(container.textContent).toContain('записано 21 нових прогнозів');
+    expect(container.textContent).toContain('Битва AI'); // 0.2.68: перейменована сторінка арени
+  });
+
 });
 
 describe('0.2.42 launch auto-training', () => {
@@ -2194,7 +2232,7 @@ describe('0.1.106 forecasts page (PRED-002 list)', () => {
 
   it('renders forecasts with outcomes and filters by result', async () => {
     localStorage.setItem('crypto-ai-scalper.workspace.v1', JSON.stringify({
-      symbol: 'BTCUSDT', interval: '1m', sidebarOpen: true, page: 'Прогнози',
+      symbol: 'BTCUSDT', interval: '1m', sidebarOpen: true, page: 'Битва AI',
     }));
     mockedApi.predictionsList.mockResolvedValue(listReport as never);
     await renderApp();
@@ -2221,7 +2259,7 @@ describe('0.1.106 forecasts page (PRED-002 list)', () => {
 
   it('shows the Platt correction line and Bonferroni-adjusted interval (0.2.11)', async () => {
     localStorage.setItem('crypto-ai-scalper.workspace.v1', JSON.stringify({
-      symbol: 'BTCUSDT', interval: '1m', sidebarOpen: true, page: 'Прогнози',
+      symbol: 'BTCUSDT', interval: '1m', sidebarOpen: true, page: 'Битва AI',
     }));
     mockedApi.predictionsList.mockResolvedValue({
       ...listReport,
@@ -2249,7 +2287,7 @@ describe('0.1.106 forecasts page (PRED-002 list)', () => {
 
   it('shows the experiment registry with negative runs kept (0.2.12)', async () => {
     localStorage.setItem('crypto-ai-scalper.workspace.v1', JSON.stringify({
-      symbol: 'BTCUSDT', interval: '1m', sidebarOpen: true, page: 'Прогнози',
+      symbol: 'BTCUSDT', interval: '1m', sidebarOpen: true, page: 'Битва AI',
     }));
     mockedApi.predictionsList.mockResolvedValue(listReport as never);
     mockedApi.predictionsExperiments.mockResolvedValue({
@@ -2279,7 +2317,7 @@ describe('0.1.106 forecasts page (PRED-002 list)', () => {
 
   it('shows the model arena with leader verdict (0.1.110)', async () => {
     localStorage.setItem('crypto-ai-scalper.workspace.v1', JSON.stringify({
-      symbol: 'BTCUSDT', interval: '1m', sidebarOpen: true, page: 'Прогнози',
+      symbol: 'BTCUSDT', interval: '1m', sidebarOpen: true, page: 'Битва AI',
     }));
     mockedApi.predictionsList.mockResolvedValue(listReport as never);
     mockedApi.predictionsArena.mockResolvedValue({
@@ -2337,7 +2375,7 @@ describe('0.1.106 forecasts page (PRED-002 list)', () => {
 
   it('shows an honest empty state pointing at the training page', async () => {
     localStorage.setItem('crypto-ai-scalper.workspace.v1', JSON.stringify({
-      symbol: 'BTCUSDT', interval: '1m', sidebarOpen: true, page: 'Прогнози',
+      symbol: 'BTCUSDT', interval: '1m', sidebarOpen: true, page: 'Битва AI',
     }));
     mockedApi.predictionsList.mockResolvedValue({
       predictions: [],
