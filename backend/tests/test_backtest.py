@@ -244,10 +244,10 @@ def test_backtest_result_changes_when_data_changes():
     assert changed["final_equity"] != base["final_equity"]
 
 
-def test_float64_simulation_matches_decimal_expectation_within_a_cent():
-    # RA-20 (0.2.51): float64-симуляція звіряється з Decimal-очікуванням —
-    # розбіжність у межах заявленого допуску (1 цент на цій довжині), а
-    # звіт бектесту несе явну примітку про межу float64.
+def test_decimal_kernel_matches_decimal_expectation_within_a_cent():
+    # BACKTEST-001 (0.9.0): симуляція переїхала на Decimal-ядро simulation-v1;
+    # float64 лишається лише джерелом вхідних цін Parquet. Звіт чесно маркує
+    # арифметику як decimal і несе примітку про конверсію входу.
     from decimal import Decimal
 
     from backend.app.backtest import _simulate
@@ -266,6 +266,6 @@ def test_float64_simulation_matches_decimal_expectation_within_a_cent():
     assert abs(Decimal(str(result["final_equity"])) - expected) <= Decimal("0.01")
 
     report = backtest_columns(_columns([100.0 + i for i in range(200)]), step_ms=STEP_MS)
-    assert report["arithmetic"] == "float64"
-    assert "float64" in report["precision_note"]
+    assert report["arithmetic"] == "decimal"
     assert "Decimal" in report["precision_note"]
+    assert "float64" in report["precision_note"]  # лише як джерело вхідних цін

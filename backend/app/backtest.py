@@ -37,7 +37,9 @@ from .features import FeatureError, compute_features
 from .forest import predict_proba as forest_predict_proba
 from .forest import train_forest
 from .history import INTERVALS_MS
+from .fee_engine import FeePolicy
 from .logreg import predict_proba, train_logistic
+from .simulation import Bar, InMemoryVenue, run_simulation
 
 BACKTEST_VERSION = "backtest-v1"
 DEFAULT_FEE_RATE = 0.001  # 0.1% за бік — ті самі параметри, що в paper-гаманці
@@ -53,9 +55,10 @@ DEFAULT_RETRAIN_EVERY = 100
 # детермінований, але довгі симуляції можуть розходитися з Decimal-
 # еталонами на одиниці центів — межу називаємо чесно в кожному звіті.
 PRECISION_NOTE = (
-    "float64-арифметика (ціни Parquet — float64): відносна похибка ~1e-9 на бар; "
-    "довгі симуляції можуть розходитися з Decimal-еталонами paper-гаманця на одиниці "
-    "центів. Звірка з wallet-Decimal не виконується.")
+    "Decimal-арифметика спільного ядра simulation-v1 (BACKTEST-001, 0.9.0): "
+    "обчислення звірювані з wallet-Decimal еталонами включно з квантуванням "
+    "комісій до 8 знаків активу; float64 лишається лише джерелом вхідних цін "
+    "Parquet (конверсія через найкоротший repr, відносна похибка входу ~1e-16).")
 
 
 class BacktestError(ValueError):
@@ -100,116 +103,37 @@ def _simulate(opens: list[float], closes: list[float], want_long: dict[int, bool
               highs: list[float] | None = None, lows: list[float] | None = None,
               stop_loss_pct: float | None = None,
               take_profit_pct: float | None = None) -> dict:
-    """All-in long/flat simulation; signals execute at the next bar's open.
+    """Float-вхідні дані Parquet -> спільне Decimal-ядро (BACKTEST-001, 0.9.0).
 
-    Optional SL/TP barriers (BACKTEST-003, 0.1.111) are checked against
-    each open position's entry price using the bar's own high/low —
-    never a future bar. A bar touching BOTH barriers is ambiguous: it
-    resolves conservatively at the stop (counted in ``ambiguous_exits``),
-    because intrabar order is unknowable from OHLC alone. Gaps through
-    a barrier fill at the bar's open (worse than the barrier price).
+    Семантика циклу, бар'єрів і звіту — у `simulation.run_simulation`;
+    тут лише конверсія float -> Decimal через найкоротший repr та збирання
+    in-memory venue з тією самою taker-ставкою, що в paper-гаманці.
     """
-    cash = initial_cash
-    qty = 0.0
-    entry_cost = 0.0  # gross + entry fee, everything paid to open
-    entry_price = 0.0
-    fees_paid = 0.0
-    trades = wins = losses = 0
-    barrier_exits = 0
-    ambiguous_exits = 0
-    peak_equity = initial_cash
-    max_drawdown = 0.0
-    exposed_bars = 0
-    pending: bool | None = None
+    from datetime import datetime, timezone
 
-    def sell_all(price: float) -> None:
-        nonlocal cash, qty, entry_cost, entry_price, fees_paid, trades, wins, losses
-        gross = qty * price
-        fee = gross * fee_rate
-        proceeds = gross - fee
-        cash += proceeds
-        fees_paid += fee
-        trades += 1
-        if proceeds > entry_cost:
-            wins += 1
-        else:
-            losses += 1
-        qty = 0.0
-        entry_cost = 0.0
-        entry_price = 0.0
+    from decimal import Decimal
 
-    for i in range(start_index, len(closes)):
-        if pending is True and qty == 0.0:
-            price = opens[i]
-            gross = cash / (1.0 + fee_rate)
-            fee = gross * fee_rate
-            qty = gross / price
-            entry_cost = gross + fee
-            entry_price = price
-            fees_paid += fee
-            cash = 0.0
-        elif pending is False and qty > 0.0:
-            sell_all(opens[i])
-        pending = None
-        if qty > 0.0 and entry_price > 0.0 \
-                and (stop_loss_pct is not None or take_profit_pct is not None):
-            high = highs[i] if highs is not None else closes[i]
-            low = lows[i] if lows is not None else closes[i]
-            sl_price = entry_price * (1.0 - stop_loss_pct / 100.0) \
-                if stop_loss_pct is not None else None
-            tp_price = entry_price * (1.0 + take_profit_pct / 100.0) \
-                if take_profit_pct is not None else None
-            hit_sl = sl_price is not None and low <= sl_price
-            hit_tp = tp_price is not None and high >= tp_price
-            if hit_sl and hit_tp:
-                # Неоднозначна свічка: порядок усередині невідомий — стоп першим.
-                ambiguous_exits += 1
-                barrier_exits += 1
-                sell_all(opens[i] if opens[i] < sl_price else sl_price)
-            elif hit_sl:
-                barrier_exits += 1
-                sell_all(opens[i] if opens[i] < sl_price else sl_price)
-            elif hit_tp:
-                barrier_exits += 1
-                sell_all(opens[i] if opens[i] > tp_price else tp_price)
-        if i in want_long:
-            pending = want_long[i]
-        equity = cash + qty * closes[i]
-        if qty > 0.0:
-            exposed_bars += 1
-        if equity > peak_equity:
-            peak_equity = equity
-        if peak_equity > 0:
-            drawdown = (peak_equity - equity) / peak_equity
-            if drawdown > max_drawdown:
-                max_drawdown = drawdown
-
-    liquidated_at_end = qty > 0.0
-    if liquidated_at_end:
-        sell_all(closes[-1])
-
-    bh_gross = initial_cash / (1.0 + fee_rate)
-    bh_qty = bh_gross / opens[start_index]
-    bh_final = bh_qty * closes[-1] * (1.0 - fee_rate)
-
-    return {
-        "initial_cash": round(initial_cash, 2),
-        "final_equity": round(cash, 2),
-        "total_return_pct": round((cash / initial_cash - 1.0) * 100.0, 2),
-        "buy_hold_return_pct": round((bh_final / initial_cash - 1.0) * 100.0, 2),
-        "trades": trades,
-        "wins": wins,
-        "losses": losses,
-        "win_rate_pct": round(100.0 * wins / trades, 2) if trades else None,
-        "fees_paid": round(fees_paid, 2),
-        "max_drawdown_pct": round(max_drawdown * 100.0, 2),
-        "exposure_pct": round(
-            100.0 * exposed_bars / max(1, len(closes) - start_index), 2),
-        "barrier_exits": barrier_exits,
-        "ambiguous_exits": ambiguous_exits,
-        "liquidated_at_end": liquidated_at_end,
-    }
-
+    bars = [
+        Bar(index=i,
+            open=Decimal(str(opens[i])),
+            high=Decimal(str(highs[i])) if highs is not None else Decimal(str(closes[i])),
+            low=Decimal(str(lows[i])) if lows is not None else Decimal(str(closes[i])),
+            close=Decimal(str(closes[i])))
+        for i in range(len(closes))
+    ]
+    fee_dec = Decimal(str(fee_rate))
+    policy = FeePolicy(
+        maker_rate=fee_dec, taker_rate=fee_dec, bnb_discount=Decimal("0"),
+        assumption_source="BACKTEST-001 simulation assumption (paper wallet taker rate)",
+        as_of=datetime.now(timezone.utc).date().isoformat())
+    venue = InMemoryVenue(initial_cash=Decimal(str(initial_cash)), fee_policy=policy)
+    return run_simulation(
+        venue, bars, want_long,
+        start_index=start_index,
+        fee_rate=fee_dec,
+        initial_cash=Decimal(str(initial_cash)),
+        stop_loss_pct=Decimal(str(stop_loss_pct)) if stop_loss_pct is not None else None,
+        take_profit_pct=Decimal(str(take_profit_pct)) if take_profit_pct is not None else None)
 
 def backtest_columns(columns: dict, *, strategy: str = "momentum",
                      fee_rate: float = DEFAULT_FEE_RATE,
@@ -284,7 +208,7 @@ def backtest_columns(columns: dict, *, strategy: str = "momentum",
         "mode": "backtest",
         "strategy": strategy,
         "backtest_version": BACKTEST_VERSION,
-        "arithmetic": "float64",
+        "arithmetic": "decimal",
         "precision_note": PRECISION_NOTE,
         "fee_rate_each_side": fee_rate,
         "stop_loss_pct": stop_loss_pct,
@@ -378,7 +302,7 @@ def backtest_model_columns(columns: dict, *, horizon: int = 5,
         "mode": "backtest",
         "strategy": FOREST_MODEL_STRATEGY if model_kind == "forest" else MODEL_STRATEGY,
         "backtest_version": BACKTEST_VERSION,
-        "arithmetic": "float64",
+        "arithmetic": "decimal",
         "precision_note": PRECISION_NOTE,
         "fee_rate_each_side": fee_rate,
         "stop_loss_pct": stop_loss_pct,
