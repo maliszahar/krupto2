@@ -268,7 +268,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         await service.client.close()
 
 
-app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.2.82", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.2.83", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
 logger = logging.getLogger(__name__)
 
@@ -2361,8 +2361,20 @@ _recovery_basis: tuple[object, object] | None = None
 _recovery_lock = threading.Lock()
 
 
+# DIAG-001e (0.2.83): звірка читає весь журнал прогнозів (~1.1 ГБ піку на 620 тис.
+# рядків, виміряно). Кілька одночасних звірок (старт, гейт купівлі, кнопка) множили
+# цей пік; три fatal-дампи 27.12 мали саме `_run_reconciliation -> status -> _read_records`
+# у кількох потоках. Тепер звірки виконуються по одній.
+_reconcile_run_lock = threading.Lock()
+
+
 def _run_reconciliation() -> dict:
-    """Collect store facts and recompute the recovery verdict (REC-001)."""
+    """Collect store facts and recompute the recovery verdict (REC-001); one run at a time."""
+    with _reconcile_run_lock:
+        return _run_reconciliation_unlocked()
+
+
+def _run_reconciliation_unlocked() -> dict:
     global _recovery_state
     wallet_error: str | None = None
     position_symbols: set[str] = set()

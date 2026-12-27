@@ -794,6 +794,12 @@
 - Аналіз `diagnostics-2.log` (27.12, 13:43–14:14): 259 LOOP_LAG (медіана 1.4 с, макс 23.3 с), 344 SLOW_HTTP (ConnectTimeout через 18–36 с, 24hr до 61.9 с), 19 CANDLE_FAIL (stage=server_time і klines). Функцію, що блокує, файл не називає: потрібен `stall-<pid>.log` з нового запуску.
 - Тести: backend 737 passed.
 
+## Версія 0.2.83
+- DIAG-001e: звірка (`_run_reconciliation`) тепер по одній (`_reconcile_run_lock`). Тест `test_reconciliation_single_flight.py`.
+- Вимір (sandbox, 620 тис. записів, 337 МБ): один виклик `status()` без агрегату — 13 с, пік +1.1 ГБ RSS (`/tmp/audit/mem_status.py`). 100 тис. (54 МБ): 2 с, +292 МБ.
+- Fatal-дампи fatal-7688, fatal-24292: активні `_run_reconciliation → status → _read_records` і json у кількох потоках. Зв'язок із пам'яттю — гіпотеза (UNVERIFIED).
+- stall-21864: loop у `_gpu_metrics`; у робочих потоках `watched_series` і `_read_records` читають журнал.
+
 ## Версія 0.2.82
 - DIAG-001d: `stall-29752.log` — event loop блокував `system_status` → `psutil.disk_usage` (синхронно). Винесено в потік (`_fill_system_disk_status`). Тест `test_system_status_nonblocking.py`: FAIL до, PASS після.
 - `fatal-7956.log`: access violation у потоці `json/decoder.py` (обрізаний рядок); причина не визначена, потрібні наступні fatal-файли.
