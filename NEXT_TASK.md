@@ -179,3 +179,6 @@
 ## Наступна задача (DIAG-001b)
 1. Скинути `logs\stall-<pid>.log` і `logs\diagnostics.log` після відтворення зависання.
 2. За стеком (поле `File ... in <func>`) визначити блокуючу функцію і виправити її з тестом.
+
+## Схема версій (з 0.2.80)
+- Наступні релізи: 0.2.81 … 0.2.99, далі 0.3.0. Версія в `package.json`, `package-lock.json`, `backend/app/main.py`, `frontend/src/App.tsx`.
