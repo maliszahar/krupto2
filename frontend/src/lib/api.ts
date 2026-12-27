@@ -76,6 +76,15 @@ export type CoinStatRow = {
   resolved_rate_pct?: number | null;
   log_loss?: number | null;
   brier: number | null;
+  // DIAG-001k (0.2.82): помилки, FK-розклад напрямів, впевненість, рівень
+  // довіри (за scored) і сировина чистого результату.
+  wrong?: number;
+  flat_actual?: number;
+  pred_up?: number | null; pred_down?: number | null;
+  mean_confidence?: number | null;
+  return_mean_pct?: number | null; return_net_pct?: number | null;
+  return_profit_factor?: number | null;
+  confidence_level?: ConfidenceLevel | null;
   pending: number;
   journal_runs: number;
   last_backtest?: {
@@ -86,6 +95,11 @@ export type CoinStatRow = {
     fees_paid?: number | null; max_drawdown_pct?: number | null;
     exposure_pct?: number | null; data_sha256?: string | null;
   } | null;
+  // DIAG-001k (0.2.82): найкращі модель/інтервал монети (з joint-матриці).
+  best_model?: { strategy: string; scored: number; correct: number;
+                 accuracy_pct: number; accuracy_ci95?: [number, number] | null } | null;
+  best_interval?: { interval: string; scored: number; correct: number;
+                    accuracy_pct: number; accuracy_ci95?: [number, number] | null } | null;
 };
 export type PredictionListItem = {
   record_id: string;
@@ -147,7 +161,7 @@ export type CoinStatistics = {
     coins_scored?: number; expected_false_positives?: number;
     significant_coins?: number; significant_adjusted_coins?: number;
     log_loss?: number | null; parquet_coverage_pct?: number | null;
-    pending: number; journal_runs: number;
+    pending: number; journal_runs: number; flat_actual?: number;
   };
   invalid_lines: { predictions?: number; journal?: number };
   generated_at: string;
@@ -753,6 +767,7 @@ export type PerBarBulkStatus = {
   cancel_requested: boolean;
   error: string | null;
 };
+export type ConfidenceLevel = { key: string; label: string; rank: number; scored: number };
 export type ModelArenaRow = {
   strategy: string;
   model_version?: string | null;
@@ -764,11 +779,34 @@ export type ModelArenaRow = {
   log_loss?: number | null;
   mae_return_pct?: number | null;
   return_scored?: number;
+  // DIAG-001k (0.2.82)
+  wrong?: number;
+  pred_up?: number | null; pred_down?: number | null; flat_actual?: number | null;
+  mean_confidence?: number | null;
+  return_mean_pct?: number | null; return_net_pct?: number | null;
+  return_profit_factor?: number | null;
+  confidence_level?: ConfidenceLevel | null;
+  by_interval?: Record<string, { scored: number; accuracy_pct: number | null }>;
 };
 export type ModelArenaReport = {
   models: ModelArenaRow[];
+  leaders?: string[];
+  joint_ready?: boolean;
   generated_at?: string;
 };
+// DIAG-001k (0.2.82): матриця «модель × монета».
+export type JointCell = {
+  symbol: string; strategy: string; interval: string | null; horizon_bars: number;
+  predictions: number; resolved: number; scored: number; correct: number;
+  wrong: number; pending: number;
+  accuracy_pct: number | null; accuracy_ci95?: [number, number] | null;
+  brier: number | null; log_loss?: number | null; mae_return_pct?: number | null;
+  return_scored?: number; return_mean_pct?: number | null; return_net_pct?: number | null;
+  return_profit_factor?: number | null; mean_confidence?: number | null;
+  pred_up?: number | null; pred_down?: number | null; flat_actual?: number | null;
+  confidence_level?: ConfidenceLevel | null;
+};
+export type JointReport = { ready: boolean; cells: JointCell[]; generated_at?: string };
 // STAT-002 (0.2.12): experiment registry over the whole run journal.
 export type ExperimentRow = {
   kind: string; symbol: string; interval: string;
@@ -1154,6 +1192,7 @@ export const api = {
   coinStatistics: () => get<CoinStatistics>('/api/statistics/coins'),
   predictionsList: (limit=100) => get<PredictionListReport>(`/api/predictions/list?limit=${limit}`),
   predictionsArena: () => get<ModelArenaReport>('/api/predictions/arena'),
+  predictionsJoint: () => get<JointReport>('/api/predictions/joint'),
   predictionsExperiments: () => get<ExperimentRegistryReport>('/api/predictions/experiments'),
   paperCycleStatus: () => get<PaperCycleStatus>('/api/paper-cycle/status'),
   paperCycleSettings: (settings: PaperCycleSettings) =>

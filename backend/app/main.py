@@ -50,6 +50,7 @@ from .history import INTERVALS_MS as HISTORY_INTERVALS_MS
 from .history import HistoryError, HistoryStore
 from .backtest import BacktestError, evaluate_parquet_backtest, evaluate_parquet_backtest_model
 from .coin_stats import build_coin_statistics
+from .stats_math import wilson_ci95_pct
 from .paper_cycle import (PaperCycleError, PaperCycleStore, build_funnel,
                             decide_action, hold_reason)
 from .baselines import (BaselineError, evaluate_parquet, evaluate_parquet_horizons,
@@ -256,7 +257,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         await service.client.close()
 
 
-app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.2.81", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.2.82", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
 logger = logging.getLogger(__name__)
 
@@ -524,6 +525,15 @@ class WalletLimitOrderRequest(BaseModel):
     limit_price: str
     amount_usdt: str | None = None  # BUY spend (fee included)
     quantity: str | None = None  # SELL base quantity
+
+
+def _roundtrip_fee_pct() -> float | None:
+    """DIAG-001k (0.2.82): round-trip taker-комісія у % за чинними
+    симуляційними налаштуваннями (2 × taker_rate). None — не змогли."""
+    try:
+        return float(2 * _simulation_fee_policy().taker_rate * 100)
+    except Exception:
+        return None
 
 
 def _simulation_fee_policy() -> FeePolicy:
@@ -4483,15 +4493,87 @@ async def predictions_arena():
     coins), best accuracy first; models without scored predictions sink
     to the bottom honestly instead of hiding.
     """
-    models = await asyncio.to_thread(_get_prediction_log().per_model_stats)
-    rows = [{"strategy": name, **entry} for name, entry in models.items()]
+    prediction_log = _get_prediction_log()
+    models, joint = await asyncio.gather(
+        asyncio.to_thread(prediction_log.per_model_stats),
+        asyncio.to_thread(prediction_log.per_joint_stats),
+    )
+    fee_pct = _roundtrip_fee_pct()
+    rows = []
+    for name, entry in models.items():
+        row = {"strategy": name, **entry}
+        mean_return = row.get("return_mean_pct")
+        row["return_net_pct"] = (round(mean_return - fee_pct, 4)
+                                 if isinstance(mean_return, (int, float)) and fee_pct is not None else None)
+        row["by_interval"] = {}
+        rows.append(row)
+    # DIAG-001k: розбивка за таймфреймами з joint-клітинок (ready лише).
+    if joint.get("ready"):
+        by_model_interval: dict[str, dict[str, list[int]]] = {}
+        for cell in joint.get("cells", []):
+            interval = cell.get("interval")
+            if not isinstance(interval, str):
+                continue
+            agg = by_model_interval.setdefault(cell["strategy"], {}).setdefault(interval, [0, 0])
+            agg[0] += int(cell.get("scored") or 0)
+            agg[1] += int(cell.get("correct") or 0)
+        for row in rows:
+            for interval, (scored_i, correct_i) in by_model_interval.get(row["strategy"], {}).items():
+                row["by_interval"][interval] = {
+                    "scored": scored_i,
+                    "accuracy_pct": round(100.0 * correct_i / scored_i, 2) if scored_i else None,
+                }
     rows.sort(key=lambda row: (
         row["accuracy_pct"] is None,
         -(row["accuracy_pct"] or 0.0),
         -row["scored"],
         row["strategy"],
     ))
-    return {"models": rows, "generated_at": datetime.now(timezone.utc).isoformat()}
+    return {"models": rows, "leaders": _arena_leaders(rows),
+            "joint_ready": bool(joint.get("ready")),
+            "generated_at": datetime.now(timezone.utc).isoformat()}
+
+
+def _arena_leaders(rows: list[dict]) -> list[str]:
+    """DIAG-001k (0.2.82): лідери арени без штучного переможця (§8 завдання).
+
+    Кандидати — лише рівень ≥ «перевірена статистика» (scored ≥ 500).
+    Лідер — максимальна нижня межа Wilson ДІ; «нічия» — усі, чиї ДІ
+    перетинаються з лідерським (статистично один рівень). Немає
+    кандидатів — порожньо: лідера не призначаємо.
+    """
+    candidates = []
+    for row in rows:
+        level = row.get("confidence_level") or {}
+        ci = row.get("accuracy_ci95")
+        if level.get("rank", 0) >= 2 and isinstance(ci, list) and len(ci) == 2 and row.get("scored"):
+            candidates.append(row)
+    if not candidates:
+        return []
+    primary = max(candidates, key=lambda r: (float(r["accuracy_ci95"][0]), r["scored"]))
+    plo, phi = float(primary["accuracy_ci95"][0]), float(primary["accuracy_ci95"][1])
+    return [r["strategy"] for r in candidates
+            if float(r["accuracy_ci95"][0]) <= phi and float(r["accuracy_ci95"][1]) >= plo]
+
+
+@app.get("/api/predictions/joint")
+async def predictions_joint():
+    """DIAG-001k (0.2.82): матриця «модель × монета» з joint-агрегатів стану.
+
+    ``ready=False`` — стан ще зі старого сайдкара (joint не вівся);
+    клітинки порожні чесно, фонова перебудова ввімкне матрицю.
+    """
+    joint = await asyncio.to_thread(_get_prediction_log().per_joint_stats)
+    fee_pct = _roundtrip_fee_pct()
+    cells = []
+    for cell in joint.get("cells", []):
+        row = dict(cell)
+        mean_return = row.get("return_mean_pct")
+        row["return_net_pct"] = (round(mean_return - fee_pct, 4)
+                                 if isinstance(mean_return, (int, float)) and fee_pct is not None else None)
+        cells.append(row)
+    return {"ready": bool(joint.get("ready")), "cells": cells,
+            "generated_at": datetime.now(timezone.utc).isoformat()}
 
 
 @app.get("/api/predictions/experiments")
@@ -4524,22 +4606,83 @@ async def coin_statistics():
     prediction_log = _get_prediction_log()
     prediction_journal = _get_prediction_journal()
     (history_status, parquet_status, prediction_stats,
-     journal_snapshot, prediction_status) = await asyncio.gather(
+     journal_snapshot, prediction_status, joint) = await asyncio.gather(
         asyncio.to_thread(_get_history_store().status),
         asyncio.to_thread(_get_parquet_store().status),
         asyncio.to_thread(prediction_log.per_symbol_stats),
         asyncio.to_thread(prediction_journal.symbols_snapshot),
         asyncio.to_thread(prediction_log.status),
+        asyncio.to_thread(prediction_log.per_joint_stats),
     )
     journal_runs, last_backtests, journal_invalid = journal_snapshot
     invalid_lines = {
         "predictions": prediction_status["invalid_lines"],
         "journal": journal_invalid,
     }
-    return build_coin_statistics(
+    report = build_coin_statistics(
         history_status=history_status, parquet_status=parquet_status,
         prediction_stats=prediction_stats, journal_runs=journal_runs,
         invalid_lines=invalid_lines, last_backtests=last_backtests)
+    _attach_coin_best_models(report, joint, fee_pct=_roundtrip_fee_pct())
+    return report
+
+
+def _attach_coin_best_models(report: dict, joint: dict, *, fee_pct: float | None) -> None:
+    """DIAG-001k (0.2.82): найкраща модель/інтервал монети + чистий результат.
+
+    Вибір — за нижньою межею Wilson ДІ серед агрегатів scored ≥ 100
+    (рівень ≥ preliminary): коротку вдалу серію на малій вибірці не
+    коронуємо. Joint не готовий / кандидатів немає → None чесно.
+    """
+    ready = bool(joint.get("ready"))
+    by_symbol_model: dict[str, dict[str, list[int]]] = {}
+    by_symbol_interval: dict[str, dict[str, list[int]]] = {}
+    if ready:
+        for cell in joint.get("cells", []):
+            symbol = cell.get("symbol")
+            if not isinstance(symbol, str) or not symbol:
+                continue
+            scored = int(cell.get("scored") or 0)
+            correct = int(cell.get("correct") or 0)
+            agg = by_symbol_model.setdefault(symbol, {}).setdefault(
+                str(cell.get("strategy")), [0, 0])
+            agg[0] += scored
+            agg[1] += correct
+            interval = cell.get("interval")
+            if isinstance(interval, str) and interval:
+                agg_i = by_symbol_interval.setdefault(symbol, {}).setdefault(interval, [0, 0])
+                agg_i[0] += scored
+                agg_i[1] += correct
+
+    def _pick(candidates: dict[str, list[int]]):
+        best = None
+        for key, (scored, correct) in candidates.items():
+            if scored < 100:
+                continue
+            ci = wilson_ci95_pct(correct, scored)
+            lower = float(ci[0]) if ci else 0.0
+            rank = (lower, scored)
+            if best is None or rank > best[0]:
+                best = (rank, key, scored, correct, ci)
+        return best
+
+    for coin in report.get("coins", []):
+        mean_return = coin.get("return_mean_pct")
+        coin["return_net_pct"] = (round(mean_return - fee_pct, 4)
+                                  if isinstance(mean_return, (int, float)) and fee_pct is not None else None)
+        symbol = coin.get("symbol")
+        if not ready or not isinstance(symbol, str):
+            coin["best_model"] = None
+            coin["best_interval"] = None
+            continue
+        picked = _pick(by_symbol_model.get(symbol, {}))
+        coin["best_model"] = ({"strategy": picked[1], "scored": picked[2], "correct": picked[3],
+                               "accuracy_pct": round(100.0 * picked[3] / picked[2], 2),
+                               "accuracy_ci95": picked[4]} if picked else None)
+        picked_i = _pick(by_symbol_interval.get(symbol, {}))
+        coin["best_interval"] = ({"interval": picked_i[1], "scored": picked_i[2], "correct": picked_i[3],
+                                  "accuracy_pct": round(100.0 * picked_i[3] / picked_i[2], 2),
+                                  "accuracy_ci95": picked_i[4]} if picked_i else None)
 
 
 def _history_unavailable_reason(exc: httpx.HTTPStatusError) -> str | None:

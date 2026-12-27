@@ -95,7 +95,7 @@ def test_cold_status_catches_up_without_rescan(tmp_path, monkeypatch):
     store1.append_many([_record(bar_index=i) for i in range(3)])
     assert store1.status() == {"count": 3, "pending": 0, "invalid_lines": 0}
     payload = _read_sidecar(store1)
-    assert payload["version"] == 5
+    assert payload["version"] == 6
     assert payload["prefix_sha256"] == hashlib.sha256(store1.path.read_bytes()).hexdigest()
     # Appends right after the persist: throttled sidecar stays at 3 records.
     store1.append_many([_record(bar_index=i) for i in range(3, 6)])
@@ -208,7 +208,7 @@ def test_watched_series_v4_sidecar_upgrades(tmp_path):
 
     store2 = PredictionLogStore(tmp_path)
     assert store2.watched_series() == [("BTCUSDT", "1m", 5), ("ETHUSDT", "5m", 5)]
-    assert _read_sidecar(store2)["version"] == 5  # upgraded on install
+    assert _read_sidecar(store2)["version"] == 6  # повна перебудова з records = agg v6
 
 
 def test_resolve_pending_via_agg_cold(tmp_path, monkeypatch):
@@ -303,14 +303,26 @@ def test_v4_sidecar_stale_tail_catches_up_via_chain_without_scan(tmp_path, monke
     assert store2.status() == {"count": 5, "pending": 5, "invalid_lines": 0}
     assert calls["records"] == 0  # chain catch-up over the tail only
     upgraded = _read_sidecar(store2)
-    assert upgraded["version"] == 5
+    assert upgraded["version"] == 5  # agg_version 5 у пам'яті → v5 на диску
     # DIAG-001b: chain catch-up свідомо НЕ хешує префікс на шляху status() —
     # сайдкар лишається без prefix_sha256 до наступної повної перебудови.
     assert "prefix_sha256" not in upgraded
 
     _sidecar_path(store2).unlink(missing_ok=True)
     store3 = PredictionLogStore(tmp_path)
-    assert store3.per_symbol_stats() == store2.per_symbol_stats()
+    # DIAG-001k: store2 — agg v5 (нові поля чесно None), store3 після повної
+    # перебудови — agg v6 (поля пораховано). Спільні ключі тотожні.
+    stats2 = store2.per_symbol_stats()
+    stats3 = store3.per_symbol_stats()
+    extended_keys = {"mean_confidence", "pred_up", "pred_down", "flat_actual",
+                     "return_mean_pct", "return_profit_factor"}
+    for symbol in stats2:
+        for key, value in stats2[symbol].items():
+            if key in extended_keys:
+                assert value is None
+            else:
+                assert stats3[symbol][key] == value
+        assert stats3[symbol]["pred_up"] is not None
     assert store3.status() == store2.status()
 
 
@@ -546,14 +558,15 @@ def test_recent_from_agg_state_without_rescan(tmp_path, monkeypatch):
 
 
 def test_recent_legacy_sidecar_rebuilds_incremental_fields(tmp_path):
-    # DIAG-001j: сайдкар до цієї версії (без bins/sample/rows) — recent
-    # один раз перебудує стан і запише повний сайдкар; далі без сканів.
+    # DIAG-001j/001l: сайдкар без нових полів — recent ВІДРАЗУ віддає
+    # рядки з хвоста + totals зі стану (без скану під локом), а поля
+    # перебудує фоновий rebuild; далі — повний сайдкар без сканів.
     store1 = PredictionLogStore(tmp_path)
     store1.append_many([_record(bar_index=i) for i in range(5)])
-    store1.status()  # встановлює v5-сайдкар із новими полями
+    store1.status()  # встановлює v6-сайдкар із новими полями
 
     def strip_new_fields(payload):
-        for field in ("reliability_bins", "pair_sample", "recent_rows", "seq", "pair_seen"):
+        for field in ("reliability_bins", "pair_sample", "recent_rows", "seq", "pair_seen", "per_joint"):
             payload.pop(field, None)
 
     _rewrite_sidecar(store1, strip_new_fields)
@@ -561,11 +574,18 @@ def test_recent_legacy_sidecar_rebuilds_incremental_fields(tmp_path):
     result = store2._recent_predictions_from_records(limit=10)
     assert result["totals"]["count"] == 5
     assert result["totals"]["scored"] == 5
+    assert len(result["predictions"]) == 5  # tail rows, без чекання скану
+    # фонова перебудова (потік або прямий виклик — результат той самий)
+    thread = getattr(store2, "_rebuild_thread", None)
+    if thread is not None:
+        thread.join(timeout=10)
+    assert store2._rebuild_agg_fields() is True
     payload = _read_sidecar(store2)
     assert payload["reliability_bins"] is not None
     assert payload["pair_sample"] is not None
     assert payload["recent_rows"] is not None
     assert payload["pair_seen"] == 5
+    assert payload["per_joint"] is not None
 
 
 def test_pair_sample_reservoir_is_bounded(tmp_path):
@@ -580,3 +600,80 @@ def test_pair_sample_reservoir_is_bounded(tmp_path):
     assert len(state["pair_sample"]) == _PAIR_SAMPLE_CAP
     assert state["pair_seen"] == _PAIR_SAMPLE_CAP + 5_000
     assert sum(b["count"] for b in state["reliability_bins"]) == _PAIR_SAMPLE_CAP + 5_000
+
+
+def test_joint_stats_match_from_records(tmp_path):
+    # DIAG-001k (0.2.82): joint agg (стан) == joint підрахунок із записів;
+    # напрями/FLAT/впевненість/знакові повернення — дзеркальні в обох шляхах.
+    store = PredictionLogStore(tmp_path)
+    store.append_many([
+        _record(bar_index=1, strategy="logistic", predicted_direction="UP",
+                predicted_probability_up=0.8, actual_direction="UP", correct=True,
+                predicted_return_pct=0.5, actual_return_pct=1.2),
+        _record(bar_index=2, strategy="logistic", predicted_direction="DOWN",
+                predicted_probability_up=0.3, actual_direction="UP", correct=False,
+                predicted_return_pct=-0.4, actual_return_pct=1.2),
+        _record(bar_index=3, strategy="forest", interval="5m", predicted_direction="UP",
+                predicted_probability_up=0.6, actual_direction="UP", correct=True,
+                predicted_return_pct=0.1, actual_return_pct=-0.5),
+        _pending(4, strategy="forest", interval="5m", predicted_direction="DOWN",
+                 predicted_probability_up=0.4),
+        _pending(5, strategy="logistic"),
+    ])
+    # FLAT чинний лише як resolution: закриваємо bar4 через resolve_pending.
+    resolved = store.resolve_pending(
+        symbol="BTCUSDT", interval="5m", outcomes={840_000: "FLAT"})
+    assert resolved == 1
+    joint = store.per_joint_stats()
+    assert joint["ready"] is True
+    cells = {(c["symbol"], c["strategy"], c["interval"], c["horizon_bars"]): c
+             for c in joint["cells"]}
+    log = cells[("BTCUSDT", "logistic", "1m", 5)]
+    assert (log["predictions"], log["scored"], log["correct"], log["wrong"], log["pending"]) == (3, 2, 1, 1, 1)
+    assert (log["pred_up"], log["pred_down"], log["flat_actual"]) == (2, 1, 0)
+    assert log["mean_confidence"] == round((0.8 + 0.7) / 2, 4)  # max(p, 1-p)
+    assert log["return_mean_pct"] == 0.0  # +1.2 (UP) і -1.2 (DOWN-прогноз)
+    assert log["return_profit_factor"] == 1.0
+    assert log["confidence_level"]["key"] == "insufficient"
+    forest = cells[("BTCUSDT", "forest", "5m", 5)]
+    assert (forest["predictions"], forest["scored"], forest["correct"], forest["flat_actual"]) == (2, 1, 1, 1)
+    assert forest["return_mean_pct"] == -0.5
+    # fallback-шлях (прямий from-records) тотожний agg-шляху
+    records, _invalid = store._read_records()
+    from_records = {(c["symbol"], c["strategy"], c["interval"], c["horizon_bars"]): c
+                    for c in store._per_joint_stats_from_records(records)}
+    assert from_records == cells
+
+
+def test_joint_not_ready_on_legacy_sidecar(tmp_path):
+    # DIAG-001k: стан зі старого сайдкара (без per_joint) — матриця чесно
+    # недоступна (ready=False); фонова перебудова її вмикає.
+    store1 = PredictionLogStore(tmp_path)
+    store1.append_many([_record(bar_index=1), _record(bar_index=2)])
+    store1.status()
+
+    def strip(payload):
+        payload.pop("per_joint", None)
+
+    _rewrite_sidecar(store1, strip)
+    store2 = PredictionLogStore(tmp_path)
+    assert store2.per_joint_stats() == {"ready": False, "cells": []}
+    model = store2.per_model_stats()["logistic"]
+    assert model["scored"] == 2 and model["pred_up"] is None and model["mean_confidence"] is None
+    thread = getattr(store2, "_rebuild_thread", None)
+    if thread is not None:
+        thread.join(timeout=10)
+    assert store2._rebuild_agg_fields() is True
+    assert store2.per_joint_stats()["ready"] is True
+
+
+def test_confidence_levels():
+    from backend.app.stats_math import confidence_level
+
+    assert confidence_level(0)["key"] == "insufficient"
+    assert confidence_level(99)["key"] == "insufficient"
+    assert confidence_level(100)["key"] == "preliminary"
+    assert confidence_level(499)["rank"] == 1
+    assert confidence_level(500)["key"] == "verified"
+    assert confidence_level(1999)["rank"] == 2
+    assert confidence_level(2000)["key"] == "high"

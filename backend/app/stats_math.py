@@ -104,3 +104,22 @@ def ci_excludes_pct(interval: list[float] | None, pct: float = 50.0) -> bool:
     if not interval:
         return False
     return interval[0] > pct or interval[1] < pct
+
+
+def confidence_level(scored: int) -> dict:
+    """Рівень статистичної довіри за кількістю ОЦІНЕНИХ прогнозів (0.2.82).
+
+    <100 — недостатньо даних (заборонено коронувати «надійних»);
+    100–499 — попередній результат; 500–1999 — перевірена статистика;
+    ≥2000 — висока статистична довіра. ``rank`` — для сортування/фільтрів.
+    """
+    n = int(scored or 0)
+    if n >= 2000:
+        key, label, rank = "high", "Висока довіра", 3
+    elif n >= 500:
+        key, label, rank = "verified", "Перевірена статистика", 2
+    elif n >= 100:
+        key, label, rank = "preliminary", "Попередній результат", 1
+    else:
+        key, label, rank = "insufficient", "Недостатньо даних", 0
+    return {"key": key, "label": label, "rank": rank, "scored": n}

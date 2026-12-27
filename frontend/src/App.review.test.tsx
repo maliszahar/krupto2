@@ -16,6 +16,7 @@ vi.mock('./lib/api', async importOriginal => {
       coinStatistics: vi.fn(),
       predictionsList: vi.fn(),
       predictionsArena: vi.fn(),
+      predictionsJoint: vi.fn(),
       predictionsExperiments: vi.fn(),
       paperCycleStatus: vi.fn(),
       paperCycleSettings: vi.fn(),
@@ -992,8 +993,8 @@ describe('0.1.62 topbar cleanup, sidebar settings/logs, auto dataset rebuild', (
     await act(async () => { logsButton.click(); });
     const area = container.querySelector<HTMLTextAreaElement>('.logs-text')!;
     expect(area).toBeTruthy();
-    expect(area.value).toContain('Версія: 0.2.81');
-    expect(container.querySelector('footer.footer')?.textContent).toContain('0.2.81'); // футер без застарілої 0.1.47
+    expect(area.value).toContain('Версія: 0.2.82');
+    expect(container.querySelector('footer.footer')?.textContent).toContain('0.2.82'); // футер без застарілої 0.1.47
     expect(area.value).toContain('Самоперевірка:');
     const copyButton = [...container.querySelectorAll<HTMLButtonElement>('button')]
       .find(button => button.textContent?.includes('Копіювати діагностику'))!;
@@ -2054,6 +2055,46 @@ describe('0.1.93 coin statistics page (STAT-001)', () => {
     // 0.1.105: останній бектест монети з журналу видно в тій самій таблиці.
     expect(container.textContent).toContain('rsi_rule 3.5% · у ринку 40%');
   });
+
+  it('badges confidence by scored count and filters insufficient coins (DIAG-001k)', async () => {
+    localStorage.setItem('crypto-ai-scalper.workspace.v1', JSON.stringify({
+      symbol: 'BTCUSDT', interval: '1m', sidebarOpen: true, page: 'Статистика монет',
+    }));
+    mockedApi.coinStatistics.mockResolvedValue({
+      coins: [
+        {symbol: 'BTCUSDT', candles: 1000, parquet_rows: 0, predictions: 90, resolved: 60,
+         scored: 50, correct: 46, wrong: 4, accuracy_pct: 92.0, accuracy_ci95: [79.0, 98.0],
+         brier: 0.1, log_loss: 0.4, pending: 30, journal_runs: 0, last_backtest: null,
+         flat_actual: 10, pred_up: 60, pred_down: 30, mean_confidence: 0.8,
+         confidence_level: {key: 'insufficient', label: 'Недостатньо даних', rank: 0, scored: 50},
+         best_model: null, best_interval: {interval: '1m', scored: 50, correct: 46, accuracy_pct: 92.0}},
+        {symbol: 'ETHUSDT', candles: 5000, parquet_rows: 0, predictions: 3000, resolved: 2500,
+         scored: 2000, correct: 1100, wrong: 900, accuracy_pct: 55.0, accuracy_ci95: [52.8, 57.2],
+         brier: 0.24, log_loss: 0.68, pending: 500, journal_runs: 3, last_backtest: null,
+         flat_actual: 500, pred_up: 1800, pred_down: 1200, mean_confidence: 0.61,
+         return_net_pct: 0.05,
+         confidence_level: {key: 'high', label: 'Висока довіра', rank: 3, scored: 2000},
+         best_model: {strategy: 'forest', scored: 800, correct: 470, accuracy_pct: 58.75},
+         best_interval: {interval: '5m', scored: 900, correct: 520, accuracy_pct: 57.78}},
+      ],
+      totals: {coins_with_data: 2, candles: 6000, parquet_rows: 0, predictions: 3090,
+        resolved: 2560, scored: 2050, correct: 1146, accuracy_pct: 55.9, pending: 530,
+        journal_runs: 3, flat_actual: 510},
+      invalid_lines: {predictions: 0, journal: 0},
+      generated_at: new Date().toISOString(),
+    } as never);
+    await renderApp();
+    // 92% на 50 прогнозах — досі «недостатньо даних»: рівень залежить від n, не від %.
+    expect(container.textContent).toContain('Недостатньо даних');
+    expect(container.textContent).toContain('Висока довіра');
+    expect(container.textContent).toContain('AI2 · Orest');
+    const filterButton = [...container.querySelectorAll('button')]
+      .find(el => el.textContent?.trim() === 'Недостатньо даних');
+    await act(async () => { filterButton!.click(); });
+    expect(container.textContent).toContain('92.00%');
+    expect(container.textContent).not.toContain('55.00%');
+    expect(container.textContent).toContain('Показано 1 монет');
+  });
 });
 
 
@@ -2399,6 +2440,45 @@ describe('0.1.106 forecasts page (PRED-002 list)', () => {
     expect(container.textContent).toContain('★ найточніша');
     expect(container.textContent).toContain('Попереду AI2 · Orest (forest)');
     expect(container.textContent).toContain('85.27% (80.4–89.2%)');
+  });
+
+  it('shows the model+coin matrix with best model by Wilson lower bound (DIAG-001k)', async () => {
+    localStorage.setItem('crypto-ai-scalper.workspace.v1', JSON.stringify({
+      symbol: 'BTCUSDT', interval: '1m', sidebarOpen: true, page: 'Битва AI',
+    }));
+    mockedApi.predictionsList.mockResolvedValue(listReport as never);
+    mockedApi.predictionsArena.mockResolvedValue({models: []} as never);
+    mockedApi.predictionsJoint.mockResolvedValue({
+      ready: true,
+      cells: [
+        {symbol: 'BTCUSDT', strategy: 'logistic', interval: '1m', horizon_bars: 5,
+         predictions: 600, resolved: 550, scored: 500, correct: 300, wrong: 200, pending: 50,
+         accuracy_pct: 60.0, brier: 0.22, log_loss: 0.6},
+        {symbol: 'BTCUSDT', strategy: 'forest', interval: '1m', horizon_bars: 5,
+         predictions: 250, resolved: 220, scored: 200, correct: 130, wrong: 70, pending: 30,
+         accuracy_pct: 65.0, brier: 0.2, log_loss: 0.58},
+        {symbol: 'ETHUSDT', strategy: 'knn', interval: '1m', horizon_bars: 5,
+         predictions: 60, resolved: 55, scored: 50, correct: 45, wrong: 5, pending: 5,
+         accuracy_pct: 90.0, brier: 0.12, log_loss: 0.4},
+      ],
+    } as never);
+    await renderApp();
+    expect(container.textContent).toContain('Найкраще поєднання: модель + монета');
+    // forest (65%, n=200) має вищу нижню межу Wilson, ніж logistic (60%, n=500).
+    expect(container.textContent).toContain('AI2 · Orest (forest)');
+    // ETH: лише 50 оцінених — пара занадто тонка, лідера не призначаємо.
+    expect(container.textContent).not.toContain('ETHUSDT');
+  });
+
+  it('shows an honest rebuilding note while the matrix is not ready (DIAG-001k)', async () => {
+    localStorage.setItem('crypto-ai-scalper.workspace.v1', JSON.stringify({
+      symbol: 'BTCUSDT', interval: '1m', sidebarOpen: true, page: 'Битва AI',
+    }));
+    mockedApi.predictionsList.mockResolvedValue(listReport as never);
+    mockedApi.predictionsArena.mockResolvedValue({models: []} as never);
+    mockedApi.predictionsJoint.mockResolvedValue({ready: false, cells: []} as never);
+    await renderApp();
+    expect(container.textContent).toContain('ще перебудовується у фоні');
   });
 
   it('shows an honest empty state pointing at the training page', async () => {

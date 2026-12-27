@@ -339,3 +339,37 @@ def test_coin_intervals_priced_by_effective_bars():
     assert coin["accuracy_ci95_adjusted"] == [91.2, 100.0]
     assert report["totals"]["effective_bars"] == 40
     assert report["totals"]["accuracy_ci95"] == [91.2, 100.0]
+
+
+def test_coin_row_extended_fields_and_confidence_levels():
+    # DIAG-001k (0.2.82): хибні/напрями/FLAT/впевненість проходять у рядок
+    # монети; рівень довіри — за scored (не за точністю!).
+    report = build_coin_statistics(
+        history_status={"entries": [{"symbol": "BTCUSDT", "candles": 100}]},
+        parquet_status={"entries": []},
+        prediction_stats={
+            "BTCUSDT": {"predictions": 3000, "resolved": 2500, "scored": 2000,
+                        "correct": 1100, "pending": 500, "accuracy_pct": 55.0,
+                        "brier": 0.24, "log_loss": 0.68, "flat_actual": 500,
+                        "pred_up": 1800, "pred_down": 1200, "mean_confidence": 0.61,
+                        "return_mean_pct": 0.05, "return_profit_factor": 1.1,
+                        "effective_bars": 2000},
+            "ETHUSDT": {"predictions": 60, "resolved": 55, "scored": 50,
+                        "correct": 46, "pending": 5, "accuracy_pct": 92.0,
+                        "brier": 0.1, "log_loss": 0.4, "flat_actual": 5,
+                        "pred_up": 40, "pred_down": 20, "mean_confidence": 0.8,
+                        "effective_bars": 50},
+        },
+        journal_runs={},
+    )
+    coins = {coin["symbol"]: coin for coin in report["coins"]}
+    btc = coins["BTCUSDT"]
+    assert btc["wrong"] == 900
+    assert (btc["pred_up"], btc["pred_down"], btc["flat_actual"]) == (1800, 1200, 500)
+    assert btc["mean_confidence"] == 0.61
+    assert btc["confidence_level"]["key"] == "high"
+    eth = coins["ETHUSDT"]
+    # 92% на 50 прогнозах — досі «недостатньо даних»: не коронуємо малі вибірки.
+    assert eth["accuracy_pct"] == 92.0
+    assert eth["confidence_level"]["key"] == "insufficient"
+    assert report["totals"]["flat_actual"] == 505

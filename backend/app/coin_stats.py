@@ -14,8 +14,8 @@ from datetime import datetime, timezone
 from typing import Any
 
 from .stats_math import (
-    adjusted_ci95_pct, ci_excludes_pct, effective_adjusted_ci95_pct,
-    effective_ci95_pct, wilson_ci95_pct,
+    adjusted_ci95_pct, ci_excludes_pct, confidence_level,
+    effective_adjusted_ci95_pct, effective_ci95_pct, wilson_ci95_pct,
 )
 
 
@@ -122,6 +122,16 @@ def build_coin_statistics(*, history_status: dict, parquet_status: dict,
             "accuracy_pct": predicted.get("accuracy_pct"),
             "brier": predicted.get("brier"),
             "pending": _positive_int(predicted.get("pending")),
+            # DIAG-001k (0.2.82): помилки, FK-розклад напрямів, впевненість,
+            # рівень довіри та сировина чистого результату (net — на ендпоїнті).
+            "wrong": scored_coin - correct_coin,
+            "flat_actual": _positive_int(predicted.get("flat_actual")),
+            "pred_up": predicted.get("pred_up") if isinstance(predicted.get("pred_up"), int) else None,
+            "pred_down": predicted.get("pred_down") if isinstance(predicted.get("pred_down"), int) else None,
+            "mean_confidence": predicted.get("mean_confidence"),
+            "return_mean_pct": predicted.get("return_mean_pct"),
+            "return_profit_factor": predicted.get("return_profit_factor"),
+            "confidence_level": confidence_level(scored_coin),
             "journal_runs": _positive_int(journal_runs.get(symbol)),
             "last_backtest": last_backtests.get(symbol),
         })
@@ -170,6 +180,7 @@ def build_coin_statistics(*, history_status: dict, parquet_status: dict,
         "significant_adjusted_coins": sum(
             1 for coin in coins if coin["significant_adjusted"]),
         "pending": sum(coin["pending"] for coin in coins),
+        "flat_actual": sum(coin["flat_actual"] for coin in coins),
         "journal_runs": sum(coin["journal_runs"] for coin in coins),
     }
     return {
