@@ -31,7 +31,7 @@ const BACKEND_HEARTBEAT_INTERVAL_MS = 5000;
 // 0.2.37: 1.5 с не вистачало під важким фоновим прогоном (GIL-контеншн):
 // три провали поспіль — і watchdog рестартував живий backend просто
 // під час тренування. Readiness дешевий; 5 с — чесний запас.
-const BACKEND_HEARTBEAT_TIMEOUT_MS = 8000; // 0.2.38: ще запас під пікове навантаження
+const BACKEND_HEARTBEAT_TIMEOUT_MS = 15000; // 0.2.38: запас під пікове навантаження; 0.2.70: 8 с під довгим тренуванням усе одно рвалося (лог користувача) і watchdog убивав живий backend — 15 с чесніше
 const BACKEND_API_REQUEST_TIMEOUT_MS = 8000;
 // Довгі операції історії (0.1.69): експорт Parquet на сотні файлів і
 // перезбірка датасету на 529 серій не вкладаються у 8 с — IPC падав за
@@ -184,7 +184,7 @@ async function checkBackendHeartbeat(child, token, port) {
   }
 }
 
-async function waitForBackend(child, token, port, timeoutMs = 10000) {
+async function waitForBackend(child, token, port, timeoutMs = 60000) { // 0.2.70: той самий стартовий бюджет, що й bind (було 10 с)
   const started = Date.now();
   while (Date.now() - started < timeoutMs) {
     if (ownedChildHasExited(child) || backend !== child) throw new Error('Дочірній backend завершився до перевірки готовності.');
@@ -207,7 +207,7 @@ async function waitForBackend(child, token, port, timeoutMs = 10000) {
     }
     await new Promise(resolve => setTimeout(resolve, 200));
   }
-  throw new Error('Backend не пройшов криптографічну перевірку готовності за 10 секунд.');
+  throw new Error(`Backend не пройшов криптографічну перевірку готовності за ${Math.round(timeoutMs / 1000)} секунд.`);
 }
 
 function terminateBackend(child, reason) {

@@ -188,7 +188,13 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     parquet_task = asyncio.create_task(_parquet_auto_refresh_loop())
     # REC-001 (0.2.15): звірка при старті — після аварійного завершення
     # нові входи лишаються заблокованими, доки вердикт не чистий.
-    await asyncio.to_thread(_run_reconciliation)
+    # 0.2.70: НЕ чекаємо її тут. Холодна звірка синхронно читає обидва
+    # журнали (після масового тренування — сотні тисяч рядків), і на
+    # машині користувача це не вкладалося у бюджет старту оболонки:
+    # backend убивали на півдорозі, програма не стартувала зовсім.
+    # Семантика збережена: гейт купівлі без кешу рахує вердикт на вимогу
+    # (_recovery_verdict), а ця фонова задача лише прогріває кеш.
+    reconciliation_task = asyncio.ensure_future(asyncio.to_thread(_run_reconciliation))
     raw_main_pid = os.getenv("ELECTRON_MAIN_PID")
     if raw_main_pid is not None:
         try:
@@ -204,6 +210,11 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     try:
         yield
     finally:
+        reconciliation_task.cancel()
+        try:
+            await reconciliation_task
+        except asyncio.CancelledError:
+            pass
         live_task.cancel()
         try:
             await live_task
@@ -238,7 +249,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         await service.client.close()
 
 
-app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.2.69", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.2.70", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
 logger = logging.getLogger(__name__)
 

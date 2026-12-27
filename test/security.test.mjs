@@ -26,7 +26,11 @@ test('candle HTTP operation budget is shorter than Electron IPC timeout', () => 
   // 0.2.37: інтерактивні маршрути — 30 с; heartbeat — 5 с (не рестартувати
   // живий backend під фоновим прогоном).
   assert.match(main, /BACKEND_INTERACTIVE_TIMEOUT_MS = 30 \* 1000/);
-  assert.match(main, /BACKEND_HEARTBEAT_TIMEOUT_MS = 8000/);
+  assert.match(main, /BACKEND_HEARTBEAT_TIMEOUT_MS = 15000/);
+  // 0.2.70: стартовий бюджет оболонки — 60 с і на bind, і на readiness
+  // (10 с на машині користувача вбивав живий старт, лог 0.2.69).
+  assert.match(main, /waitForBackend\(child, token, port, timeoutMs = 60000\)/);
+  assert.match(fs.readFileSync(new URL('../desktop/process-ready.cjs', import.meta.url), 'utf8'), /waitForBoundPort\(child, timeoutMs = 60000\)/);
   assert.match(main, /waitForBackendAvailable/);
   assert.match(main, /Local backend timeout: route=\$\{route\}/);
   assert.match(main, /'\/api\/history\/dataset'/);

@@ -1,6 +1,6 @@
 const { parseUvicornBoundPort } = require('./security.cjs');
 
-function waitForBoundPort(child, timeoutMs = 10000) {
+function waitForBoundPort(child, timeoutMs = 60000) { // 0.2.70: було 10 с — на машині користувача старт (імпорти + холодні кеші) не вкладався, і живий backend убивали на півдорозі (лог 0.2.69)
   return new Promise((resolve, reject) => {
     let output = '';
     let settled = false;
@@ -26,7 +26,7 @@ function waitForBoundPort(child, timeoutMs = 10000) {
     };
     const onError = error => finish(error);
     const timer = setTimeout(
-      () => finish(new Error('Backend не підтвердив bind loopback-порту за 10 секунд.')),
+      () => finish(new Error(`Backend не підтвердив bind loopback-порту за ${Math.round(timeoutMs / 1000)} секунд.`)),
       timeoutMs,
     );
     child.stdout.on('data', onData);
