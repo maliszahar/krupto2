@@ -5,7 +5,12 @@
 
 
 
-## Останній реліз: 0.2.57 (WALLET-001 скидання віртуального гаманця)
+## Останній реліз: 0.2.58 (DX: дружній dev-запуск без залежностей)
+
+- `npm run dev` без `npm install` тепер друкує пряму інструкцію (SETUP.bat / npm install) замість стек-трейсу ERR_MODULE_NOT_FOUND.
+- Перевірки: Python 686 / Vitest 136 / Node 35, build OK (Linux sandbox; Windows не верифіковано).
+
+## Попередній реліз: 0.2.57 (WALLET-001 скидання віртуального гаманця)
 
 - POST /api/wallet/reset: журнал архівується поруч (не видаляється), гаманець неініціалізований; потрібен confirm=true; блок за активних ордерів/циклу; ризик-якорі очищуються. Залишок WALLET-001 — лише Windows acceptance (потрібен ПК користувача).
 - Перевірки: Python 686 / Vitest 136 / Node 35, typecheck+build OK (Linux sandbox; Windows не верифіковано).

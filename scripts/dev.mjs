@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
+import fs from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
-import { createServer } from 'vite';
 import { buildDevCommands, getLocalDevUrl } from './dev-config.mjs';
 
 const root = process.cwd();
@@ -44,6 +44,12 @@ process.on('SIGINT', () => { void shutdown(0); });
 process.on('SIGTERM', () => { void shutdown(0); });
 
 try {
+  // Без `npm install` статичний імпорт vite падав із сирим стек-трейсом
+  // ERR_MODULE_NOT_FOUND — перевіряємо залежності заздалегідь і кажемо прямо.
+  if (!fs.existsSync(path.join(root, 'node_modules', 'vite', 'package.json'))) {
+    throw new Error('DEPS_MISSING');
+  }
+  const { createServer } = await import('vite');
   // Electron Main remains the sole owner of the backend/session token.
   // Vite binds to loopback and automatically chooses the next free port if needed.
   viteServer = await createServer({
@@ -59,6 +65,12 @@ try {
     stopOnExit: true,
   });
 } catch (error) {
-  console.error(`Не вдалося запустити сервер розробки: ${error.message}`);
+  if (error.message === 'DEPS_MISSING') {
+    console.error('Не встановлено залежності Node (немає node_modules/vite). '
+      + 'Запустіть SETUP.bat у корені проєкту (він також поставить Python-пакети у .venv), '
+      + 'потім START.bat. Або вручну: npm install — потім npm run dev.');
+  } else {
+    console.error(`Не вдалося запустити сервер розробки: ${error.message}`);
+  }
   await shutdown(1);
 }

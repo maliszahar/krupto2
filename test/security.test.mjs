@@ -572,6 +572,8 @@ test('dev orchestrator falls back to the next free loopback port and keeps Windo
   assert.match(main, /script-src 'self';/);
   assert.equal((main.match(/spawn\(pythonPath\(\)/g) || []).length, 1);
   assert.match(dev, /stopOnExit: true/);
+  assert.match(dev, /DEPS_MISSING/); // дружня підказка замість ERR_MODULE_NOT_FOUND (0.2.58)
+  assert.match(dev, /SETUP\.bat/);
 });
 
 test('preload exposes a request bridge but never exposes or returns a session token', () => {

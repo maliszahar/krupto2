@@ -5,6 +5,10 @@
 
 
 
+## 0.2.58 — дружній запуск dev без залежностей (DX-fix за звітом користувача)
+
+- Python 686 passed (без змін); Vitest 136 passed (без змін, лише версія); Node-security 35 passed; build OK. `scripts/dev.mjs` більше не падає сирим `ERR_MODULE_NOT_FOUND` без `npm install`: перевіряє `node_modules/vite/package.json` до імпорту й друкує пряму інструкцію (SETUP.bat / npm install). Перевірено живим запуском копії скрипта без node_modules (exit 1, чисте повідомлення) та ассертами в test/security.test.mjs.
+
 ## 0.2.57 — скидання віртуального гаманця з архівом журналу (WALLET-001 reset)
 
 - Python 686 passed; Vitest 136 passed; Node-security 35 passed; typecheck/build OK. Нові регресії `backend/tests/test_wallet_reset.py` (9): скидання архівує журнал (paper-ledger.reset-*.sqlite3 відкривається й містить попередні записи), гаманець неініціалізований із нульовими сумами, reinitialize+торгівля після скидання працюють, повторне скидання порожнього гаманця — no-op без другого архіву, порожній ключ — відмова; RiskStore.reset_anchors чистить якірний стан зі збереженням конфігурації та повторне заякорення відкриття; API: без confirm=true — 422, щасливий шлях (initialized=false), повтор — 200 no-op, блок 409 за активного захисного ордера, блок 409 за увімкненого paper-циклу, без токена 401. Vitest: кнопка скидання заблокована до галочки підтвердження, після кліку кличе API з ключем.
