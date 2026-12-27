@@ -1933,6 +1933,12 @@ class PredictionLogStore:
                 return cached
             state, records, _invalid = self._agg_ready_state()
             if state is not None:
+                if not self._prediction_fields_ready(state):
+                    # DIAG-001m (0.2.83): legacy-стан віддає чесне None, але
+                    # перебудову LONG/SHORT/FLAT/впевненість запускаємо саме
+                    # звідси — сторінка «Статистика монет» могла відкритися
+                    # до joint/recent і лишитися з прочерками назавжди.
+                    self._spawn_agg_rebuild()
                 return self._finalize_per_symbol()
         result = self._per_symbol_stats_from_records(records)
         with self._lock:
@@ -2042,6 +2048,8 @@ class PredictionLogStore:
                 return cached
             state, records, _invalid = self._agg_ready_state()
             if state is not None:
+                if not self._prediction_fields_ready(state):
+                    self._spawn_agg_rebuild()
                 return self._finalize_per_model()
         result = self._per_model_stats_from_records(records)
         with self._lock:
@@ -2060,7 +2068,7 @@ class PredictionLogStore:
                 return cached
             state, records, _invalid = self._agg_ready_state()
             if state is not None:
-                if state.get("per_joint") is None:
+                if not self._prediction_fields_ready(state):
                     self._spawn_agg_rebuild()
                     return {"ready": False, "cells": []}
                 return {"ready": True, "cells": self._finalize_joint_cells(state["per_joint"])}
@@ -2326,6 +2334,12 @@ class PredictionLogStore:
         if state is None:
             return None, records, invalid
         return self._recent_snapshot(state, limit), None, invalid
+
+    @staticmethod
+    def _prediction_fields_ready(state: dict) -> bool:
+        # DIAG-001m (0.2.83): розширені поля (LONG/SHORT/FLAT, впевненість,
+        # чистий результат) чесні лише в agg v6 із joint-агрегатами.
+        return int(state.get("agg_version", 5)) >= 6 and state.get("per_joint") is not None
 
     @staticmethod
     def _agg_fields_ready(state: dict) -> bool:

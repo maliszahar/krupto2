@@ -63,10 +63,10 @@ def _count_scans(store, monkeypatch):
             calls["records"] += 1
         return original(collect_records=collect_records)
 
-    def build_wrapper():
+    def build_wrapper(*args, **kwargs):
         calls["total"] += 1
         calls["builds"] += 1
-        return original_build()
+        return original_build(*args, **kwargs)
 
     monkeypatch.setattr(store, "_scan_journal", wrapper)
     monkeypatch.setattr(store, "_scan_and_build", build_wrapper)
@@ -665,6 +665,30 @@ def test_joint_not_ready_on_legacy_sidecar(tmp_path):
         thread.join(timeout=10)
     assert store2._rebuild_agg_fields() is True
     assert store2.per_joint_stats()["ready"] is True
+
+
+def test_legacy_symbol_and_model_stats_spawn_rebuild(tmp_path, monkeypatch):
+    # DIAG-001m (0.2.83): репро на скаргу «лонг і шортс не показує» —
+    # сторінка монет читає per_symbol_stats; на legacy-сайдкарі він
+    # віддавав None і НЕ запускав перебудову (її спавнили лише joint/recent).
+    store1 = PredictionLogStore(tmp_path)
+    store1.append_many([_record(bar_index=1), _record(bar_index=2)])
+    store1.status()
+
+    def strip(payload):
+        payload.pop("per_joint", None)
+
+    _rewrite_sidecar(store1, strip)
+    store2 = PredictionLogStore(tmp_path)
+    spawns = []
+    monkeypatch.setattr(store2, "_spawn_agg_rebuild", lambda: spawns.append(True))
+    symbol_row = store2.per_symbol_stats()["BTCUSDT"]
+    assert symbol_row["scored"] == 2
+    assert symbol_row["pred_up"] is None and symbol_row["mean_confidence"] is None
+    assert spawns == [True]
+    model_row = store2.per_model_stats()["logistic"]
+    assert model_row["pred_up"] is None
+    assert spawns == [True, True]
 
 
 def test_confidence_levels():

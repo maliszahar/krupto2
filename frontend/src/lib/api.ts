@@ -164,6 +164,9 @@ export type CoinStatistics = {
     pending: number; journal_runs: number; flat_actual?: number;
   };
   invalid_lines: { predictions?: number; journal?: number };
+  // DIAG-001m (0.2.83): false = legacy-агрегат ще перебудовується у фоні
+  // (LONG/SHORT/FLAT і впевненість тимчасово «—», сторінка перепитає сама).
+  prediction_fields_ready?: boolean;
   generated_at: string;
 };
 // REC-001 (0.2.15): вердикт звірки після відновлення.

@@ -283,6 +283,7 @@ def test_coin_statistics_route_composes_stores(monkeypatch, tmp_path):
     assert coin["last_backtest"]["exposure_pct"] == 40.0
     assert body["totals"]["coins_with_data"] == 1
     assert body["invalid_lines"] == {"predictions": 0, "journal": 0}
+    assert body["prediction_fields_ready"] is True
 
 
 def test_coin_statistics_derived_metrics_and_unknowns():

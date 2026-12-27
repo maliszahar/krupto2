@@ -993,8 +993,8 @@ describe('0.1.62 topbar cleanup, sidebar settings/logs, auto dataset rebuild', (
     await act(async () => { logsButton.click(); });
     const area = container.querySelector<HTMLTextAreaElement>('.logs-text')!;
     expect(area).toBeTruthy();
-    expect(area.value).toContain('Версія: 0.2.82');
-    expect(container.querySelector('footer.footer')?.textContent).toContain('0.2.82'); // футер без застарілої 0.1.47
+    expect(area.value).toContain('Версія: 0.2.83');
+    expect(container.querySelector('footer.footer')?.textContent).toContain('0.2.83'); // футер без застарілої 0.1.47
     expect(area.value).toContain('Самоперевірка:');
     const copyButton = [...container.querySelectorAll<HTMLButtonElement>('button')]
       .find(button => button.textContent?.includes('Копіювати діагностику'))!;
@@ -2094,6 +2094,41 @@ describe('0.1.93 coin statistics page (STAT-001)', () => {
     expect(container.textContent).toContain('92.00%');
     expect(container.textContent).not.toContain('55.00%');
     expect(container.textContent).toContain('Показано 1 монет');
+  });
+
+  it('auto-refreshes direction counts once the legacy aggregate rebuild finishes (DIAG-001m)', async () => {
+    localStorage.setItem('crypto-ai-scalper.workspace.v1', JSON.stringify({
+      symbol: 'BTCUSDT', interval: '1m', sidebarOpen: true, page: 'Статистика монет',
+    }));
+    const coin = (ready: boolean) => ({
+      symbol: 'BTCUSDT', candles: 1000, parquet_rows: 0, predictions: 100, resolved: 90,
+      scored: 80, correct: 48, wrong: 32, accuracy_pct: 60.0, brier: 0.22, log_loss: 0.6,
+      pending: 10, journal_runs: 0, last_backtest: null, flat_actual: ready ? 10 : 0,
+      pred_up: ready ? 60 : null, pred_down: ready ? 30 : null,
+      mean_confidence: ready ? 0.75 : null,
+      confidence_level: {key: 'preliminary', label: 'Попередній результат', rank: 1, scored: 80},
+      best_model: null, best_interval: null,
+    });
+    const report = (ready: boolean) => ({
+      coins: [coin(ready)],
+      totals: {coins_with_data: 1, candles: 1000, parquet_rows: 0, predictions: 100,
+        resolved: 90, scored: 80, correct: 48, accuracy_pct: 60.0, pending: 10,
+        journal_runs: 0, flat_actual: ready ? 10 : 0},
+      invalid_lines: {predictions: 0, journal: 0},
+      prediction_fields_ready: ready,
+      generated_at: new Date().toISOString(),
+    });
+    mockedApi.coinStatistics
+      .mockResolvedValueOnce(report(false) as never)
+      .mockResolvedValue(report(true) as never);
+    await renderApp();
+    // Legacy-снапшот: напрями ще «—», але сторінка чесно каже, що працює фон.
+    expect(container.textContent).toContain('ще перебудовуються у фоні');
+    expect(container.textContent).not.toContain('60 / 30 / 10');
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+    expect(mockedApi.coinStatistics.mock.calls.length).toBeGreaterThanOrEqual(2);
+    expect(container.textContent).toContain('60 / 30 / 10');
+    expect(container.textContent).not.toContain('ще перебудовуються у фоні');
   });
 });
 

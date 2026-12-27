@@ -257,7 +257,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         await service.client.close()
 
 
-app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.2.82", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.2.83", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
 logger = logging.getLogger(__name__)
 
@@ -4624,6 +4624,8 @@ async def coin_statistics():
         prediction_stats=prediction_stats, journal_runs=journal_runs,
         invalid_lines=invalid_lines, last_backtests=last_backtests)
     _attach_coin_best_models(report, joint, fee_pct=_roundtrip_fee_pct())
+    # DIAG-001m (0.2.83): фронт-поллінг, доки legacy-агрегат не перебудовано.
+    report["prediction_fields_ready"] = bool(joint.get("ready"))
     return report
 
 
