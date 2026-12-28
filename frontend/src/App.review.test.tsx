@@ -1019,8 +1019,8 @@ describe('0.1.62 topbar cleanup, sidebar settings/logs, auto dataset rebuild', (
     await act(async () => { logsButton.click(); });
     const area = container.querySelector<HTMLTextAreaElement>('.logs-text')!;
     expect(area).toBeTruthy();
-    expect(area.value).toContain('Версія: 0.2.90');
-    expect(container.querySelector('footer.footer')?.textContent).toContain('0.2.90'); // футер без застарілої 0.1.47
+    expect(area.value).toContain('Версія: 0.2.91');
+    expect(container.querySelector('footer.footer')?.textContent).toContain('0.2.91'); // футер без застарілої 0.1.47
     expect(area.value).toContain('Самоперевірка:');
     const copyButton = [...container.querySelectorAll<HTMLButtonElement>('button')]
       .find(button => button.textContent?.includes('Копіювати діагностику'))!;
@@ -1762,6 +1762,72 @@ describe('0.2.23 per-bar predictions for all coins (bulk)', () => {
     expect(dot).toBeTruthy();
     expect(dot?.getAttribute('title')).toContain('XRPUSDT');
     expect(dot?.getAttribute('title')).toContain('ValueError: boom');
+  });
+
+  it('shows the arena launch panel with live progress, gladiator board and activity log (ARENA-UI 0.2.91)', async () => {
+    localStorage.setItem('crypto-ai-scalper.workspace.v1', JSON.stringify({
+      symbol: 'BTCUSDT', interval: '1m', sidebarOpen: true, page: 'Навчання ШІ',
+    }));
+    mockedApi.historyPerBarAllStatus.mockResolvedValue({
+      running: true, interval: '1m', horizon: 5, total: 529, done: 452,
+      recorded: 2260, skipped_done: 452, failed: [], failed_details: [], current: 'THEUSDT',
+      started_at: '2026-12-26T10:00:00Z', finished_at: null,
+      cancelled: false, cancel_requested: false, error: null,
+    } as never);
+    mockedApi.predictionsArena.mockResolvedValue({
+      models: [
+        {strategy: 'logistic', accuracy_pct: 52.4},
+        {strategy: 'forest', accuracy_pct: 53.1},
+        {strategy: 'multi_1m5m', accuracy_pct: 58.2},
+      ],
+    } as never);
+    await renderApp();
+    expect(container.querySelector('.arena-launch-btn')?.textContent).toContain('Йде навчання всіх монет');
+    expect((container.querySelector('.arena-stop-btn') as HTMLButtonElement).disabled).toBe(false);
+    expect(container.textContent).toContain('Йде навчання на таймфреймах 1m, 3m, 5m');
+    expect(container.textContent).toContain('Всього монет: 529');
+    expect(container.textContent).toContain('452 / 529 монет · 85%');
+    expect(container.textContent).toContain('Зараз у процесі: THEUSDT');
+    expect(container.textContent).toContain('AI5 · Bliz (1m+5m спільна)');
+    expect(container.textContent).toContain('58.2%');
+    expect(container.querySelector('.arena-crown')).toBeTruthy();
+    expect(container.textContent).toContain('🟢 В бою');
+    expect(container.querySelector('.arena-log')?.textContent).toContain('THEUSDT');
+    // технічні інструменти за замовчуванням згорнуті, але лишаються в DOM
+    expect(container.querySelector('.arena-tools-body.closed')).toBeTruthy();
+    const toggle = [...container.querySelectorAll<HTMLButtonElement>('button')]
+      .find(candidate => candidate.textContent?.includes('Розширені технічні інструменти'))!;
+    expect(toggle).toBeTruthy();
+    await act(async () => { toggle.click(); });
+    expect(container.querySelector('.arena-tools-body.closed')).toBeNull();
+  });
+
+  it('arena launch button starts the bulk run through the existing handler (ARENA-UI 0.2.91)', async () => {
+    localStorage.setItem('crypto-ai-scalper.workspace.v1', JSON.stringify({
+      symbol: 'BTCUSDT', interval: '1m', sidebarOpen: true, page: 'Навчання ШІ',
+    }));
+      const arenaReadyDataset = {
+    datasets: [{dataset_id: 'abc', interval: '1m', as_of_ms: null, built_at: '2026-12-21T10:00:00Z', status: 'OK', series_count: 5, ok_count: 5, degraded_count: 0, invalid_count: 0, error_count: 0, total_rows: 10000, total_missing_steps: 0, total_feature_rows: 9900}],
+    count: 1,
+  };
+    mockedApi.historyDatasetStatus.mockResolvedValue(arenaReadyDataset as never);
+    mockedApi.historyPerBarAllStatus.mockResolvedValue({
+      running: false, interval: '1m', horizon: 5, total: 0, done: 0,
+      recorded: 0, skipped_done: 0, failed: [], failed_details: [], current: null,
+      started_at: null, finished_at: null, cancelled: false, cancel_requested: false, error: null,
+    } as never);
+    mockedApi.historyPerBarAll.mockResolvedValue({
+      running: false, interval: '1m', horizon: 5, total: 2, done: 2,
+      recorded: 3, skipped_done: 1, failed: [], failed_details: [], current: null,
+      started_at: '2026-12-26T10:00:00Z', finished_at: '2026-12-26T10:01:00Z',
+      cancelled: false, cancel_requested: false, error: null,
+    } as never);
+    await renderApp();
+    const launch = container.querySelector<HTMLButtonElement>('.arena-launch-btn')!;
+    expect(launch.textContent).toContain('▶ Запустити навчання всіх монет');
+    expect(launch.disabled).toBe(false);
+    await act(async () => { launch.click(); });
+    expect(mockedApi.historyPerBarAll).toHaveBeenCalledWith('1m', 5);
   });
 
 });

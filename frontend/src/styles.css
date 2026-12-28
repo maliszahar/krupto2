@@ -115,6 +115,27 @@
 .training-dot{position:absolute;top:5px;right:5px;width:8px;height:8px;border-radius:50%;pointer-events:none;display:block}
 .training-dot.running{background:#38bdf8;box-shadow:0 0 8px 2px rgba(56,189,248,.85);animation:trainingPulse 1.2s ease-in-out infinite}
 .training-dot.error{background:#ff4d5e;box-shadow:0 0 8px 2px rgba(255,77,94,.8);animation:navAlertPulse 1.2s ease-in-out infinite}
+.arena-launch{margin-top:12px;border:1px solid #1e2a44;background:#0d1524;border-radius:10px;padding:12px}
+.arena-launch-buttons{display:flex;gap:10px;flex-wrap:wrap}
+.arena-launch-btn{border:1px solid #2563eb;background:linear-gradient(180deg,#1d4ed8,#2563eb);color:#eff6ff;font-weight:700;font-size:12px;padding:11px 18px;border-radius:8px;cursor:pointer}
+.arena-launch-btn:hover:not(:disabled){background:linear-gradient(180deg,#2563eb,#3b82f6)}
+.arena-launch-btn:disabled{opacity:.45;cursor:default}
+.arena-stop-btn{border:1px solid #33456b;background:#16223c;color:#cfe0ff;font-weight:650;font-size:12px;padding:11px 16px;border-radius:8px;cursor:pointer}
+.arena-stop-btn:hover:not(:disabled){background:#1d2c4e}
+.arena-stop-btn:disabled{opacity:.45;cursor:default}
+.arena-status-line{margin-top:10px;color:#c9d6ea;font-size:11px;font-weight:600}
+.arena-progress{margin-top:8px;height:10px;border-radius:999px;background:#16223c;overflow:hidden}
+.arena-progress>span{display:block;height:100%;background:linear-gradient(90deg,#059669,#34d399);transition:width .6s ease}
+.arena-progress-text{margin-top:5px;color:#8ea3c8;font-size:10px}
+.arena-current{margin-top:4px;color:#c9d6ea;font-size:11px}
+.arena-board{margin-top:12px}
+.arena-crown{font-size:12px}
+.arena-log{margin-top:12px;border:1px solid #1e2a44;background:#0d1524;border-radius:10px;padding:8px 12px}
+.arena-log-title{color:#7e8ba0;font-size:9px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;margin-bottom:4px}
+.arena-log-line{color:#a9b8d0;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:10px;line-height:1.5;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.arena-tools-toggle{display:block;width:100%;margin-top:12px;padding:9px 12px;border:1px dashed #33456b;border-radius:8px;background:transparent;color:#7e8ba0;font-size:10px;font-weight:600;cursor:pointer;text-align:left}
+.arena-tools-toggle:hover{color:#cfe0ff;border-color:#4b91ff}
+.arena-tools-body.closed{display:none}
 @keyframes trainingPulse{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.55;transform:scale(.78)}}
 .system-busy-line{height:3px;border-radius:999px;background:rgba(56,189,248,.14);overflow:hidden;margin:0 0 10px}
 .system-busy-line span{display:block;height:100%;width:35%;border-radius:999px;background:linear-gradient(90deg,transparent,#38bdf8,transparent);animation:systemBusySlide 1.2s ease-in-out infinite}
