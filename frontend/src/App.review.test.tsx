@@ -1019,8 +1019,8 @@ describe('0.1.62 topbar cleanup, sidebar settings/logs, auto dataset rebuild', (
     await act(async () => { logsButton.click(); });
     const area = container.querySelector<HTMLTextAreaElement>('.logs-text')!;
     expect(area).toBeTruthy();
-    expect(area.value).toContain('Версія: 0.2.89');
-    expect(container.querySelector('footer.footer')?.textContent).toContain('0.2.89'); // футер без застарілої 0.1.47
+    expect(area.value).toContain('Версія: 0.2.90');
+    expect(container.querySelector('footer.footer')?.textContent).toContain('0.2.90'); // футер без застарілої 0.1.47
     expect(area.value).toContain('Самоперевірка:');
     const copyButton = [...container.querySelectorAll<HTMLButtonElement>('button')]
       .find(button => button.textContent?.includes('Копіювати діагностику'))!;
@@ -1131,6 +1131,22 @@ describe('0.1.63 refresh circle, heading removed, menu status word', () => {
     await renderApp();
     expect(container.querySelector('.refresh-circle')).toBeTruthy();
     expect(container.querySelector('.refresh-alert')?.textContent).toBe('!');
+  });
+
+  it('does not flash the refresh alert for a universe-cache fallback while prices are connected (0.2.90)', async () => {
+    mockedApi.universe.mockResolvedValue({
+      symbols: ['BTCUSDT'], count: 1, featured: ['BTCUSDT'],
+      source: 'BINANCE_EXCHANGEINFO_CACHE', discovered_at: '2026-12-23T00:00:00+00:00', error: 'exchangeInfo unavailable',
+    });
+    await renderApp();
+    expect(container.querySelector('.refresh-alert')).toBeNull();
+  });
+
+  it('shows ЗАГРУЗКА while startup data is still loading (0.2.90)', async () => {
+    const pending = deferred<never>();
+    mockedApi.systemSelfcheck.mockImplementation(() => pending.promise);
+    await renderApp();
+    expect(container.querySelector('.nav-status-chip')?.textContent).toBe('ЗАГРУЗКА');
   });
 
   it('shows ГОТОВО chip when dataset is OK and selfcheck is clean', async () => {
@@ -1695,23 +1711,57 @@ describe('0.2.23 per-bar predictions for all coins (bulk)', () => {
     let calls = 0;
     mockedApi.historyPerBarAllStatus.mockImplementation(async () => {
       calls += 1;
-      if (calls === 1) return {...base, running: true, done: 0, recorded: 0} as never; // автозапуск бачить: прогін уже йде
-      if (calls === 2) throw new Error('IPC timeout'); // збій полінгу під навантаженням тренування
-      if (calls === 3) return {...base, running: true, done: 1, recorded: 7} as never;
-      return {...base, running: false, done: 2, recorded: 21, finished_at: '2026-12-26T10:02:00Z'} as never;
+      if (calls === 3) throw new Error('IPC timeout'); // збій полінгу під навантаженням тренування
+      if (calls >= 5) return {...base, running: false, done: 2, recorded: 21, finished_at: '2026-12-26T10:02:00Z'} as never;
+      if (calls === 4) return {...base, running: true, done: 1, recorded: 7} as never;
+      return {...base, running: true, done: 0, recorded: 0} as never;
     });
     vi.useFakeTimers();
     try {
       await renderApp();
-      const button = [...container.querySelectorAll<HTMLButtonElement>('button')]
-        .find(candidate => candidate.textContent?.includes('Прогнози по всіх монетах'))!;
-      await act(async () => { button.click(); });
+      // 0.2.90: прогін уже йде у backend — sync статусу показує крапку, а
+      // кнопка старту чесно вимкнена; завершення помічає той самий sync.
+      expect(container.querySelector('.training-dot.running')).toBeTruthy();
       await act(async () => { await vi.advanceTimersByTimeAsync(20000); });
     } finally { vi.useRealTimers(); }
-    expect(mockedApi.historyPerBarAll).toHaveBeenCalledWith('1m', 5);
-    expect(container.textContent).toContain('Масовий прогін завершено: 2 монет');
-    expect(container.textContent).toContain('записано 21 нових прогнозів');
+    expect(container.querySelector('.training-dot.running')).toBeNull();
+    expect(container.textContent).toContain('Масовий прогін тренування завершено: 2/2 монет');
+    expect(container.textContent).toContain('записано нових прогнозів: 21');
     expect(container.textContent).toContain('Битва AI'); // 0.2.68: перейменована сторінка арени
+  });
+
+  it('shows a glowing training dot instead of ЗАГРУЗКА while the bulk run is running (0.2.90)', async () => {
+    localStorage.setItem('crypto-ai-scalper.workspace.v1', JSON.stringify({
+      symbol: 'BTCUSDT', interval: '1m', sidebarOpen: true, page: 'Навчання ШІ',
+    }));
+    mockedApi.historyPerBarAllStatus.mockResolvedValue({
+      running: true, interval: '1m', horizon: 5, total: 529, done: 300,
+      recorded: 0, skipped_done: 300, failed: [], failed_details: [], current: 'XRPUSDT',
+      started_at: '2026-12-26T10:00:00Z', finished_at: null,
+      cancelled: false, cancel_requested: false, error: null,
+    } as never);
+    await renderApp();
+    expect(container.querySelector('.training-dot.running')).toBeTruthy();
+    expect(container.querySelector('.nav-status-chip')?.textContent).not.toBe('ЗАГРУЗКА');
+    expect(container.textContent).not.toContain('ЗАГРУЗКА');
+  });
+
+  it('shows a red training-error dot with the bulk failure detail (0.2.90)', async () => {
+    localStorage.setItem('crypto-ai-scalper.workspace.v1', JSON.stringify({
+      symbol: 'BTCUSDT', interval: '1m', sidebarOpen: true, page: 'Навчання ШІ',
+    }));
+    mockedApi.historyPerBarAllStatus.mockResolvedValue({
+      running: false, interval: '1m', horizon: 5, total: 2, done: 2,
+      recorded: 0, skipped_done: 1, failed: ['XRPUSDT'],
+      failed_details: [{symbol: 'XRPUSDT', error: 'ValueError: boom'}],
+      current: null, started_at: '2026-12-26T10:00:00Z', finished_at: '2026-12-26T10:01:00Z',
+      cancelled: false, cancel_requested: false, error: null,
+    } as never);
+    await renderApp();
+    const dot = container.querySelector('.training-dot.error');
+    expect(dot).toBeTruthy();
+    expect(dot?.getAttribute('title')).toContain('XRPUSDT');
+    expect(dot?.getAttribute('title')).toContain('ValueError: boom');
   });
 
 });

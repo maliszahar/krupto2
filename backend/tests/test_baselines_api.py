@@ -319,6 +319,7 @@ def test_per_bar_bulk_all_completes_and_rerun_skips_done(baselines_client):
     assert done["recorded"] > 0
     assert done["skipped_done"] == 0
     assert done["failed"] == []
+    assert done["failed_details"] == []
     assert done["error"] is None
     (arena,) = baselines_client([
         ("GET", "/api/predictions/arena", {"headers": AUTH})])
@@ -354,6 +355,26 @@ def test_per_bar_bulk_validation_and_idle_cancel(baselines_client):
     assert cancel_idle.status_code == 200
     assert cancel_idle.json()["running"] is False
     assert no_token.status_code == 401
+
+
+def test_per_bar_bulk_failed_symbol_records_error_detail(baselines_client, monkeypatch):
+    # 0.2.90: помилка окремої монети масового прогону не губиться — статус
+    # несе символ і текст помилки для червоного індикатора в UI.
+    _seed_and_export(n=300)
+
+    def _boom(*args, **kwargs):
+        raise ValueError("boom for test")
+
+    monkeypatch.setattr(main_module, "evaluate_parquet_per_bar", _boom)
+    (start,) = baselines_client([
+        ("POST", "/api/history/per-bar-all",
+         {"headers": AUTH, "json": {"interval": "1m", "horizon": 5}})])
+    assert start.status_code == 200, start.text
+    done = _wait_per_bar_bulk_done(baselines_client)
+    assert done["failed"] == ["BTCUSDT"]
+    assert done["failed_details"] == [
+        {"symbol": "BTCUSDT", "error": "ValueError: boom for test"}]
+    assert done["error"] is None
 
 
 def test_per_bar_multi_1m5m_in_report_and_arena(baselines_client):

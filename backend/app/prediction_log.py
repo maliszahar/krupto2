@@ -1367,10 +1367,18 @@ class PredictionLogStore:
             linked = not first_slice
             invalid_local = 0
             consumed_end = covered
+            saw_partial = False
             try:
                 with self._path.open("rb") as handle:
                     handle.seek(covered)
                     for raw in handle:
+                        if not raw.endswith(b"\n"):
+                            # DIAG-001s (0.2.90): частковий останній рядок
+                            # конкурентного запису не споживаємо й не
+                            # рахуємо пошкодженим — наступний прохід
+                            # прочитає його цілим від consumed_end.
+                            saw_partial = True
+                            break
                         if hasher_ok:
                             hasher.update(raw)
                         consumed_end += len(raw)
@@ -1398,6 +1406,8 @@ class PredictionLogStore:
             covered = consumed_end
             first_slice = False
             final_stat = self._file_stat_key()
+            if saw_partial and final_stat == stat_start:
+                return None  # стабільний обрив без \n — чесний fallback, не ковтати рядок
             if final_stat == stat_start:
                 state["status_stat"] = [final_stat[0], final_stat[1]]
                 return final_stat, hasher_ok
@@ -2631,6 +2641,7 @@ class PredictionLogStore:
         # DIAG-001j: основний шлях — інкрементний стан (totals/bins/рядки
         # з агрегату, калібрування з вибірки ≤30 тис. пар): на журналі
         # 3,9 млн записів повний прохід + fit на всіх парах — хвилини.
+        cached = None
         with self._lock:
             stat_key = self._file_stat_key()
             if self._cache_valid and self._records_cache is not None \
@@ -2639,13 +2650,27 @@ class PredictionLogStore:
                 invalid = self._cache_invalid
                 snapshot = None
             else:
-                records = None
-                invalid = 0
-                snapshot, records, invalid = self._recent_agg_snapshot_locked(limit)
+                # DIAG-001s (0.2.90): несумісний журнал на тому самому stat
+                # віддавав fallback повторними повними сканами на кожен
+                # list під тренуванням — кешуємо, як status/stats.
+                cached = self._fallback_result(f"recent:{limit}")
+                if cached is None:
+                    records = None
+                    invalid = 0
+                    snapshot, records, invalid = self._recent_agg_snapshot_locked(limit)
+                else:
+                    records = None
+                    invalid = 0
+                    snapshot = None
+        if cached is not None:
+            return cached
         if snapshot is not None:
             return self._recent_finish(snapshot)
         if records is not None:
-            return self._recent_from_list(records, invalid, limit)
+            result = self._recent_from_list(records, invalid, limit)
+            with self._lock:
+                self._store_fallback_result(f"recent:{limit}", result)
+            return result
         return self._recent_streaming(limit)
 
     def _recent_agg_snapshot_locked(self, limit: int):

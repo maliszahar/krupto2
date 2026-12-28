@@ -111,6 +111,11 @@
 .nav-status-chip.ok{color:#62d4ab;border-color:#255340}
 .nav-status-chip.warn{color:#ffb020;border-color:#6b4e12;animation:navAlertPulse 1.4s ease-in-out infinite}
 .nav-status-chip.busy{color:#ffb020;border-color:#6b4e12}
+.history-error{color:#fb7185}
+.training-dot{position:absolute;top:5px;right:5px;width:8px;height:8px;border-radius:50%;pointer-events:none;display:block}
+.training-dot.running{background:#38bdf8;box-shadow:0 0 8px 2px rgba(56,189,248,.85);animation:trainingPulse 1.2s ease-in-out infinite}
+.training-dot.error{background:#ff4d5e;box-shadow:0 0 8px 2px rgba(255,77,94,.8);animation:navAlertPulse 1.2s ease-in-out infinite}
+@keyframes trainingPulse{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.55;transform:scale(.78)}}
 .system-busy-line{height:3px;border-radius:999px;background:rgba(56,189,248,.14);overflow:hidden;margin:0 0 10px}
 .system-busy-line span{display:block;height:100%;width:35%;border-radius:999px;background:linear-gradient(90deg,transparent,#38bdf8,transparent);animation:systemBusySlide 1.2s ease-in-out infinite}
 @keyframes systemBusySlide{0%{transform:translateX(-110%)}100%{transform:translateX(300%)}}

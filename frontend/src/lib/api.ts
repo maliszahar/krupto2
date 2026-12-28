@@ -769,6 +769,7 @@ export type PerBarBulkStatus = {
   recorded: number;
   skipped_done: number;
   failed: string[];
+  failed_details?: {symbol: string; error: string}[];
   current: string | null;
   started_at: string | null;
   finished_at: string | null;

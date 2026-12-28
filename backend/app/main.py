@@ -274,7 +274,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         await service.client.close()
 
 
-app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.2.89", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.2.90", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
 logger = logging.getLogger(__name__)
 
@@ -4505,7 +4505,7 @@ async def history_baselines(payload: HistoryBaselinesRequest):
 _per_bar_bulk_lock = threading.Lock()
 _per_bar_bulk_state: dict = {
     "running": False, "interval": None, "horizon": 5, "total": 0, "done": 0,
-    "recorded": 0, "skipped_done": 0, "failed": [], "current": None,
+    "recorded": 0, "skipped_done": 0, "failed": [], "failed_details": [], "current": None,
     "started_at": None, "finished_at": None, "cancelled": False,
     "cancel_requested": False, "error": None,
 }
@@ -4515,6 +4515,7 @@ def _per_bar_bulk_snapshot() -> dict:
     with _per_bar_bulk_lock:
         snapshot = dict(_per_bar_bulk_state)
         snapshot["failed"] = list(_per_bar_bulk_state["failed"])
+        snapshot["failed_details"] = [dict(item) for item in _per_bar_bulk_state.get("failed_details", [])]
         return snapshot
 
 
@@ -4546,6 +4547,7 @@ def _run_per_bar_bulk(symbols: list[str], interval: str, horizon: int) -> None:
             recorded = 0
             skipped = False
             failed = False
+            failure_error = None
             try:
                 existing = _get_prediction_log().prediction_keys(symbol, interval)
                 report = _run_heavy(
@@ -4558,6 +4560,7 @@ def _run_per_bar_bulk(symbols: list[str], interval: str, horizon: int) -> None:
                     recorded = _append_bar_records(report, symbol, interval)
                     if report.get("prediction_log_error"):
                         failed = True
+                        failure_error = str(report.get("prediction_log_error"))[:500]
                     else:
                         try:
                             _get_prediction_journal().append(
@@ -4568,8 +4571,9 @@ def _run_per_bar_bulk(symbols: list[str], interval: str, horizon: int) -> None:
                 with _per_bar_bulk_lock:
                     _per_bar_bulk_state["error"] = str(exc.detail)
                 break
-            except Exception:
+            except Exception as exc:
                 failed = True
+                failure_error = f"{type(exc).__name__}: {exc}"[:500]
             with _per_bar_bulk_lock:
                 _per_bar_bulk_state["done"] += 1
                 _per_bar_bulk_state["current"] = None
@@ -4577,6 +4581,7 @@ def _run_per_bar_bulk(symbols: list[str], interval: str, horizon: int) -> None:
                     _per_bar_bulk_state["skipped_done"] += 1
                 elif failed:
                     _per_bar_bulk_state["failed"].append(symbol)
+                    _per_bar_bulk_state["failed_details"].append({"symbol": symbol, "error": failure_error or "невідома помилка"})
                 else:
                     _per_bar_bulk_state["recorded"] += recorded
             # 0.2.37/0.2.46: коротка пауза між монетами + чергова пауза
@@ -4698,11 +4703,12 @@ async def history_per_bar_all(payload: PerBarBulkRequest):
         if _per_bar_bulk_state["running"]:
             snapshot = dict(_per_bar_bulk_state)
             snapshot["failed"] = list(_per_bar_bulk_state["failed"])
+            snapshot["failed_details"] = [dict(item) for item in _per_bar_bulk_state.get("failed_details", [])]
             return snapshot
         _per_bar_bulk_state.update({
             "running": True, "interval": interval, "horizon": payload.horizon,
             "total": len(symbols), "done": 0, "recorded": 0, "skipped_done": 0,
-            "failed": [], "current": None,
+            "failed": [], "failed_details": [], "current": None,
             "started_at": datetime.now(timezone.utc).isoformat(),
             "finished_at": None, "cancelled": False, "cancel_requested": False,
             "error": None,
@@ -4716,6 +4722,7 @@ async def history_per_bar_all(payload: PerBarBulkRequest):
 def _per_bar_bulk_snapshot_locked() -> dict:
     snapshot = dict(_per_bar_bulk_state)
     snapshot["failed"] = list(_per_bar_bulk_state["failed"])
+    snapshot["failed_details"] = [dict(item) for item in _per_bar_bulk_state.get("failed_details", [])]
     return snapshot
 
 

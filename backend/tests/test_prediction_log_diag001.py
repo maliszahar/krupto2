@@ -750,6 +750,55 @@ def test_live_tail_catch_up_after_external_appends_without_scan(tmp_path, monkey
     assert store2.status() == {"count": 5, "pending": 2, "invalid_lines": 0}
 
 
+def test_apply_tail_from_waits_for_partial_last_line(tmp_path):
+    # DIAG-001s (0.2.90): частковий останній рядок конкурентного запису не
+    # споживається як пошкоджений і не ковтається — хвіст доігрується,
+    # коли рядок дописано цілком.
+    store1 = PredictionLogStore(tmp_path)
+    store1.append_many([_record(bar_index=i) for i in range(2)])
+    assert store1.status() == {"count": 2, "pending": 0, "invalid_lines": 0}
+
+    store2 = PredictionLogStore(tmp_path)
+    store2.per_symbol_stats()  # живий стан на 2 записах
+    covered = store2._agg_state_stat[0]
+
+    store3 = PredictionLogStore(tmp_path)
+    store3.append_many([_pending(2)])
+    full = store2.path.read_bytes()
+    last_line = full.splitlines(keepends=True)[-1]
+    partial_size = covered + len(last_line) // 2
+    store2.path.write_bytes(full[:partial_size])
+    try:
+        with store2._lock:
+            assert store2._apply_tail_from(store2._agg_state, covered) is None
+    finally:
+        store2.path.write_bytes(full)
+
+    with store2._lock:
+        assert store2._agg_live_tail_catch_up() is True
+    assert store2.status() == {"count": 3, "pending": 1, "invalid_lines": 0}
+
+
+def test_recent_fallback_cached_for_incompatible_journal(tmp_path, monkeypatch):
+    # DIAG-001s (0.2.90): несумісний журнал на тому самому stat більше не
+    # перескановується на кожен recent_predictions під тренуванням.
+    store1 = PredictionLogStore(tmp_path)
+    store1.append_many([_pending(0)])
+    prediction_id = json.loads(
+        store1.path.read_text(encoding="utf-8").splitlines()[-1])["record_id"]
+    _craft_resolution(store1, prediction_id)
+    _craft_resolution(store1, prediction_id)  # дублікат -> агрегат не будується
+
+    store2 = PredictionLogStore(tmp_path)
+    calls = _count_scans(store2, monkeypatch)
+    first = store2._recent_predictions_from_records(limit=10)
+    assert first["totals"]["count"] == 1
+    scans_after_first = calls["total"]
+    second = store2._recent_predictions_from_records(limit=10)
+    assert second == first
+    assert calls["total"] == scans_after_first
+
+
 def test_status_answers_from_counts_cache_while_lock_held(tmp_path):
     # DIAG-001p: status() із кешу лічильників не чекає _lock (живий цикл
     # тримає його на append/persist саме тоді, коли UI опитує статус).
