@@ -47,7 +47,10 @@ const ALLOWED_API_ROUTES = [
   /^\/api\/system\/storage$/, // STOR-001 (0.4.0): звіт диска
   /^\/api\/wallet\/limit-orders$/, // лімітні ордери (0.5.0)
   /^\/api\/wallet\/fee-settings$/, // FEE-001 (0.7.0): режим комісії
-  /^\/api\/notifications(\?after_id=\d+)?$/, // NOTIFY-001 (0.6.0): polling тостів
+  /^\/api\/notifications(\?after_id=\d+(&limit=\d{1,3})?)?$/, // NOTIFY-001 (0.6.0): polling тостів; limit (0.2.89) для історії
+  /^\/api\/signals$/, // MY SIGNALS (0.2.89): список сигналів та історія
+  /^\/api\/signals\/settings$/, // налаштування сигналів і сповіщень
+  /^\/api\/signals\/voting\?symbol=[A-Z0-9]{2,20}&interval=(?:1m|3m|5m)$/, // право голосу моделей
 ];
 
 // Дозволені POST лише для віртуального paper-гаманця (Stage 05):
@@ -86,6 +89,7 @@ const ALLOWED_POST_API_ROUTES = [
   /^\/api\/notifications\/test$/, // NOTIFY-001 (0.6.0): тестове сповіщення (порожнє тіло)
   /^\/api\/lab\/race$/, // LAB-001 (0.2.64): лабораторія змагань режимів
   /^\/api\/signals\/top$/, // SIG-001 (0.2.66): обʼєднані сигнали топ-монет
+  /^\/api\/signals\/settings$/, // MY SIGNALS (0.2.89): поріг голосу та сповіщення сигналів
 ];
 
 const RISK_EMERGENCY_ACTIONS = new Set([
@@ -219,6 +223,31 @@ function isAllowedSignalsPostBody(route, body) {
   if (!keys.every(key => key === 'interval' || key === 'limit')) return false;
   if (!LAB_INTERVALS.has(body.interval)) return false;
   if ('limit' in body && (!Number.isInteger(body.limit) || body.limit < 1 || body.limit > 25)) return false;
+  return true;
+}
+
+const SIGNAL_NOTIFY_TYPES = new Set(['new', 'strong', 'strengthened', 'weakened', 'invalidated', 'tp', 'sl', 'completed']);
+// MY SIGNALS (0.2.89): тіло налаштувань — поріг 50..95 та лише очікувані прапорці/типи.
+function isAllowedSignalSettingsPostBody(route, body) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return false;
+  if (route !== '/api/signals/settings') return false;
+  if (!Object.keys(body).every(key => key === 'min_accuracy_pct' || key === 'notifications')) return false;
+  if ('min_accuracy_pct' in body
+    && (!Number.isInteger(body.min_accuracy_pct) || body.min_accuracy_pct < 50 || body.min_accuracy_pct > 95)) return false;
+  if ('notifications' in body) {
+    const notifications = body.notifications;
+    if (!notifications || typeof notifications !== 'object' || Array.isArray(notifications)) return false;
+    if (!Object.keys(notifications).every(key => key === 'enabled' || key === 'sound' || key === 'types')) return false;
+    if ('enabled' in notifications && typeof notifications.enabled !== 'boolean') return false;
+    if ('sound' in notifications && typeof notifications.sound !== 'boolean') return false;
+    if ('types' in notifications) {
+      const types = notifications.types;
+      if (!types || typeof types !== 'object' || Array.isArray(types)) return false;
+      for (const [type, enabled] of Object.entries(types)) {
+        if (!SIGNAL_NOTIFY_TYPES.has(type) || typeof enabled !== 'boolean') return false;
+      }
+    }
+  }
   return true;
 }
 
@@ -493,4 +522,4 @@ function restartDelayMs(attemptIndex) {
   return Math.min(16000, 1000 * (2 ** attemptIndex));
 }
 
-module.exports = { isAllowedApiRoute, isAllowedPostApiRoute, isAllowedWalletPostBody, isAllowedRiskPostBody, isAllowedProtectivePostBody, isAllowedHistoryPostBody, isAllowedPaperCyclePostBody, isAllowedRecoveryPostBody, isAllowedResourcesPostBody, isAllowedInstrumentsPostBody, isAllowedStoragePostBody, isAllowedLimitOrderPostBody, isAllowedLabPostBody, isAllowedSignalsPostBody, isAllowedNavigation, restartDelayMs, buildDevelopmentCsp, parseUvicornBoundPort, readinessMatchesSpawnedProcess, readinessRequestSignature, readinessResponseProof, verifyBackendReadiness, formatLocalApiError };
+module.exports = { isAllowedApiRoute, isAllowedPostApiRoute, isAllowedWalletPostBody, isAllowedRiskPostBody, isAllowedProtectivePostBody, isAllowedHistoryPostBody, isAllowedPaperCyclePostBody, isAllowedRecoveryPostBody, isAllowedResourcesPostBody, isAllowedInstrumentsPostBody, isAllowedStoragePostBody, isAllowedLimitOrderPostBody, isAllowedLabPostBody, isAllowedSignalsPostBody, isAllowedSignalSettingsPostBody, isAllowedNavigation, restartDelayMs, buildDevelopmentCsp, parseUvicornBoundPort, readinessMatchesSpawnedProcess, readinessRequestSignature, readinessResponseProof, verifyBackendReadiness, formatLocalApiError };

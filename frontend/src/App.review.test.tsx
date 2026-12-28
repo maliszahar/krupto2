@@ -49,6 +49,10 @@ vi.mock('./lib/api', async importOriginal => {
       historyBacktestModel: vi.fn(),
       labRace: vi.fn(),
       topSignals: vi.fn(),
+      mySignals: vi.fn(),
+      signalSettings: vi.fn(),
+      saveSignalSettings: vi.fn(),
+      signalVoting: vi.fn(),
       walletStatus: vi.fn(),
       walletSell: vi.fn(),
       walletLimitOrders: vi.fn(),
@@ -189,6 +193,23 @@ beforeEach(() => {
   mockedApi.walletLimitOrdersEvaluate.mockResolvedValue({ executed: [], failed: [], rejected: [], mode: 'PAPER_ONLY' } as never);
   mockedApi.notifications.mockResolvedValue({ items: [], latest_id: 0 } as never);
   mockedApi.notificationsTest.mockResolvedValue({ id: 1, ts: '2026-12-24T10:00:00+00:00', level: 'info', category: 'system', title: 'Тестове сповіщення', detail: '' } as never);
+  mockedApi.mySignals.mockResolvedValue({
+    signals: [], history: [], active_count: 0, history_total: 0, updated_at_ms: null,
+    gate_ready: true, min_accuracy_pct: 60, gate_min_scored: 100,
+    assumptions: {sl_atr_mult: 1, tp1_atr_mult: 2, tp2_atr_mult: 3, expiry_bars: 15, fee_roundtrip_pct: 0.2, slippage_per_side_pct: 0.05},
+  } as never);
+  mockedApi.signalSettings.mockResolvedValue({
+    min_accuracy_pct: 60, gate_min_scored: 100, intervals: ['1m', '3m', '5m'],
+    notifications: {enabled: true, sound: true, types: {new: true, strong: true, strengthened: true, weakened: true, invalidated: true, tp: true, sl: true, completed: true}},
+  } as never);
+  mockedApi.saveSignalSettings.mockResolvedValue({
+    min_accuracy_pct: 60, gate_min_scored: 100, intervals: ['1m', '3m', '5m'],
+    notifications: {enabled: true, sound: true, types: {new: true, strong: true, strengthened: true, weakened: true, invalidated: true, tp: true, sl: true, completed: true}},
+  } as never);
+  mockedApi.signalVoting.mockResolvedValue({
+    symbol: 'BTCUSDT', interval: '1m', rows: [], gate_ready: true, admitted_count: 0,
+    min_accuracy_pct: 60, gate_min_scored: 100,
+  } as never);
   mockedApi.systemStorage.mockResolvedValue({
     budget_bytes: 8589934592, used_bytes: 2097152, budget_used_pct: 0.0,
     free_bytes: 100000000000, min_free_bytes: 1073741824, reserve_ok: true,
@@ -998,8 +1019,8 @@ describe('0.1.62 topbar cleanup, sidebar settings/logs, auto dataset rebuild', (
     await act(async () => { logsButton.click(); });
     const area = container.querySelector<HTMLTextAreaElement>('.logs-text')!;
     expect(area).toBeTruthy();
-    expect(area.value).toContain('Версія: 0.2.88');
-    expect(container.querySelector('footer.footer')?.textContent).toContain('0.2.88'); // футер без застарілої 0.1.47
+    expect(area.value).toContain('Версія: 0.2.89');
+    expect(container.querySelector('footer.footer')?.textContent).toContain('0.2.89'); // футер без застарілої 0.1.47
     expect(area.value).toContain('Самоперевірка:');
     const copyButton = [...container.querySelectorAll<HTMLButtonElement>('button')]
       .find(button => button.textContent?.includes('Копіювати діагностику'))!;
@@ -2783,5 +2804,66 @@ describe('NOTIFY-001 settings + toasts (sound notifications)', () => {
     const savedAfterDisable = JSON.parse(localStorage.getItem('crypto-ai-scalper.notifications.v1') ?? '{}');
     expect(savedAfterDisable.enabled).toBe(false);
     expect(soundInput.disabled).toBe(true);
+  });
+});
+
+describe('My Signals page (MY SIGNALS, 0.2.89)', () => {
+  const fixtureSignal = {
+    id: 'sig-1', symbol: 'BTCUSDT', interval: '1m', direction: 'LONG', status: 'ACTIVE',
+    created_at_ms: 1735000000000, entry_price: 100000, sl_price: 99500, tp1_price: 101000, tp2_price: 101500,
+    atr: 500, risk_reward_tp1: 2, risk_reward_tp2: 3, tp1_hit: false, one_model: false, strong: false,
+    admitted_count: 3, votes_for: 2, votes_against: 1,
+    votes: {
+      logistic: {direction: 'UP', probability_up: 0.72, bar_open_time_ms: 1735000000000, horizon_bars: 5, accuracy_pct: 70, scored: 200},
+      forest: {direction: 'UP', probability_up: 0.61, bar_open_time_ms: 1735000000000, horizon_bars: 5, accuracy_pct: 64, scored: 180},
+      knn: {direction: 'DOWN', probability_up: 0.44, bar_open_time_ms: 1735000000000, horizon_bars: 5, accuracy_pct: 62, scored: 150},
+    },
+    current_price: 100250, result_gross_pct: 0.25, result_net_pct: -0.05,
+    events: [{at_ms: 1735000000000, status: 'NEW'}, {at_ms: 1735000060000, status: 'ACTIVE'}],
+  };
+
+  it('renders voting gate, tabs, a signal row and expandable detail', async () => {
+    localStorage.setItem('crypto-ai-scalper.workspace.v1', JSON.stringify({
+      symbol: 'BTCUSDT', interval: '1m', sidebarOpen: true, page: 'Панель керування',
+    }));
+    mockedApi.mySignals.mockResolvedValue({
+      signals: [fixtureSignal], history: [], active_count: 1, history_total: 0,
+      updated_at_ms: 1735000060000, gate_ready: true, min_accuracy_pct: 60, gate_min_scored: 100,
+      assumptions: {sl_atr_mult: 1, tp1_atr_mult: 2, tp2_atr_mult: 3, expiry_bars: 15, fee_roundtrip_pct: 0.2, slippage_per_side_pct: 0.05},
+    } as never);
+    mockedApi.signalVoting.mockResolvedValue({
+      symbol: 'BTCUSDT', interval: '1m', gate_ready: true, admitted_count: 1, min_accuracy_pct: 60, gate_min_scored: 100,
+      rows: [
+        {strategy: 'logistic', accuracy_pct: 70, scored: 200, correct: 140, admitted: true, reason: 'ok',
+         vote: {direction: 'UP', probability_up: 0.72, bar_open_time_ms: 1735000000000, horizon_bars: 5, fresh: true, counts: true}},
+        {strategy: 'forest', accuracy_pct: 41, scored: 80, correct: 33, admitted: false, reason: 'insufficient_data', vote: null},
+        {strategy: 'knn', accuracy_pct: 50, scored: 300, correct: 150, admitted: false, reason: 'below_threshold', vote: null},
+      ],
+    } as never);
+    await renderApp();
+    // Дзвіночок сповіщень із лічильником — у шапці.
+    expect([...container.querySelectorAll('button')].some(b => b.textContent?.includes('Сповіщення'))).toBe(true);
+    const navButton = [...container.querySelectorAll('button')].find(b => b.textContent?.includes('Мої сигнали'));
+    expect(navButton).toBeTruthy();
+    await act(async () => { navButton!.click(); });
+    expect(container.textContent).toContain('Право голосу AI-моделей');
+    expect(container.textContent).toContain('Мінімальна точність AI-моделі для права голосу');
+    expect(container.textContent).toContain('недостатньо перевірених прогнозів (<100)');
+    expect(container.textContent).toContain('Активні (1)');
+    expect(container.textContent).toContain('LONG ↑');
+    expect(container.textContent).toContain('STOP LOSS');
+    expect(container.textContent).toContain('TAKE PROFIT 2');
+    expect(container.textContent).toContain('2/3');
+    // Повзунок порогу на місці зі значенням 60.
+    const slider = container.querySelector<HTMLInputElement>('input[type="range"][aria-label="Мінімальна точність AI-моделі для права голосу"]');
+    expect(slider).toBeTruthy();
+    expect(slider!.value).toBe('60');
+    // Розгортання деталей сигналу (голоси моделей).
+    const row = [...container.querySelectorAll('tr')].find(tr => tr.textContent?.includes('LONG ↑'));
+    expect(row).toBeTruthy();
+    await act(async () => { row!.dispatchEvent(new MouseEvent('click', {bubbles: true})); });
+    expect(container.textContent).toContain('ІМОВІРНІСТЬ УГОРУ');
+    expect(container.textContent).toContain('72%');
+    expect(container.textContent).toContain('Події:');
   });
 });

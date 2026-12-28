@@ -11,7 +11,7 @@ import { createServer } from 'vite';
 import { buildDevCommands, buildViteServerOptions, getLocalDevUrl } from '../scripts/dev-config.mjs';
 
 const require = createRequire(import.meta.url);
-const { isAllowedApiRoute, isAllowedPostApiRoute, isAllowedWalletPostBody, isAllowedRiskPostBody, isAllowedProtectivePostBody, isAllowedHistoryPostBody, isAllowedPaperCyclePostBody, isAllowedStoragePostBody, isAllowedLimitOrderPostBody, isAllowedNavigation, restartDelayMs, buildDevelopmentCsp, parseUvicornBoundPort, readinessMatchesSpawnedProcess, readinessRequestSignature, readinessResponseProof, verifyBackendReadiness, formatLocalApiError } = require('../desktop/security.cjs');
+const { isAllowedApiRoute, isAllowedPostApiRoute, isAllowedWalletPostBody, isAllowedRiskPostBody, isAllowedProtectivePostBody, isAllowedHistoryPostBody, isAllowedPaperCyclePostBody, isAllowedSignalSettingsPostBody, isAllowedStoragePostBody, isAllowedLimitOrderPostBody, isAllowedNavigation, restartDelayMs, buildDevelopmentCsp, parseUvicornBoundPort, readinessMatchesSpawnedProcess, readinessRequestSignature, readinessResponseProof, verifyBackendReadiness, formatLocalApiError } = require('../desktop/security.cjs');
 const { requestLocalBackend } = require('../desktop/local-backend.cjs');
 const { registerSingleInstance } = require('../desktop/single-instance.cjs');
 const { waitForBoundPort } = require('../desktop/process-ready.cjs');
@@ -52,6 +52,8 @@ test('candle HTTP operation budget is shorter than Electron IPC timeout', () => 
   assert.match(main, /'\/api\/predictions\/status'/);
   assert.match(main, /'\/api\/predictions\/arena'/);
   assert.match(main, /'\/api\/wallet\/trades'/);
+  assert.match(main, /'\/api\/signals\/voting'/);
+  assert.match(main, /isAllowedSignalSettingsPostBody/);
   // 0.2.69: SIG-001 скан топ-сигналів тренує моделі по монетах; 8 с IPC-тайм-ауту
   // рвав запит на машині користувача (лог 0.2.68) — маршрут довгий.
   assert.match(main, /'\/api\/signals\/top'/);
@@ -237,6 +239,18 @@ test('only documented read-only market API routes pass the Electron allowlist', 
   assert.equal(isAllowedApiRoute('/api/notifications?after_id=42'), true);
   assert.equal(isAllowedApiRoute('/api/notifications?after_id=x'), false);
   assert.equal(isAllowedApiRoute('/api/notifications', 'POST'), false);
+  assert.equal(isAllowedApiRoute('/api/notifications?after_id=0&limit=200'), true);
+  // MY SIGNALS (0.2.89): список сигналів, налаштування та право голосу.
+  assert.equal(isAllowedApiRoute('/api/signals'), true);
+  assert.equal(isAllowedApiRoute('/api/signals/settings'), true);
+  assert.equal(isAllowedApiRoute('/api/signals/voting?symbol=BTCUSDT&interval=1m'), true);
+  assert.equal(isAllowedApiRoute('/api/signals/voting?symbol=BTCUSDT&interval=15m'), false);
+  assert.equal(isAllowedApiRoute('/api/signals/settings', 'POST'), true);
+  assert.equal(isAllowedSignalSettingsPostBody('/api/signals/settings', {min_accuracy_pct: 70}), true);
+  assert.equal(isAllowedSignalSettingsPostBody('/api/signals/settings', {min_accuracy_pct: 49}), false);
+  assert.equal(isAllowedSignalSettingsPostBody('/api/signals/settings', {notifications: {enabled: false, types: {tp: false}}}), true);
+  assert.equal(isAllowedSignalSettingsPostBody('/api/signals/settings', {notifications: {types: {bogus: true}}}), false);
+  assert.equal(isAllowedSignalSettingsPostBody('/api/signals/settings', {evil: 1}), false);
   assert.equal(isAllowedApiRoute('/api/wallet/fee-settings'), true);
   assert.equal(isAllowedApiRoute('/api/system/storage'), true);
   assert.equal(isAllowedApiRoute('/api/wallet/limit-orders'), true);

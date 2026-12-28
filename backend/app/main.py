@@ -46,6 +46,16 @@ from .market import (
 from .fee_engine import FeeAsset, FeePolicy, Liquidity
 from .fee_settings import BNB as _FEE_MODE_BNB, USDT as _FEE_MODE_USDT
 from .fee_settings import FeeSettingsError, FeeSettingsStore
+# MY SIGNALS (0.2.89): рушій сигналів, гейт права голосу, налаштування стору.
+from . import my_signals as _my_signals
+from .my_signals import (
+    GATE_MIN_SCORED as _SIGNAL_GATE_MIN_SCORED,
+    SIGNAL_INTERVALS as _SIGNAL_INTERVALS,
+    STRATEGIES as _SIGNAL_STRATEGIES,
+    SignalEngine as _SignalEngine,
+    SignalSettingsError as _SignalSettingsError,
+    SignalSettingsStore as _SignalSettingsStore,
+)
 from .history import INTERVALS_MS as HISTORY_INTERVALS_MS
 from .history import HistoryError, HistoryStore
 from .backtest import BacktestError, evaluate_parquet_backtest, evaluate_parquet_backtest_model
@@ -53,7 +63,7 @@ from .coin_stats import attach_champion_scores, build_coin_statistics, global_co
 from .stats_math import wilson_ci95_pct
 from .paper_cycle import (PaperCycleError, PaperCycleStore, build_funnel,
                             decide_action, hold_reason)
-from .baselines import (BaselineError, evaluate_parquet, evaluate_parquet_horizons,
+from .baselines import (BaselineError, _load_history_columns, evaluate_parquet, evaluate_parquet_horizons,
                         evaluate_history_live_predictions, evaluate_parquet_live_predictions,
                         evaluate_parquet_per_bar,
                         evaluate_parquet_triple_barrier, evaluate_parquet_triple_barrier_model)
@@ -183,6 +193,8 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     # PAPER-001 (0.1.94): автономний paper-цикл — одна хвилина, лише коли
     # користувач сам увімкнув його в гаманці (за замовчуванням вимкнено).
     paper_task = asyncio.create_task(_paper_cycle_loop())
+    # MY SIGNALS (0.2.89): сигнали формуються й оновлюються у фоні, навіть коли розділ закритий.
+    signals_task = asyncio.create_task(_my_signals_loop())
     # 0.2.21: Parquet-експорт оновлюється сам у фоні, коли історія виросла
     # на >=1000 рядків після останнього експорту (інакше самоперевірка
     # тривожно червоніє і просить натиснути кнопку вручну).
@@ -228,6 +240,11 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
             await paper_task
         except asyncio.CancelledError:
             pass
+        signals_task.cancel()
+        try:
+            await signals_task
+        except asyncio.CancelledError:
+            pass
         protective_task.cancel()
         try:
             await protective_task
@@ -257,7 +274,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         await service.client.close()
 
 
-app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.2.88", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.2.89", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
 logger = logging.getLogger(__name__)
 
@@ -355,6 +372,33 @@ def _get_fee_settings_store() -> FeeSettingsStore:
                 _fee_settings_store_instance = FeeSettingsStore(
                     default_data_dir() / "fee_settings.json")
     return _fee_settings_store_instance
+
+
+_signal_settings_store_instance: _SignalSettingsStore | None = None
+_signal_settings_lock = threading.Lock()
+_signal_engine_instance: _SignalEngine | None = None
+_signal_engine_lock = threading.Lock()
+
+
+def _get_signal_settings_store() -> _SignalSettingsStore:
+    global _signal_settings_store_instance
+    if _signal_settings_store_instance is None:
+        with _signal_settings_lock:
+            if _signal_settings_store_instance is None:
+                _signal_settings_store_instance = _SignalSettingsStore(
+                    default_data_dir() / "signal_settings.json")
+    return _signal_settings_store_instance
+
+
+def _get_signal_engine() -> _SignalEngine:
+    global _signal_engine_instance
+    if _signal_engine_instance is None:
+        with _signal_engine_lock:
+            if _signal_engine_instance is None:
+                engine = _SignalEngine()
+                engine.load(default_data_dir() / "my_signals.json")
+                _signal_engine_instance = engine
+    return _signal_engine_instance
 
 
 def _current_fee_mode() -> str:
@@ -517,6 +561,12 @@ class WalletSellRequest(BaseModel):
 
 class FeeSettingsRequest(BaseModel):
     mode: str  # USDT | BNB (FEE-001, 0.7.0)
+
+
+class SignalSettingsRequest(BaseModel):
+    # MY SIGNALS (0.2.89): частковий патч; валідація значень — у сторі.
+    min_accuracy_pct: int | None = None
+    notifications: dict | None = None
 
 
 class WalletLimitOrderRequest(BaseModel):
@@ -1419,6 +1469,84 @@ async def fee_settings_set(payload: FeeSettingsRequest):
     except FeeSettingsError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return _fee_settings_payload()
+
+
+def _signal_settings_payload() -> dict:
+    settings = _get_signal_settings_store().get()
+    return {**settings, "gate_min_scored": _SIGNAL_GATE_MIN_SCORED,
+            "intervals": list(_SIGNAL_INTERVALS)}
+
+
+@app.get("/api/signals/settings")
+async def signals_settings_get():
+    return _signal_settings_payload()
+
+
+@app.post("/api/signals/settings")
+async def signals_settings_set(payload: SignalSettingsRequest):
+    patch_body: dict = {}
+    if payload.min_accuracy_pct is not None:
+        patch_body["min_accuracy_pct"] = payload.min_accuracy_pct
+    if payload.notifications is not None:
+        patch_body["notifications"] = payload.notifications
+    try:
+        _get_signal_settings_store().update(patch_body)
+    except _SignalSettingsError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return _signal_settings_payload()
+
+
+@app.get("/api/signals")
+async def signals_list():
+    engine = _get_signal_engine()
+    view = await asyncio.to_thread(engine.view)
+    settings = _get_signal_settings_store().get()
+    return {
+        **view,
+        "signals": [_my_signals.public_signal(s) for s in view["signals"]],
+        "history": [_my_signals.public_signal(s) for s in view["history"]],
+        "min_accuracy_pct": settings["min_accuracy_pct"],
+        "gate_min_scored": _SIGNAL_GATE_MIN_SCORED,
+        "assumptions": {
+            "sl_atr_mult": _my_signals.SL_ATR_MULT,
+            "tp1_atr_mult": _my_signals.TP1_ATR_MULT,
+            "tp2_atr_mult": _my_signals.TP2_ATR_MULT,
+            "expiry_bars": _my_signals.EXPIRY_BARS,
+            "fee_roundtrip_pct": _my_signals.FEE_ROUNDTRIP_PCT,
+            "slippage_per_side_pct": _my_signals.SLIPPAGE_PER_SIDE_PCT,
+        },
+    }
+
+
+@app.get("/api/signals/voting")
+async def signals_voting(symbol: str = "BTCUSDT", interval: str = "1m"):
+    if interval not in _SIGNAL_INTERVALS:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Інтервал сигналу має бути одним із {', '.join(_SIGNAL_INTERVALS)}.")
+    settings = _get_signal_settings_store().get()
+    threshold = settings["min_accuracy_pct"]
+
+    def _compute():
+        log = _get_prediction_log()
+        latest = {name: log.latest_predictions(name) for name in _SIGNAL_STRATEGIES}
+        joint = log.per_joint_stats()
+        ready = bool(joint.get("ready"))
+        gate = _my_signals.build_gate(joint.get("cells") or [], ready, threshold)
+        rows = _my_signals.voting_table(symbol, interval, latest, gate, ready, threshold,
+                                        _my_signals.now_ms())
+        return rows, ready
+
+    try:
+        rows, ready = await asyncio.to_thread(_compute)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=503, detail=f"Не вдалося порахувати право голосу моделей: {exc}") from exc
+    return {
+        "symbol": symbol, "interval": interval, "rows": rows, "gate_ready": ready,
+        "admitted_count": sum(1 for row in rows if row["admitted"]),
+        "min_accuracy_pct": threshold, "gate_min_scored": _SIGNAL_GATE_MIN_SCORED,
+    }
 
 
 @app.get("/api/wallet/status")
@@ -2948,6 +3076,103 @@ async def _paper_cycle_once() -> dict:
     summary["decisions"] = len(decisions)
     summary["funnel"] = fresh_state.get("funnel") or funnel_snapshot
     return summary
+
+
+_SIGNAL_ATR_CACHE: dict[tuple, tuple[float, int]] = {}
+_SIGNAL_ATR_TTL_MS = 300_000
+
+
+def _signal_price_from_ticker(ticker: dict):
+    def _num(key: str):
+        value = ticker.get(key) if isinstance(ticker, dict) else None
+        try:
+            return float(value) if value not in (None, "") else None
+        except (TypeError, ValueError):
+            return None
+
+    bid, ask = _num("bid"), _num("ask")
+    if bid and ask and bid > 0 and ask > 0:
+        return (bid + ask) / 2
+    return bid or ask or _num("price") or _num("lastPrice") or _num("last")
+
+
+def _signals_snapshot():
+    settings = _get_signal_settings_store().get()
+    log = _get_prediction_log()
+    latest = {name: log.latest_predictions(name) for name in _SIGNAL_STRATEGIES}
+    joint = log.per_joint_stats()
+    ready = bool(joint.get("ready"))
+    gate = _my_signals.build_gate(joint.get("cells") or [], ready, settings["min_accuracy_pct"])
+    return settings, latest, gate, ready
+
+
+def _signal_atr_for(symbol: str, interval: str, now: int):
+    cached = _SIGNAL_ATR_CACHE.get((symbol, interval))
+    if cached is not None and now - cached[1] < _SIGNAL_ATR_TTL_MS:
+        return cached[0]
+    try:
+        columns = _load_history_columns(_get_history_store(), symbol, interval)
+        value = _my_signals.atr_from_columns(columns)
+    except Exception:
+        return None
+    if value:
+        _SIGNAL_ATR_CACHE[(symbol, interval)] = (float(value), now)
+    return value
+
+
+async def _my_signals_tick() -> None:
+    engine = _get_signal_engine()
+    settings, latest, gate, ready = await asyncio.to_thread(_signals_snapshot)
+    now = _my_signals.now_ms()
+    threshold = settings["min_accuracy_pct"]
+    votes = _my_signals.collect_votes(latest, gate, ready, threshold, now)
+    active = engine.active_signals()
+    active_keys = {(s["symbol"], s["interval"]) for s in active}
+    symbols = {s["symbol"] for s in active}
+    formation_keys = [key for key in votes if key not in active_keys]
+    for symbol, _interval in formation_keys:
+        symbols.add(symbol)
+    prices: dict[str, float] = {}
+    if symbols:
+        async def _fetch(sym: str):
+            try:
+                ticker = await asyncio.wait_for(service.ticker(sym), timeout=8)
+                return sym, _signal_price_from_ticker(ticker)
+            except Exception:
+                return sym, None
+
+        for sym, price in await asyncio.gather(*(_fetch(s) for s in sorted(symbols))):
+            if price:
+                prices[sym] = price
+    atr_by_key: dict[tuple, float] = {}
+    for key in formation_keys:
+        value = await asyncio.to_thread(lambda k=key: _signal_atr_for(k[0], k[1], now))
+        if value:
+            atr_by_key[key] = float(value)
+    events = await asyncio.to_thread(
+        lambda: engine.evaluate(
+            latest_by_strategy=latest, gate=gate, gate_ready=ready, prices=prices,
+            atr_by_key=atr_by_key, now_ms=now, min_accuracy_pct=threshold))
+    for event in events:
+        if _my_signals.notification_allowed(settings, event["type"]):
+            _notification_store.emit(
+                event["level"], "signal", event["title"], event["detail"],
+                dedup_key=f"{event['signal_id']}:{event['type']}:{event['at_ms']}",
+                dedup_window_s=120.0)
+    await asyncio.to_thread(
+        lambda: engine.save(default_data_dir() / "my_signals.json"))
+
+
+async def _my_signals_loop() -> None:
+    """MY SIGNALS (0.2.89): фоновий тік рушія кожні 20 с — сигнали й сповіщення живуть незалежно від відкритої сторінки."""
+    while True:
+        try:
+            await _my_signals_tick()
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            pass  # фонова задача не кладе застосунок через недоступний журнал/ціни
+        await asyncio.sleep(20)
 
 
 async def _paper_cycle_loop() -> None:

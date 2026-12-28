@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const net = require('node:net');
 const os = require('node:os');
-const { isAllowedApiRoute, isAllowedWalletPostBody, isAllowedRiskPostBody, isAllowedProtectivePostBody, isAllowedHistoryPostBody, isAllowedPaperCyclePostBody, isAllowedRecoveryPostBody, isAllowedResourcesPostBody, isAllowedInstrumentsPostBody, isAllowedStoragePostBody, isAllowedLimitOrderPostBody, isAllowedLabPostBody, isAllowedSignalsPostBody, isAllowedNavigation, restartDelayMs, buildDevelopmentCsp, readinessRequestSignature, verifyBackendReadiness, formatLocalApiError } = require('./security.cjs');
+const { isAllowedApiRoute, isAllowedWalletPostBody, isAllowedRiskPostBody, isAllowedProtectivePostBody, isAllowedHistoryPostBody, isAllowedPaperCyclePostBody, isAllowedRecoveryPostBody, isAllowedResourcesPostBody, isAllowedInstrumentsPostBody, isAllowedStoragePostBody, isAllowedLimitOrderPostBody, isAllowedLabPostBody, isAllowedSignalsPostBody, isAllowedSignalSettingsPostBody, isAllowedNavigation, restartDelayMs, buildDevelopmentCsp, readinessRequestSignature, verifyBackendReadiness, formatLocalApiError } = require('./security.cjs');
 const { requestLocalBackend } = require('./local-backend.cjs');
 const { registerSingleInstance } = require('./single-instance.cjs');
 const { waitForBoundPort } = require('./process-ready.cjs');
@@ -80,6 +80,11 @@ const LONG_RUNNING_API_ROUTES = new Set([
   '/api/predictions/arena',
   // DIAG-001r (0.2.88): історія всіх угод може перевищувати стандартну стелю.
   '/api/wallet/trades',
+  // MY SIGNALS (0.2.89): список сигналів із історією та право голосу
+  // (joint-статистика на холодному журналі) не рвуться на стандартних стелях.
+  '/api/signals',
+  '/api/signals/settings',
+  '/api/signals/voting',
 ]);
 function isLongRunningApiRoute(route) {
   return LONG_RUNNING_API_ROUTES.has(String(route).split('?')[0]);
@@ -710,6 +715,8 @@ ipcMain.handle('wallet:post', async (event, route, body) => {
       ? isAllowedStoragePostBody(route, body)
       : typeof route === 'string' && route.startsWith('/api/wallet/limit-orders')
       ? isAllowedLimitOrderPostBody(route, body)
+      : typeof route === 'string' && route === '/api/signals/settings'
+      ? isAllowedSignalSettingsPostBody(route, body)
       : typeof route === 'string' && route.startsWith('/api/signals/')
       ? isAllowedSignalsPostBody(route, body)
       : typeof route === 'string' && route.startsWith('/api/lab/')

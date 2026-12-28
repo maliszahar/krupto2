@@ -1125,6 +1125,49 @@ export type NotificationItem = {
   id: number; ts: string; level: string; category: string; title: string; detail: string;
 };
 export type NotificationsReport = { items: NotificationItem[]; latest_id: number };
+// MY SIGNALS (0.2.89): сигнали, право голосу моделей, налаштування сповіщень.
+export type MySignalVote = {
+  direction: string; probability_up: number | null; bar_open_time_ms: number;
+  horizon_bars: number | null; accuracy_pct: number | null; scored: number;
+};
+export type MySignal = {
+  id: string; symbol: string; interval: string; direction: string; status: string;
+  created_at_ms: number; ended_at_ms?: number | null;
+  entry_price: number; sl_price: number; tp1_price: number; tp2_price: number; atr: number;
+  risk_reward_tp1: number; risk_reward_tp2: number; tp1_hit: boolean;
+  one_model: boolean; strong: boolean; admitted_count: number;
+  votes_for: number; votes_against: number; votes: Record<string, MySignalVote>;
+  current_price?: number | null; result_gross_pct?: number | null; result_net_pct?: number | null;
+  result_updated_ms?: number | null;
+  events?: {at_ms: number; status: string}[];
+};
+export type MySignalsReport = {
+  signals: MySignal[]; history: MySignal[]; active_count: number; history_total: number;
+  updated_at_ms: number | null; gate_ready: boolean;
+  min_accuracy_pct: number; gate_min_scored: number;
+  assumptions: {
+    sl_atr_mult: number; tp1_atr_mult: number; tp2_atr_mult: number;
+    expiry_bars: number; fee_roundtrip_pct: number; slippage_per_side_pct: number;
+  };
+};
+export type SignalNotifyType = 'new' | 'strong' | 'strengthened' | 'weakened' | 'invalidated' | 'tp' | 'sl' | 'completed';
+export type SignalSettings = {
+  min_accuracy_pct: number;
+  notifications: {enabled: boolean; sound: boolean; types: Record<SignalNotifyType, boolean>};
+  gate_min_scored: number; intervals: string[];
+};
+export type SignalVotingVote = {
+  direction: string; probability_up: number | null; bar_open_time_ms: number;
+  horizon_bars: number | null; fresh: boolean; counts: boolean;
+};
+export type SignalVotingRow = {
+  strategy: string; accuracy_pct: number | null; scored: number; correct: number;
+  admitted: boolean; reason: string; vote: SignalVotingVote | null;
+};
+export type SignalVotingReport = {
+  symbol: string; interval: string; rows: SignalVotingRow[]; gate_ready: boolean;
+  admitted_count: number; min_accuracy_pct: number; gate_min_scored: number;
+};
 // 0.5.0: лімітні ордери гаманця (стояння → maker-виконання за лімітною ціною).
 export type LimitOrder = {
   id: string; symbol: string; side: string; limit_price: string;
@@ -1189,7 +1232,8 @@ export const api = {
   walletLimitOrderCancel: (orderId: string) =>
     post<LimitOrder>(`/api/wallet/limit-orders/${orderId}/cancel`, {}),
   walletLimitOrdersEvaluate: () => post<LimitOrderEvaluation>('/api/wallet/limit-orders/evaluate', {}),
-  notifications: (afterId: number) => get<NotificationsReport>(`/api/notifications?after_id=${afterId}`),
+  notifications: (afterId: number, limit?: number) =>
+    get<NotificationsReport>(`/api/notifications?after_id=${afterId}${limit ? `&limit=${limit}` : ''}`),
   notificationsTest: () => post<NotificationItem>('/api/notifications/test', {}),
   riskStatus: () => get<RiskStatus>('/api/risk/status'),
   riskSettings: (riskPerTradePct:string, dailyLossLimitPct:string, maxDrawdownPct:string, maxPositions:number, minQuoteVolume24h:string, correlationThreshold:string, maxCorrelatedPositions:number) =>
@@ -1266,6 +1310,14 @@ export const api = {
     post<LabRaceReport>('/api/lab/race', {symbol, interval, budget_usdt: budgetUsdt, horizon}),
   topSignals: (interval:string, limit=8) =>
     post<TopSignalsReport>('/api/signals/top', {interval, limit}),
+  mySignals: () => get<MySignalsReport>('/api/signals'),
+  signalSettings: () => get<SignalSettings>('/api/signals/settings'),
+  saveSignalSettings: (body: {
+    min_accuracy_pct?: number;
+    notifications?: {enabled?: boolean; sound?: boolean; types?: Partial<Record<SignalNotifyType, boolean>>};
+  }) => post<SignalSettings>('/api/signals/settings', body),
+  signalVoting: (symbol: string, interval: string) =>
+    get<SignalVotingReport>(`/api/signals/voting?symbol=${symbol}&interval=${interval}`),
   historyParquetExport: (symbol:string, interval:string) =>
     post<HistoryParquetExportResult>('/api/history/parquet', {symbol, interval}),
 };

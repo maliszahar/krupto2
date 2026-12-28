@@ -1,13 +1,13 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
-import { Activity, AlertCircle, BookOpen, Check, CircleHelp, Cpu, Crosshair, ExternalLink, History, LayoutDashboard, Menu, Radar, RefreshCw, ScrollText, Search, Settings, ShieldCheck, Sparkles, Wallet, Wifi, X } from 'lucide-react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { Activity, AlertCircle, Bell, BookOpen, Check, CircleHelp, Cpu, Crosshair, ExternalLink, History, LayoutDashboard, Menu, Radar, RefreshCw, ScrollText, Search, Settings, ShieldCheck, Sparkles, TrendingUp, Wallet, Wifi, X } from 'lucide-react';
 import { MarketChart } from './components/MarketChart';
 import { WalletPanel } from './components/WalletPanel';
 import { TradeHistoryPanel } from './components/TradeHistoryPanel';
-import { api, candleSelectionMatches, fmt, type CandleSnapshot, type CoinStatistics, type HistoryDatasetStatus, type HistoryParquetStatus, type HistoryStatus, type Price, type PredictionJournalStatus, type LabRaceReport, type TopSignalsReport, type PerBarBulkStatus, type ModelArenaReport, type JointReport, type ExperimentRegistryReport, type ResourceProfileInfo, type InstrumentInfo, type InstrumentRegistryStatus, type PredictionListReport, type ProtectiveOrderInfo, type ScannerPeriod, type ScannerReport, type UniverseTicker, type WalletStatus, type SelfCheckItem, type SelfCheckReport, type NotificationItem, type StorageReport, type SystemStatus, type Universe } from './lib/api';
+import { api, candleSelectionMatches, fmt, type CandleSnapshot, type CoinStatistics, type HistoryDatasetStatus, type HistoryParquetStatus, type HistoryStatus, type Price, type PredictionJournalStatus, type LabRaceReport, type TopSignalsReport, type PerBarBulkStatus, type ModelArenaReport, type JointReport, type ExperimentRegistryReport, type ResourceProfileInfo, type InstrumentInfo, type InstrumentRegistryStatus, type PredictionListReport, type ProtectiveOrderInfo, type ScannerPeriod, type ScannerReport, type UniverseTicker, type WalletStatus, type SelfCheckItem, type SelfCheckReport, type NotificationItem, type MySignal, type MySignalsReport, type SignalNotifyType, type SignalSettings, type SignalVotingReport, type StorageReport, type SystemStatus, type Universe } from './lib/api';
 import { fmtPrice, formatReceivedTime, freshnessLabel, freshnessTitle, loadWorkspaceSettings, saveWorkspaceSettings, type WorkspaceSettings } from './lib/presentation';
 
 // Єдина версія інтерфейсу: футер колись лишився на 0.1.47, бо магія чисел не оновлювалася разом із бампами.
-const APP_VERSION = '0.2.88';
+const APP_VERSION = '0.2.89';
 const coins = [
   {symbol:'BTCUSDT', name:'Bitcoin', ticker:'BTC', color:'#f7931a', icon:'₿'},
   {symbol:'ETHUSDT', name:'Ethereum', ticker:'ETH', color:'#8b9eff', icon:'◆'},
@@ -32,6 +32,7 @@ const menuItems = [
   {label:'ДОСЛІДЖЕННЯ', items:[
     ['Битва AI',Crosshair,'Арена моделей: кожен прогноз по свічках — напрям, імовірність угору та фактичний результат; хто вгадує краще.'],
     ['Статистика монет',Activity,'Свічки, прогнози та їхня точність по кожній монеті окремо.'],
+    ['Мої сигнали',TrendingUp,'Постійні торгові сигнали консенсусу моделей із правом голосу на парі монета×інтервал: статуси життєвого циклу, SL/TP за ATR, результат після комісій і сповіщення про події.'],
     ['Навчання ШІ',Sparkles,'Навчання моделей на історії цін: бейзлайн, walk-forward, горизонти, мітки, live-прогнози та бектести вибраної монети.'],
   ]},
   {label:'СИСТЕМА', items:[
@@ -172,6 +173,52 @@ export default function App() {
   const [signalsBusy,setSignalsBusy]=useState(false);
   const [signalsLimit,setSignalsLimit]=useState('8');
   const [signalsReport,setSignalsReport]=useState<TopSignalsReport|null>(null);
+  const [mySignalsReport,setMySignalsReport]=useState<MySignalsReport|null>(null);
+  const [mySignalsNote,setMySignalsNote]=useState('');
+  const [mySignalsTab,setMySignalsTab]=useState<'ACTIVE'|'COMPLETED'|'INVALIDATED'|'HISTORY'>('ACTIVE');
+  const [expandedSignalId,setExpandedSignalId]=useState<string|null>(null);
+  const [signalSettings,setSignalSettings]=useState<SignalSettings|null>(null);
+  const [signalMinAccuracy,setSignalMinAccuracy]=useState(60);
+  const [votingSymbol,setVotingSymbol]=useState('BTCUSDT');
+  const [votingInterval,setVotingInterval]=useState('1m');
+  const [votingReport,setVotingReport]=useState<SignalVotingReport|null>(null);
+  const [votingBusy,setVotingBusy]=useState(false);
+  const [notifyLatestId,setNotifyLatestId]=useState(0);
+  const [notifyReadId,setNotifyReadId]=useState<number>(()=>{try{return Number(localStorage.getItem('crypto-ai-scalper.notifications.readId.v1')??'0')||0;}catch{return 0;}});
+  const [notifyPanelOpen,setNotifyPanelOpen]=useState(false);
+  const [notifyHistory,setNotifyHistory]=useState<NotificationItem[]>([]);
+  const mySignalsInFlightRef=useRef(false);
+  const signalSettingsSaveTimer=useRef<number|null>(null);
+  const notifyBaselineRef=useRef(false);
+  const loadMySignals=useCallback(async()=>{
+    if(mySignalsInFlightRef.current)return;
+    mySignalsInFlightRef.current=true;
+    try{ setMySignalsReport(await api.mySignals()); setMySignalsNote(''); }
+    catch(cause){ setMySignalsNote(cause instanceof Error&&cause.message?cause.message:'Не вдалося завантажити сигнали.'); }
+    finally{ mySignalsInFlightRef.current=false; }
+  },[]);
+  const loadSignalSettings=useCallback(async()=>{
+    try{
+      const data=await api.signalSettings();
+      setSignalSettings(data);
+      setSignalMinAccuracy(data.min_accuracy_pct);
+    }catch{/* блок налаштувань покаже дефолти */}
+  },[]);
+  const loadVoting=useCallback(async()=>{
+    setVotingBusy(true);
+    try{ setVotingReport(await api.signalVoting(votingSymbol.trim().toUpperCase()||'BTCUSDT',votingInterval)); }
+    catch{ setVotingReport(null); }
+    finally{ setVotingBusy(false); }
+  },[votingSymbol,votingInterval]);
+  const saveSignalThreshold=(value:number)=>{
+    setSignalMinAccuracy(value);
+    if(signalSettingsSaveTimer.current)window.clearTimeout(signalSettingsSaveTimer.current);
+    signalSettingsSaveTimer.current=window.setTimeout(()=>{
+      void api.saveSignalSettings({min_accuracy_pct:value})
+        .then(data=>{ setSignalSettings(data); void loadVoting(); void loadMySignals(); })
+        .catch(()=>void loadSignalSettings());
+    },400);
+  };
   const [signalsNote,setSignalsNote]=useState<string|null>(null);
   const [wfBusy,setWfBusy]=useState(false);
   const [historyDetailsOpen,setHistoryDetailsOpen]=useState(false);
@@ -310,6 +357,8 @@ export default function App() {
   useEffect(()=>{if(activePage!=='Статистика монет'||statsReport?.prediction_fields_ready!==false)return;const timer=setInterval(()=>void loadStatistics(),5000);return()=>clearInterval(timer)},[activePage,statsReport?.prediction_fields_ready,loadStatistics]);
   useEffect(()=>{if(activePage!=='Битва AI'||(jointReport?.ready!==false&&arenaReport?.joint_ready!==false))return;const timer=setInterval(()=>{void loadArena();void loadJoint();},5000);return()=>clearInterval(timer)},[activePage,jointReport?.ready,arenaReport?.joint_ready,loadArena,loadJoint]);
   useEffect(()=>{if(activePage==='Битва AI'){void loadPredictions();void loadArena();void loadExperiments();void loadJoint();}},[activePage,loadPredictions,loadArena,loadExperiments,loadJoint]);
+  useEffect(()=>{if(activePage!=='Мої сигнали')return; void loadMySignals(); const timer=window.setInterval(()=>void loadMySignals(),5000); return()=>window.clearInterval(timer);},[activePage,loadMySignals]);
+  useEffect(()=>{if(activePage==='Мої сигнали'){void loadSignalSettings(); void loadVoting();}},[activePage,loadSignalSettings,loadVoting]);
   // Клік по назві монети на будь-якій сторінці: обираємо монету всюди (графік,
   // гаманець), переходимо на головну панель і прокручуємо до графіка.
   const openCoin=(symbol:string)=>{
@@ -474,6 +523,14 @@ export default function App() {
         const report=await api.notifications(notifyLastIdRef.current);
         if(cancelled)return;
         notifyLastIdRef.current=report.latest_id;
+        setNotifyLatestId(report.latest_id);
+        if(!notifyBaselineRef.current){
+          notifyBaselineRef.current=true;
+          if(!localStorage.getItem('crypto-ai-scalper.notifications.readId.v1')){
+            setNotifyReadId(report.latest_id);
+            try{localStorage.setItem('crypto-ai-scalper.notifications.readId.v1',String(report.latest_id));}catch{}
+          }
+        }
         showNotifications(report.items);
       }catch{/* наступний poll повторить */}
       finally{inFlight=false}
@@ -488,6 +545,28 @@ export default function App() {
       try{localStorage.setItem(NOTIFY_SETTINGS_KEY,JSON.stringify(next))}catch{}
       return next;
     });
+  };
+  const saveSignalNotify=(patchBody:{enabled?:boolean;sound?:boolean;types?:Partial<Record<SignalNotifyType,boolean>>})=>{
+    setSignalSettings(prev=>{
+      if(!prev)return prev;
+      return {...prev,notifications:{...prev.notifications,
+        ...(patchBody.enabled!==undefined?{enabled:patchBody.enabled}:{}),
+        ...(patchBody.sound!==undefined?{sound:patchBody.sound}:{}),
+        types:{...prev.notifications.types,...(patchBody.types??{})}}};
+    });
+    if(patchBody.enabled!==undefined)updateNotifySettings({enabled:patchBody.enabled});
+    if(patchBody.sound!==undefined)updateNotifySettings({sound:patchBody.sound});
+    void api.saveSignalSettings({notifications:patchBody}).then(setSignalSettings).catch(()=>void loadSignalSettings());
+  };
+  const notifyUnread=Math.max(0,notifyLatestId-notifyReadId);
+  const toggleNotifyPanel=async()=>{
+    const open=!notifyPanelOpen;
+    setNotifyPanelOpen(open);
+    if(!open)return;
+    try{ const report=await api.notifications(0,200); setNotifyHistory(report.items); }
+    catch{ setNotifyHistory([]); }
+    setNotifyReadId(notifyLatestId);
+    try{localStorage.setItem('crypto-ai-scalper.notifications.readId.v1',String(notifyLatestId));}catch{}
   };
   const sendTestNotification=async()=>{
     try{
@@ -506,7 +585,7 @@ export default function App() {
   const [dataDirBusy,setDataDirBusy]=useState(false);
   const [dataDirNote,setDataDirNote]=useState<string|null>(null);
   const loadDataDir=async()=>{try{const info=await window.marketApi?.getDataDir?.();if(info)setDataDirInfo(info as DataDirInfo)}catch{/* одна браузерна перевірка не критична */}};
-  useEffect(()=>{if(activePage==='Налаштування')void loadDataDir()},[activePage]);
+  useEffect(()=>{if(activePage==='Налаштування'){void loadDataDir(); void loadSignalSettings();}},[activePage,loadSignalSettings]);
   const migrateDataDir=async(mode:'program'|'custom'|'default')=>{
     setDataDirBusy(true);setDataDirNote(null);
     try{
@@ -1251,8 +1330,85 @@ export default function App() {
   const signalsPanel=(
 <section className="panel system-panel signals-panel"><div className="panel-head compact"><div><h2>Топ сигналів</h2><p>Один відсоток угору на монету — обʼєднана думка моделей арени, зважена їхньою доведеною точністю. Якщо моделі сперечаються (хтось каже угору, хтось униз) — чесно пишемо «Суперечка», а не вигаданий сигнал. Рахується по свіжих закритих свічах із історії, горизонт 5 свічок.</p></div></div><div className="history-block signals-controls"><span><label>Монет у топі <select aria-label="Кількість монет у топі сигналів" value={signalsLimit} onChange={event=>setSignalsLimit(event.target.value)}><option value="5">5</option><option value="8">8</option><option value="15">15</option></select></label> <button type="button" className="data-guide-btn" disabled={signalsBusy} onClick={()=>void collectTopSignals()} title="SIG-001: кандидати — найбільші за обсягом USDT-пари Binance; монети без історії пропускаються чесно. Ваги — точність моделей з арени (сторінка «Битва AI»).">{signalsBusy?'Рахуємо сигнали…':`Топ монет (${historyInterval}) зараз`}</button></span>{signalsNote&&<small className="signals-note">{signalsNote}</small>}{signalsBusy&&<small className="signals-note">Рахуємо сигнали по свіжих закритих свічах — це може тривати довше кількох секунд.</small>}{signalsReport&&(<><div className="table-wrap lab-wrap"><table className="lab-table"><thead><tr><th>#</th><th>МОНЕТА</th><th>ШАНС УГОРУ</th><th>СИГНАЛ</th><th>ГОЛОСИ «УГОРУ»</th><th>МОДЕЛІ</th><th>KROK, % ХОДУ</th></tr></thead><tbody>{signalsReport.coins.map((coin,index)=>(<tr key={coin.symbol} className={coin.direction==='up'?'lab-leader':''}><td>{index+1}</td><td><b>{coin.symbol}</b></td><td className={coin.combined_prob_up!=null&&coin.combined_prob_up>=0.5?'up':'down'}>{coin.combined_prob_up!=null?Math.round(coin.combined_prob_up*100)+'%':'—'}</td><td>{coin.signal_label}</td><td>{coin.agreement_up_pct!=null?fmt(coin.agreement_up_pct,0)+'%':'—'}</td><td>{coin.models.map(model=><span key={model.strategy} title={`${signalModelLabel(model.strategy)}: шанс угору ${model.prob_up!=null?Math.round(model.prob_up*100)+'%':'—'}, вага ${model.weight}`}>{signalModelLabel(model.strategy)} {model.prob_up!=null?`${Math.round(model.prob_up*100)}%${model.prob_up>=0.5?'↑':'↓'}`:'—'} </span>)}</td><td>{coin.regression?`${coin.regression.predicted_return_pct>=0?'+':''}${fmt(coin.regression.predicted_return_pct)}% ${coin.regression.direction==='UP'?'↑':'↓'}`:'—'}</td></tr>))}</tbody></table></div><small>Ваги моделей: {signalsReport.weights_basis==='arena_accuracy'?(Object.entries(signalsReport.weights).filter(([,weight])=>weight>0).map(([name,weight])=>`${signalModelLabel(name)} ${fmt(weight,1)}`).join(' · ')||'—'):'рівні (арена ще не назбирала ≥30 оцінених прогнозів на модель)'}. Розглянуто кандидатів: {signalsReport.considered} із {signalsReport.candidates_total}; пропущено без історії/даних: {signalsReport.skipped.length}{signalsReport.skipped.length?` (${signalsReport.skipped.slice(0,5).map(item=>item.symbol).join(', ')}${signalsReport.skipped.length>5?'…':''})`:''}. {signalsReport.note??''}</small></>)}{!signalsReport&&<small className="signals-note">Натисніть кнопку вище — програма натренує моделі на останніх закритих свічах обраного інтервалу й покаже топ монет одним відсотком на кожну.</small>}</div></section>
   );
+  const SIGNAL_STATUS_LABELS: Record<string,string>={NEW:'Новий',ACTIVE:'Активний',STRENGTHENING:'Посилюється',WEAKENING:'Ослаб',INVALIDATED:'Скасовано',EXPIRED:'Час вийшов',COMPLETED:'Завершено'};
+  const SIGNAL_NOTIFY_LABELS: Record<SignalNotifyType,string>={new:'Новий перспективний сигнал',strong:'Сильний сигнал (високий консенсус)',strengthened:'Посилення сигналу',weakened:'Ослаблення сигналу',invalidated:'Скасування сигналу',tp:'Досягнення Take Profit',sl:'Спрацювання Stop Loss',completed:'Завершення сигналу'};
+  const signalTimeLabel=(ms?:number|null)=>ms?new Intl.DateTimeFormat('uk-UA',{timeZone:'Europe/Kyiv',day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}).format(new Date(ms)):'—';
+  const signalGateReasonLabel=(reason:string)=>({ok:'допущено',insufficient_data:'недостатньо перевірених прогнозів (<100)',below_threshold:'точність нижча за поріг',joint_not_ready:'статистика арени ще перебудовується'} as Record<string,string>)[reason]??reason;
+  const mySignalsVisible: MySignal[]=(()=>{
+    if(!mySignalsReport)return [];
+    if(mySignalsTab==='ACTIVE')return mySignalsReport.signals;
+    if(mySignalsTab==='COMPLETED')return mySignalsReport.history.filter(s=>s.status==='COMPLETED'||s.status==='EXPIRED');
+    if(mySignalsTab==='INVALIDATED')return mySignalsReport.history.filter(s=>s.status==='INVALIDATED');
+    return [...mySignalsReport.signals,...mySignalsReport.history];
+  })();
+  const mySignalsPanel=(
+<div className="panel system-panel my-signals-panel">
+  <div className="panel-head compact"><div><h2>Мої сигнали</h2>
+  <p>Постійні сигнали консенсусу моделей із правом голосу на парі монета×інтервал (щонайменше {mySignalsReport?.gate_min_scored??100} перевірених прогнозів і історична точність не нижча за поріг): SL — {mySignalsReport?.assumptions.sl_atr_mult??1}×ATR, TP1 — {mySignalsReport?.assumptions.tp1_atr_mult??2}×ATR, TP2 — {mySignalsReport?.assumptions.tp2_atr_mult??3}×ATR, час життя — {mySignalsReport?.assumptions.expiry_bars??15} свічок. Нетто-результат — мінус round-trip комісія {mySignalsReport?.assumptions.fee_roundtrip_pct??0.2}% і припущене прослизання {(mySignalsReport?.assumptions.slippage_per_side_pct??0.05)*2}% (припущення моделі, не записані виконання). Жодних ордерів і реальних коштів: це аналітика поверх журналу прогнозів. Рушій сканує у фоні кожні 20 с незалежно від відкритої сторінки; ця сторінка оновлюється кожні 5 с.{mySignalsReport?.updated_at_ms?` Останній тік сканера: ${signalTimeLabel(mySignalsReport.updated_at_ms)}.`:' Ще не було першого тіка сканера.'}</p></div>
+  <button type="button" className="text-button" onClick={()=>{void loadMySignals(); void loadVoting();}}>Оновити</button></div>
+  <div className="history-block">
+    <div><b>Право голосу AI-моделей</b> <span>Допущено для вибраної пари: <b>{votingReport?votingReport.admitted_count:'—'} із 7</b>{votingBusy?' · оновлюємо…':''}</span></div>
+    <span><label>Мінімальна точність AI-моделі для права голосу <input type="range" min={50} max={95} step={1} value={signalMinAccuracy} onChange={event=>saveSignalThreshold(Number(event.target.value))} aria-label="Мінімальна точність AI-моделі для права голосу"/> <input type="number" min={50} max={95} step={1} value={signalMinAccuracy} onChange={event=>{const value=Number(event.target.value); if(Number.isInteger(value)&&value>=50&&value<=95)saveSignalThreshold(value);}} aria-label="Мінімальна точність для права голосу, відсотки"/> %</label></span>
+    <span>
+      <label>Монета <input list="voting-coins" value={votingSymbol} onChange={event=>setVotingSymbol(event.target.value)} aria-label="Монета для таблиці права голосу" placeholder="BTCUSDT"/><datalist id="voting-coins">{coins.map(coin=><option key={coin.symbol} value={coin.symbol}/>)}</datalist></label>
+      <label> Інтервал <select value={votingInterval} onChange={event=>setVotingInterval(event.target.value)} aria-label="Інтервал для таблиці права голосу"><option value="1m">1m</option><option value="3m">3m</option><option value="5m">5m</option></select></label>
+    </span>
+    {votingReport?(<div className="table-wrap"><table><thead><tr><th>МОДЕЛЬ</th><th>ТОЧНІСТЬ</th><th>ПЕРЕВІРЕНО ПРОГНОЗІВ</th><th>ГОЛОС</th><th>ПРАВО ГОЛОСУ</th></tr></thead><tbody>
+      {votingReport.rows.map(row=>(
+        <tr key={row.strategy}>
+          <td><b>{signalModelLabel(row.strategy)}</b> <small>{row.strategy}</small></td>
+          <td>{row.accuracy_pct!=null?row.accuracy_pct.toFixed(1)+'%':'—'}</td>
+          <td>{fmt(row.scored,0)}</td>
+          <td>{row.vote?`${row.vote.direction==='UP'?'↑ угору':'↓ униз'}${row.vote.probability_up!=null?` (${Math.round(row.vote.probability_up*100)}%)`:''}${row.vote.fresh?'':' · застарілий'}`:'немає свіжого прогнозу'}</td>
+          <td>{row.admitted?<span className="signal-badge st-ACTIVE">голосує</span>:<span className="signal-badge st-INVALIDATED">не голосує</span>} <small>{signalGateReasonLabel(row.reason)}</small></td>
+        </tr>))}
+    </tbody></table></div>):<small>{votingBusy?'Рахуємо право голосу…':'Таблиця права голосу недоступна (запит упав або журнал ще не готовий).'}</small>}
+    <small>Застосування миттєве для таблиці; формування сигналів підхопить поріг з наступного тіка сканера (≤20 с). Модель без ≥{votingReport?.gate_min_scored??100} перевірених прогнозів на монеті×інтервалі не голосує, навіть із високою точністю; виключені моделі не впливають на консенсус.</small>
+  </div>
+  <div className="th-filter" role="group" aria-label="Вкладки сигналів">
+    {([['ACTIVE','Активні'],['COMPLETED','Завершені'],['INVALIDATED','Скасовані'],['HISTORY','Історія']] as const).map(([tab,label])=>(
+      <button key={tab} type="button" className="text-button" style={{fontWeight:mySignalsTab===tab?700:400,textDecoration:mySignalsTab===tab?'underline':'none'}} onClick={()=>setMySignalsTab(tab)}>{label}{mySignalsReport?` (${tab==='ACTIVE'?mySignalsReport.active_count:tab==='COMPLETED'?mySignalsReport.history.filter(s=>s.status==='COMPLETED'||s.status==='EXPIRED').length:tab==='INVALIDATED'?mySignalsReport.history.filter(s=>s.status==='INVALIDATED').length:mySignalsReport.active_count+mySignalsReport.history_total})`:''}</button>
+    ))}
+  </div>
+  {mySignalsNote&&<p className="wallet-note">{mySignalsNote}</p>}
+  {!mySignalsReport?<p className="wallet-note">Завантажуємо сигнали…</p>:(
+  <div className="table-wrap"><table>
+    <thead><tr><th>МОНЕТА</th><th>НАПРЯМ</th><th>ІНТЕРВАЛ</th><th>СТВОРЕНО</th><th>ВХІД</th><th>STOP LOSS</th><th>TAKE PROFIT 1</th><th>TAKE PROFIT 2</th><th>R/R</th><th>СТАТУС</th><th>РЕЗУЛЬТАТ</th><th>ГОЛОСИ</th></tr></thead>
+    <tbody>
+      {mySignalsVisible.slice(0,100).map(signal=>(
+        <Fragment key={signal.id}>
+          <tr onClick={()=>setExpandedSignalId(prev=>prev===signal.id?null:signal.id)} title="Деталі сигналу: голоси моделей і події" style={{cursor:'pointer'}}>
+            <td><button type="button" className="coin-link" onClick={event=>{event.stopPropagation(); openCoin(signal.symbol);}} title="Відкрити графік монети">{signal.symbol}</button></td>
+            <td className={signal.direction==='LONG'?'up':'down'}>{signal.direction==='LONG'?'LONG ↑':'SHORT ↓'}</td>
+            <td>{signal.interval}</td>
+            <td>{signalTimeLabel(signal.created_at_ms)}</td>
+            <td>{fmtPrice(signal.entry_price)}</td>
+            <td>{fmtPrice(signal.sl_price)}</td>
+            <td>{fmtPrice(signal.tp1_price)}{signal.tp1_hit?' ✓':''}</td>
+            <td>{fmtPrice(signal.tp2_price)}</td>
+            <td title={`R/R до TP1: ${signal.risk_reward_tp1} · до TP2: ${signal.risk_reward_tp2}`}>{signal.risk_reward_tp1}</td>
+            <td><span className={`signal-badge st-${signal.status}`}>{SIGNAL_STATUS_LABELS[signal.status]??signal.status}</span></td>
+            <td>{signal.result_gross_pct!=null?<span className={signal.result_gross_pct>=0?'up':'down'}>{signal.result_gross_pct>=0?'+':''}{signal.result_gross_pct.toFixed(2)}%</span>:'—'}{signal.result_net_pct!=null&&<small title="Нетто: мінус round-trip комісія та припущене прослизання"> · {signal.result_net_pct>=0?'+':''}{signal.result_net_pct.toFixed(2)}% net</small>}</td>
+            <td>{signal.votes_for}/{signal.admitted_count}{signal.one_model&&<span className="signal-flag">1 модель</span>}{signal.strong&&<span className="signal-flag">сильний консенсус</span>}</td>
+          </tr>
+          {expandedSignalId===signal.id&&(
+          <tr><td colSpan={12}>
+            <div><b>{signal.symbol} · {signal.direction} · {signal.interval}</b> — деталі <small> Поточна ціна: {signal.current_price!=null?fmtPrice(signal.current_price):'—'} · ATR: {fmt(signal.atr)} · R/R TP1 {signal.risk_reward_tp1} · TP2 {signal.risk_reward_tp2}{signal.ended_at_ms?` · завершено ${signalTimeLabel(signal.ended_at_ms)}`:''}</small></div>
+            <div className="table-wrap"><table><thead><tr><th>МОДЕЛЬ</th><th>ГОЛОС</th><th>ІМОВІРНІСТЬ УГОРУ</th><th>ТОЧНІСТЬ МОДЕЛІ</th><th>ПЕРЕВІРЕНО</th></tr></thead><tbody>
+              {Object.entries(signal.votes).map(([strategy,vote])=>(
+                <tr key={strategy}><td>{signalModelLabel(strategy)}</td><td>{vote.direction==='UP'?'↑ угору':'↓ униз'}</td><td>{vote.probability_up!=null?Math.round(vote.probability_up*100)+'%':'—'}</td><td>{vote.accuracy_pct!=null?vote.accuracy_pct.toFixed(1)+'%':'—'}</td><td>{fmt(vote.scored,0)}</td></tr>))}
+            </tbody></table></div>
+            <small>Події: {(signal.events??[]).map(event=>`${signalTimeLabel(event.at_ms)} — ${SIGNAL_STATUS_LABELS[event.status]??event.status}`).join(' · ')||'—'} · Результат: грос {signal.result_gross_pct!=null?`${signal.result_gross_pct>=0?'+':''}${signal.result_gross_pct.toFixed(2)}%`:'—'}, нетто {signal.result_net_pct!=null?`${signal.result_net_pct>=0?'+':''}${signal.result_net_pct.toFixed(2)}%`:'—'} (мінус комісія {mySignalsReport.assumptions.fee_roundtrip_pct}% і прослизання {mySignalsReport.assumptions.slippage_per_side_pct*2}% — припущення).</small>
+          </td></tr>)}
+        </Fragment>))}
+      {mySignalsVisible.length===0&&(<tr><td colSpan={12}>{mySignalsTab==='ACTIVE'?(mySignalsReport.gate_ready?'Активних сигналів немає: сканер шукає більшість допущених моделей на парі монета×інтервал. Якщо жодна модель не має ≥100 перевірених прогнозів із точністю від порога — сигнал чесно не створюється.':'Статистика арени ще перебудовується — право голосу тимчасово недоступне, нових сигналів немає.'):'Немає записів у цій вкладці.'}</td></tr>)}
+      {mySignalsVisible.length>100&&(<tr><td colSpan={12}><small>Показано перші 100; усього у вкладці: {mySignalsVisible.length}.</small></td></tr>)}
+    </tbody>
+  </table></div>)}
+  <small>Клацніть рядок — деталі сигналу (голоси, події, результат). Клацніть монету — відкрити графік. Один активний сигнал на пару монета×інтервал: дублікати не створюються.</small>
+</div>);
   const settingsPanel=(
-<div className="panel settings-panel"><div className="panel-head compact"><div><h2>Налаштування</h2><p>Параметри програми</p></div></div><label className="keep-awake-row has-tooltip" data-tooltip="Під час довгого навчання моделей ПК не засне сам, але екран може гаснути. Вимкнеться саме при закритті програми."><input type="checkbox" checked={keepAwake} onChange={event=>toggleKeepAwake(event.target.checked)}/> Не давати ПК засинати (екран може гаснути)</label><div className="data-dir-block"><b>Сповіщення</b><label className="keep-awake-row has-tooltip" data-tooltip="Сповіщення показуються поверх програми, коли щось відбувається: виконання угоди, спрацювання захисного чи лімітного ордера, блокування циклу. Вимкнення тут миттєве; серверне кільце подій при цьому просто перестає показуватися."><input type="checkbox" checked={notifySettings.enabled} onChange={event=>updateNotifySettings({enabled:event.target.checked})}/> Показувати сповіщення про угоди та події</label><label className="keep-awake-row"><input type="checkbox" checked={notifySettings.sound} disabled={!notifySettings.enabled} onChange={event=>updateNotifySettings({sound:event.target.checked})}/> Звук сповіщень</label><label className="keep-awake-row">Рівень важливості <select aria-label="Рівень важливості сповіщень" value={notifySettings.minLevel} disabled={!notifySettings.enabled} onChange={event=>updateNotifySettings({minLevel:event.target.value as NotificationSettings['minLevel']})}><option value="all">Усі події</option><option value="important">Тільки попередження та помилки</option></select></label><span><button type="button" onClick={()=>playNotificationSound('success')}>Перевірити звук</button><button type="button" onClick={()=>void sendTestNotification()}>Надіслати тестове сповіщення</button></span><small>Однакові події за хвилину не повторюються (anti-spam на сервері): звук не лунатиме серією. Тости зникають самі (звичайні — за 9 с, помилки — за 20 с) або хрестиком.</small>{notifyTestNote&&<small>{notifyTestNote}</small>}</div><div className="data-dir-block"><b>Папка даних програми</b><span>Зараз дані лежать тут: <b>{dataDirInfo?.current??system?.data_dir??'—'}</b>{dataDirInfo?` (${dataDirInfo.source==='pointer'?'папка біля програми':dataDirInfo.source==='env'?'задано змінною середовища':'стандартна папка AppData'})`:''}</span><small>Тут зберігаються історія свічок, Parquet, датасети, журнали прогнозів і гаманець. Можна тримати дані в папці програми (на тому самому диску, що й програма) або обрати іншу папку: програма зупинить сервер, скопіює та перевірить дані й перезапуститься. Стара папка не видаляється — лишається резервною копією.</small><span><button type="button" disabled={dataDirBusy||!dataDirInfo||dataDirInfo.current===dataDirInfo.programDataDir} onClick={()=>void migrateDataDir('program')}>Дані — у папці програми</button><button type="button" disabled={dataDirBusy} onClick={()=>void migrateDataDir('custom')}>Обрати іншу папку…</button>{dataDirInfo?.source==='pointer'&&<button type="button" disabled={dataDirBusy} onClick={()=>void migrateDataDir('default')}>Повернути стандартну папку (AppData)</button>}</span>{dataDirBusy&&<small>Перенесення… програма може ненадовго зависнути — іде копіювання даних.</small>}{dataDirNote&&<small>{dataDirNote}</small>}</div><p className="settings-note">Підготовка даних для аналізу та самоперевірка комп’ютера — на сторінці «Стан системи». Інші налаштування з’являтимуться в наступних етапах разом із можливостями, до яких вони належать.</p></div>
+<div className="panel settings-panel"><div className="panel-head compact"><div><h2>Налаштування</h2><p>Параметри програми</p></div></div><label className="keep-awake-row has-tooltip" data-tooltip="Під час довгого навчання моделей ПК не засне сам, але екран може гаснути. Вимкнеться саме при закритті програми."><input type="checkbox" checked={keepAwake} onChange={event=>toggleKeepAwake(event.target.checked)}/> Не давати ПК засинати (екран може гаснути)</label><div className="data-dir-block"><b>Сповіщення</b><label className="keep-awake-row has-tooltip" data-tooltip="Сповіщення показуються поверх програми, коли щось відбувається: виконання угоди, спрацювання захисного чи лімітного ордера, блокування циклу. Вимкнення тут миттєве; серверне кільце подій при цьому просто перестає показуватися."><input type="checkbox" checked={notifySettings.enabled} onChange={event=>updateNotifySettings({enabled:event.target.checked})}/> Показувати сповіщення про угоди та події</label><label className="keep-awake-row"><input type="checkbox" checked={notifySettings.sound} disabled={!notifySettings.enabled} onChange={event=>updateNotifySettings({sound:event.target.checked})}/> Звук сповіщень</label><label className="keep-awake-row">Рівень важливості <select aria-label="Рівень важливості сповіщень" value={notifySettings.minLevel} disabled={!notifySettings.enabled} onChange={event=>updateNotifySettings({minLevel:event.target.value as NotificationSettings['minLevel']})}><option value="all">Усі події</option><option value="important">Тільки попередження та помилки</option></select></label><span><button type="button" onClick={()=>playNotificationSound('success')}>Перевірити звук</button><button type="button" onClick={()=>void sendTestNotification()}>Надіслати тестове сповіщення</button></span><small>Однакові події за хвилину не повторюються (anti-spam на сервері): звук не лунатиме серією. Тости зникають самі (звичайні — за 9 с, помилки — за 20 с) або хрестиком.</small>{notifyTestNote&&<small>{notifyTestNote}</small>}</div><div className="data-dir-block"><b>Сповіщення сигналів</b><label className="keep-awake-row"><input type="checkbox" checked={signalSettings?.notifications.enabled??true} onChange={event=>saveSignalNotify({enabled:event.target.checked})}/> Усі сповіщення про сигнали</label><label className="keep-awake-row"><input type="checkbox" checked={signalSettings?.notifications.sound??notifySettings.sound} onChange={event=>saveSignalNotify({sound:event.target.checked})}/> Звук сповіщень про сигнали</label>{(Object.keys(SIGNAL_NOTIFY_LABELS) as SignalNotifyType[]).map(type=>(<label key={type} className="keep-awake-row"><input type="checkbox" checked={signalSettings?.notifications.types[type]??true} disabled={signalSettings?!signalSettings.notifications.enabled:false} onChange={event=>saveSignalNotify({types:{[type]:event.target.checked}})}/> {SIGNAL_NOTIFY_LABELS[type]}</label>))}<small>Вимкнення сповіщень не зупиняє сканування: сигнали далі формуються, оновлюються в реальному часі та зберігаються в історії розділу «Мої сигнали». Майстер-перемикач і звук синхронізуються з тостами угорі.</small></div><div className="data-dir-block"><b>Папка даних програми</b><span>Зараз дані лежать тут: <b>{dataDirInfo?.current??system?.data_dir??'—'}</b>{dataDirInfo?` (${dataDirInfo.source==='pointer'?'папка біля програми':dataDirInfo.source==='env'?'задано змінною середовища':'стандартна папка AppData'})`:''}</span><small>Тут зберігаються історія свічок, Parquet, датасети, журнали прогнозів і гаманець. Можна тримати дані в папці програми (на тому самому диску, що й програма) або обрати іншу папку: програма зупинить сервер, скопіює та перевірить дані й перезапуститься. Стара папка не видаляється — лишається резервною копією.</small><span><button type="button" disabled={dataDirBusy||!dataDirInfo||dataDirInfo.current===dataDirInfo.programDataDir} onClick={()=>void migrateDataDir('program')}>Дані — у папці програми</button><button type="button" disabled={dataDirBusy} onClick={()=>void migrateDataDir('custom')}>Обрати іншу папку…</button>{dataDirInfo?.source==='pointer'&&<button type="button" disabled={dataDirBusy} onClick={()=>void migrateDataDir('default')}>Повернути стандартну папку (AppData)</button>}</span>{dataDirBusy&&<small>Перенесення… програма може ненадовго зависнути — іде копіювання даних.</small>}{dataDirNote&&<small>{dataDirNote}</small>}</div><p className="settings-note">Підготовка даних для аналізу та самоперевірка комп’ютера — на сторінці «Стан системи». Інші налаштування з’являтимуться в наступних етапах разом із можливостями, до яких вони належать.</p></div>
   );
   // 0.2.24: тонка лінія процесу + бейдж процесу, поки йде будь-яка важка/фонова задача; 0.2.28: бейдж перейменовано на «ЗАГРУЗКА» за запитом користувача
   // (скарга користувача: під час завантаження/рахунку «Стан системи» світилося «ГОТОВО»).
@@ -1278,7 +1434,7 @@ export default function App() {
 <SysBar label="VRAM" percent={system?.vram_percent??null} color="#60a5fa"/>
 <SysBar label="HDD" percent={system?.disk_free_gb!=null&&system?.disk_total_gb?((system.disk_total_gb-system.disk_free_gb)/system.disk_total_gb*100):null} color="#a855f7"/>
 <div className="sys-item"><span className={`glow-dot ${connection}`}/><span className="sys-label">BINANCE API</span></div>
-</div></div><div className="top-right"><button type="button" className={`top-signals-btn${activePage==='Топ сигналів'?' selected':''}`} onClick={()=>setActivePage('Топ сигналів')} aria-label="Топ сигналів" title="Топ сигналів: обʼєднаний шанс угору по топ-монетах на цю хвилину"><Radar size={14}/><span>Топ сигналів</span></button><span className="topbar-safety" title="Віртуальна платформа: реальні кошти не використовуються. Програма читає відкриті ринкові дані та виконує лише віртуальні (paper) угоди у гаманці; реальні біржові ордери вона розміщувати не може."><ShieldCheck size={13}/><span className="topbar-safety-text">БЕЗПЕЧНИЙ РЕЖИМ</span></span><button type="button" className="refresh-circle has-tooltip tooltip-left" data-tooltip={retryAfterSeconds>0?`Binance тимчасово обмежив запити. Зачекайте ще приблизно ${retryAfterSeconds} с.`:'Запитати свіжі ціни п’яти основних монет у Binance зараз.'} onClick={()=>void loadPrices()} disabled={refreshing||retryAfterSeconds>0} aria-label="Оновити дані" title="Оновити дані"><RefreshCw size={15} className={refreshing?'spin':''}/>{(connection!=='connected'||priceError||universe?.error)&&<span className="refresh-alert" title="Дані зараз не оновлюються">!</span>}</button></div></header>
+</div></div><div className="top-right"><span className="notify-wrap"><button type="button" className="notify-bell-btn" onClick={()=>void toggleNotifyPanel()} aria-label="Сповіщення" title="Історія сповіщень: нові сигнали, TP/SL і зміни статусів"><Bell size={14}/><span>Сповіщення</span>{notifyUnread>0&&<span className="notify-badge">{notifyUnread>99?'99+':notifyUnread}</span>}</button>{notifyPanelOpen&&(<div className="notify-panel">{notifyHistory.length===0?<p className="wallet-note">Сповіщень поки немає.</p>:[...notifyHistory].reverse().slice(0,50).map(item=>(<button type="button" key={item.id} className="notify-item" onClick={()=>{setNotifyPanelOpen(false); if(item.category==='signal')setActivePage('Мої сигнали');}}><b>{item.title}</b><small>{item.detail}</small><small>{String(item.ts).slice(0,16).replace('T',' ')}</small></button>))}</div>)}</span><button type="button" className={`top-signals-btn${activePage==='Топ сигналів'?' selected':''}`} onClick={()=>setActivePage('Топ сигналів')} aria-label="Топ сигналів" title="Топ сигналів: обʼєднаний шанс угору по топ-монетах на цю хвилину"><Radar size={14}/><span>Топ сигналів</span></button><span className="topbar-safety" title="Віртуальна платформа: реальні кошти не використовуються. Програма читає відкриті ринкові дані та виконує лише віртуальні (paper) угоди у гаманці; реальні біржові ордери вона розміщувати не може."><ShieldCheck size={13}/><span className="topbar-safety-text">БЕЗПЕЧНИЙ РЕЖИМ</span></span><button type="button" className="refresh-circle has-tooltip tooltip-left" data-tooltip={retryAfterSeconds>0?`Binance тимчасово обмежив запити. Зачекайте ще приблизно ${retryAfterSeconds} с.`:'Запитати свіжі ціни п’яти основних монет у Binance зараз.'} onClick={()=>void loadPrices()} disabled={refreshing||retryAfterSeconds>0} aria-label="Оновити дані" title="Оновити дані"><RefreshCw size={15} className={refreshing?'spin':''}/>{(connection!=='connected'||priceError||universe?.error)&&<span className="refresh-alert" title="Дані зараз не оновлюються">!</span>}</button></div></header>
       <div className="workspace">
         
 
@@ -1308,7 +1464,7 @@ export default function App() {
           ? <WalletPanel symbols={allSymbols} activeSymbol={activeSymbol} onTradeSymbolChange={setActiveSymbol} onOpenCoin={openCoin}/>
           : activePage==='Історія операцій'
             ? <TradeHistoryPanel onOpenCoin={openCoin}/>
-            : activePage==='Топ сигналів'?signalsPanel:activePage==='Стан системи'?systemPanel:activePage==='Налаштування'?settingsPanel:activePage==='Статистика монет'?statsPanel:activePage==='Сканер монет'?scannerPanel:activePage==='Навчання ШІ'?trainingPanel:activePage==='Битва AI'?predictionsPanel:activePage!=='Панель керування'&&<div className="coming-notice"><div className="notice-icon"><Sparkles size={18}/></div><div><b>Цей розділ ще готується</b><p>Поки доступні огляд ринку, графік і віртуальний гаманець. Інші інструменти з'являтимуться після перевірки безпеки та точності.</p></div><button onClick={()=>setActivePage('Панель керування')}>Повернутися до огляду</button></div>}
+            : activePage==='Топ сигналів'?signalsPanel:activePage==='Мої сигнали'?mySignalsPanel:activePage==='Стан системи'?systemPanel:activePage==='Налаштування'?settingsPanel:activePage==='Статистика монет'?statsPanel:activePage==='Сканер монет'?scannerPanel:activePage==='Навчання ШІ'?trainingPanel:activePage==='Битва AI'?predictionsPanel:activePage!=='Панель керування'&&<div className="coming-notice"><div className="notice-icon"><Sparkles size={18}/></div><div><b>Цей розділ ще готується</b><p>Поки доступні огляд ринку, графік і віртуальний гаманець. Інші інструменти з'являтимуться після перевірки безпеки та точності.</p></div><button onClick={()=>setActivePage('Панель керування')}>Повернутися до огляду</button></div>}
 
         {activePage==='Панель керування'&&(<>
         <section className="market-overview"><div className="section-head"><div><h2>Ринок зараз</h2><p>П’ять основних монет · запит приблизно кожні 5 секунд</p></div><div className={`live-label ${connection}`}><span className="pulse-dot"/>{statusSummary}</div></div>
