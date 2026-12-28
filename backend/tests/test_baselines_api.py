@@ -377,6 +377,28 @@ def test_per_bar_bulk_failed_symbol_records_error_detail(baselines_client, monke
     assert done["error"] is None
 
 
+def test_per_bar_bulk_symbols_exclude_stablecoin_pairs(monkeypatch):
+    # 0.2.94: стабільні пари проти USDT не потрапляють у масове навчання;
+    # BTCUSDT та інші крипто-USDT лишаються, фільтр інтервалу як раніше.
+    class _Store:
+        def status(self):
+            return {"entries": [
+                {"symbol": "BTCUSDT", "interval": "1m", "candles": 500},
+                {"symbol": "USDCUSDT", "interval": "1m", "candles": 500},
+                {"symbol": "FDUSDUSDT", "interval": "1m", "candles": 500},
+                {"symbol": "TUSDUSDT", "interval": "1m", "candles": 500},
+                {"symbol": "USDPUSDT", "interval": "1m", "candles": 500},
+                {"symbol": "DAIUSDT", "interval": "1m", "candles": 500},
+                {"symbol": "ETHUSDT", "interval": "3m", "candles": 500},
+            ]}
+    monkeypatch.setattr(main_module, "_get_history_store", lambda: _Store())
+    assert main_module._per_bar_bulk_symbols("1m") == ["BTCUSDT"]
+    excluded = main_module.EXCLUDED_UNIVERSE_SYMBOLS
+    for symbol in ("USDCUSDT", "FDUSDUSDT", "TUSDUSDT", "USDPUSDT", "DAIUSDT", "SNDKBUSDT"):
+        assert symbol in excluded
+    assert "BTCUSDT" not in excluded and "ETHUSDT" not in excluded
+
+
 def test_per_bar_multi_1m5m_in_report_and_arena(baselines_client):
     # 0.2.36: на 1m за наявної історії 5m звіт має multi, а арена — рядок
     # AI5 із точністю, Brier та MAE одним записом на бар.

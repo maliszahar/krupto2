@@ -33,6 +33,7 @@ from .market import (
     BinanceRateLimitError,
     CandleDataQualityError,
     CandleOperationTimeoutError,
+    EXCLUDED_UNIVERSE_SYMBOLS,
     InstrumentNotTradingError,
     MarketService,
     POLL_INTERVAL_SECONDS,
@@ -274,7 +275,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         await service.client.close()
 
 
-app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.2.93", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app = FastAPI(title="Crypto AI Scalper Pro  2 Z API", version="0.2.94", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
 logger = logging.getLogger(__name__)
 
@@ -3129,7 +3130,7 @@ async def _my_signals_tick() -> None:
     active = engine.active_signals()
     active_keys = {(s["symbol"], s["interval"]) for s in active}
     symbols = {s["symbol"] for s in active}
-    formation_keys = [key for key in votes if key not in active_keys]
+    formation_keys = [key for key in votes if key not in active_keys and key[0] not in EXCLUDED_UNIVERSE_SYMBOLS]  # 0.2.94: стабільні пари не формують нових сигналів
     for symbol, _interval in formation_keys:
         symbols.add(symbol)
     prices: dict[str, float] = {}
@@ -4521,9 +4522,11 @@ def _per_bar_bulk_snapshot() -> dict:
 
 def _per_bar_bulk_symbols(interval: str) -> list[str]:
     status = _get_history_store().status()
+    # 0.2.94: стабільні пари з чорного списку в масове навчання не потрапляють.
     return sorted({
         str(entry["symbol"]) for entry in status["entries"]
         if entry.get("interval") == interval and int(entry.get("candles") or 0) >= 300
+        and str(entry["symbol"]) not in EXCLUDED_UNIVERSE_SYMBOLS
     })
 
 

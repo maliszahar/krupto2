@@ -240,6 +240,10 @@ export type SelfCheckReport = {
   checked_at: string;
   checks: SelfCheckItem[];
 };
+// 0.2.94: чорний список для відображення (дзеркало EXCLUDED_UNIVERSE_SYMBOLS
+// у backend/app/market.py): стабільні пари проти USDT практично не
+// коливаються — не показуємо їх у списках монет, статистиці та сигналах.
+export const EXCLUDED_SYMBOLS: ReadonlySet<string> = new Set(['SNDKBUSDT','USDCUSDT','FDUSDUSDT','TUSDUSDT','USDPUSDT','DAIUSDT']);
 export type Universe = {
   symbols: string[];
   count: number;

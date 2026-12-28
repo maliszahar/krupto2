@@ -3,11 +3,11 @@ import { Activity, AlertCircle, BookOpen, Check, CircleHelp, Cpu, Crosshair, Ext
 import { MarketChart } from './components/MarketChart';
 import { WalletPanel } from './components/WalletPanel';
 import { TradeHistoryPanel } from './components/TradeHistoryPanel';
-import { api, candleSelectionMatches, fmt, type CandleSnapshot, type CoinStatistics, type HistoryDatasetStatus, type HistoryParquetStatus, type HistoryStatus, type Price, type PredictionJournalStatus, type LabRaceReport, type TopSignalsReport, type PerBarBulkStatus, type ModelArenaReport, type JointReport, type ExperimentRegistryReport, type ResourceProfileInfo, type InstrumentInfo, type InstrumentRegistryStatus, type PredictionListReport, type ProtectiveOrderInfo, type ScannerPeriod, type ScannerReport, type UniverseTicker, type WalletStatus, type SelfCheckItem, type SelfCheckReport, type NotificationItem, type MySignal, type MySignalsReport, type SignalNotifyType, type SignalSettings, type SignalVotingReport, type StorageReport, type SystemStatus, type Universe } from './lib/api';
+import { api, candleSelectionMatches, fmt, type CandleSnapshot, type CoinStatistics, type HistoryDatasetStatus, type HistoryParquetStatus, type HistoryStatus, type Price, type PredictionJournalStatus, type LabRaceReport, type TopSignalsReport, type PerBarBulkStatus, type ModelArenaReport, type JointReport, type ExperimentRegistryReport, type ResourceProfileInfo, type InstrumentInfo, type InstrumentRegistryStatus, type PredictionListReport, type ProtectiveOrderInfo, type ScannerPeriod, type ScannerReport, type UniverseTicker, type WalletStatus, type SelfCheckItem, type SelfCheckReport, type NotificationItem, type MySignal, type MySignalsReport, type SignalNotifyType, type SignalSettings, type SignalVotingReport, type StorageReport, type SystemStatus, type Universe, EXCLUDED_SYMBOLS } from './lib/api';
 import { fmtPrice, formatReceivedTime, freshnessLabel, freshnessTitle, loadWorkspaceSettings, saveWorkspaceSettings, type WorkspaceSettings } from './lib/presentation';
 
 // Єдина версія інтерфейсу: футер колись лишився на 0.1.47, бо магія чисел не оновлювалася разом із бампами.
-const APP_VERSION = '0.2.93';
+const APP_VERSION = '0.2.94';
 const coins = [
   {symbol:'BTCUSDT', name:'Bitcoin', ticker:'BTC', color:'#f7931a', icon:'₿'},
   {symbol:'ETHUSDT', name:'Ethereum', ticker:'ETH', color:'#8b9eff', icon:'◆'},
@@ -877,7 +877,7 @@ export default function App() {
   };
   const selected=prices[activeSymbol];
   const coin=coinMeta(activeSymbol);
-  const allSymbols=useMemo(()=>{const base=[...featuredSymbols];for(const symbol of universe?.symbols??[])if(!base.includes(symbol))base.push(symbol);return base;},[universe]);
+  const allSymbols=useMemo(()=>{const base=featuredSymbols.filter(symbol=>!EXCLUDED_SYMBOLS.has(symbol));for(const symbol of universe?.symbols??[])if(!EXCLUDED_SYMBOLS.has(symbol)&&!base.includes(symbol))base.push(symbol);return base;},[universe]); // 0.2.94: чорний список стабільних пар
   const displayQuote=(symbol:string):Price|undefined=>{const live=prices[symbol];if(live)return live;const tick=universeTickers?.[symbol];if(!tick)return undefined;return {symbol,status:'TIME_UNVERIFIED',price:tick.price,change_24h_pct:tick.change_24h_pct,quote_volume_24h:tick.quote_volume_24h,high_24h:tick.high_24h||undefined,low_24h:tick.low_24h||undefined,local_receive_time:tickersFetchedAt??undefined};};
   const loadScanner=async(period:ScannerPeriod,refresh=false)=>{
     setScanLoadingPeriod(period);setScanError(null);
@@ -1235,6 +1235,7 @@ export default function App() {
   const copyErrors=async()=>{try{await navigator.clipboard.writeText(errorsText);setLogsErrorsCopied(true)}catch{setLogsErrorsCopied(false)}};
   const statsQuery=statsSearch.trim().toUpperCase();
   const statsRows=(statsReport?.coins??[])
+    .filter(row=>!EXCLUDED_SYMBOLS.has(row.symbol)) // 0.2.94: стабільні пари приховані з відображення статистики
     .filter(row=>!statsQuery||row.symbol.includes(statsQuery))
     .filter(row=>{
       const rank=row.confidence_level?.rank??(row.scored>=2000?3:row.scored>=500?2:row.scored>=100?1:0);
@@ -1441,10 +1442,11 @@ export default function App() {
   const signalGateReasonLabel=(reason:string)=>({ok:'допущено',insufficient_data:'недостатньо перевірених прогнозів (<100)',below_threshold:'точність нижча за поріг',joint_not_ready:'статистика арени ще перебудовується'} as Record<string,string>)[reason]??reason;
   const mySignalsVisible: MySignal[]=(()=>{
     if(!mySignalsReport)return [];
-    if(mySignalsTab==='ACTIVE')return mySignalsReport.signals;
-    if(mySignalsTab==='COMPLETED')return mySignalsReport.history.filter(s=>s.status==='COMPLETED'||s.status==='EXPIRED');
-    if(mySignalsTab==='INVALIDATED')return mySignalsReport.history.filter(s=>s.status==='INVALIDATED');
-    return [...mySignalsReport.signals,...mySignalsReport.history];
+    const visible=(list:MySignal[])=>list.filter(signal=>!EXCLUDED_SYMBOLS.has(signal.symbol)); // 0.2.94: стабільні пари не показуємо
+    if(mySignalsTab==='ACTIVE')return visible(mySignalsReport.signals);
+    if(mySignalsTab==='COMPLETED')return visible(mySignalsReport.history.filter(s=>s.status==='COMPLETED'||s.status==='EXPIRED'));
+    if(mySignalsTab==='INVALIDATED')return visible(mySignalsReport.history.filter(s=>s.status==='INVALIDATED'));
+    return visible([...mySignalsReport.signals,...mySignalsReport.history]);
   })();
   const mySignalsPanel=(
 <div className="panel system-panel my-signals-panel">

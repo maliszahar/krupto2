@@ -20,7 +20,11 @@ SYMBOLS = ("BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT")
 # у неї немає спот-історії/Parquet, тож датасет і самоперевірка вічно
 # попереджали про неї дарма. Список порожній за замовчуванням не буде:
 # сюди додаються лише пари, які користувач явно попросив прибрати.
-EXCLUDED_UNIVERSE_SYMBOLS = frozenset({"SNDKBUSDT"})
+# 0.2.94: стабільні пари проти USDT (USDC/FDUSD/TUSD/USDP/DAI до USDT)
+# практично не коливаються — не навчаємо на них моделі масово й не
+# показуємо у списках/топах. Сам USDT у парах із криптою лишається:
+# чорний список містить повні символи пар, а не котирувальну валюту.
+EXCLUDED_UNIVERSE_SYMBOLS = frozenset({"SNDKBUSDT", "USDCUSDT", "FDUSDUSDT", "TUSDUSDT", "USDPUSDT", "DAIUSDT"})
 _USDT_PAIR_PATTERN = re.compile(r"^[A-Z0-9]{2,20}USDT$")
 
 

@@ -1019,8 +1019,8 @@ describe('0.1.62 topbar cleanup, sidebar settings/logs, auto dataset rebuild', (
     await act(async () => { logsButton.click(); });
     const area = container.querySelector<HTMLTextAreaElement>('.logs-text')!;
     expect(area).toBeTruthy();
-    expect(area.value).toContain('Версія: 0.2.93');
-    expect(container.querySelector('footer.footer')?.textContent).toContain('0.2.93'); // футер без застарілої 0.1.47
+    expect(area.value).toContain('Версія: 0.2.94');
+    expect(container.querySelector('footer.footer')?.textContent).toContain('0.2.94'); // футер без застарілої 0.1.47
     expect(area.value).toContain('Самоперевірка:');
     const copyButton = [...container.querySelectorAll<HTMLButtonElement>('button')]
       .find(button => button.textContent?.includes('Копіювати діагностику'))!;
@@ -1131,6 +1131,22 @@ describe('0.1.63 refresh circle, heading removed, menu status word', () => {
     await renderApp();
     expect(container.querySelector('.refresh-circle')).toBeTruthy();
     expect(container.querySelector('.refresh-alert')?.textContent).toBe('!');
+  });
+
+  it('stablecoin pairs never reach coin lists even if the universe contained them (0.2.94)', async () => {
+    localStorage.setItem('crypto-ai-scalper.workspace.v1', JSON.stringify({
+      symbol: 'BTCUSDT', interval: '1m', sidebarOpen: true, page: 'Панель керування',
+    }));
+    mockedApi.universe.mockResolvedValue({
+      symbols: ['BTCUSDT', 'ETHUSDT', 'USDCUSDT', 'DAIUSDT'], count: 4,
+      featured: ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'XRPUSDT'],
+      source: 'BINANCE_EXCHANGEINFO', discovered_at: '2026-12-23T00:00:00+00:00', error: null,
+    });
+    await renderApp();
+    const tickers = [...container.querySelectorAll('b')].map(bold => bold.textContent);
+    expect(tickers).toContain('BTC');
+    expect(tickers).not.toContain('USDC');
+    expect(tickers).not.toContain('DAI');
   });
 
   it('does not flash the refresh alert for a universe-cache fallback while prices are connected (0.2.90)', async () => {
