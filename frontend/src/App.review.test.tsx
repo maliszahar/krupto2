@@ -1019,8 +1019,8 @@ describe('0.1.62 topbar cleanup, sidebar settings/logs, auto dataset rebuild', (
     await act(async () => { logsButton.click(); });
     const area = container.querySelector<HTMLTextAreaElement>('.logs-text')!;
     expect(area).toBeTruthy();
-    expect(area.value).toContain('Версія: 0.2.91');
-    expect(container.querySelector('footer.footer')?.textContent).toContain('0.2.91'); // футер без застарілої 0.1.47
+    expect(area.value).toContain('Версія: 0.2.92');
+    expect(container.querySelector('footer.footer')?.textContent).toContain('0.2.92'); // футер без застарілої 0.1.47
     expect(area.value).toContain('Самоперевірка:');
     const copyButton = [...container.querySelectorAll<HTMLButtonElement>('button')]
       .find(button => button.textContent?.includes('Копіювати діагностику'))!;
@@ -1782,21 +1782,25 @@ describe('0.2.23 per-bar predictions for all coins (bulk)', () => {
       ],
     } as never);
     await renderApp();
-    expect(container.querySelector('.arena-launch-btn')?.textContent).toContain('Йде навчання всіх монет');
+    expect(container.querySelector('.arena-launch-btn')?.textContent).toContain('ЙДЕ НАВЧАННЯ');
     expect((container.querySelector('.arena-stop-btn') as HTMLButtonElement).disabled).toBe(false);
-    expect(container.textContent).toContain('Йде навчання на таймфреймах 1m, 3m, 5m');
-    expect(container.textContent).toContain('Всього монет: 529');
-    expect(container.textContent).toContain('452 / 529 монет · 85%');
-    expect(container.textContent).toContain('Зараз у процесі: THEUSDT');
+    expect(container.textContent).toContain('ТРИВАЄ НАВЧАННЯ 7 МОДЕЛЕЙ');
+    expect(container.textContent).toContain('НАВЧАННЯ ШІ: АРЕНА 7 МОДЕЛЕЙ');
+    expect(container.textContent).toContain('В роботі: 529 монет');
+    expect(container.textContent).toContain('85% (Оброблено: 452 з 529 монет)');
+    expect(container.textContent).toContain('Зараз навчається на: THEUSDT');
+    expect(container.textContent).toContain('Залишилось приблизно: ~');
     expect(container.textContent).toContain('AI5 · Bliz (1m+5m спільна)');
     expect(container.textContent).toContain('58.2%');
     expect(container.querySelector('.arena-crown')).toBeTruthy();
     expect(container.textContent).toContain('🟢 В бою');
     expect(container.querySelector('.arena-log')?.textContent).toContain('THEUSDT');
+    expect(container.querySelectorAll('.arena-board tbody tr')[0]?.textContent).toContain('AI5');
+    expect(container.textContent).toContain('ТАБЛО ГЛАДІАТОРІВ');
     // технічні інструменти за замовчуванням згорнуті, але лишаються в DOM
     expect(container.querySelector('.arena-tools-body.closed')).toBeTruthy();
     const toggle = [...container.querySelectorAll<HTMLButtonElement>('button')]
-      .find(candidate => candidate.textContent?.includes('Розширені технічні інструменти'))!;
+      .find(candidate => candidate.textContent?.includes('Розширені технічні налаштування та кнопки'))!;
     expect(toggle).toBeTruthy();
     await act(async () => { toggle.click(); });
     expect(container.querySelector('.arena-tools-body.closed')).toBeNull();
@@ -1824,7 +1828,7 @@ describe('0.2.23 per-bar predictions for all coins (bulk)', () => {
     } as never);
     await renderApp();
     const launch = container.querySelector<HTMLButtonElement>('.arena-launch-btn')!;
-    expect(launch.textContent).toContain('▶ Запустити навчання всіх монет');
+    expect(launch.textContent).toContain('▶ ЗАПУСТИТИ');
     expect(launch.disabled).toBe(false);
     await act(async () => { launch.click(); });
     expect(mockedApi.historyPerBarAll).toHaveBeenCalledWith('1m', 5);

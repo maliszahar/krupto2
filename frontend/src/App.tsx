@@ -7,7 +7,7 @@ import { api, candleSelectionMatches, fmt, type CandleSnapshot, type CoinStatist
 import { fmtPrice, formatReceivedTime, freshnessLabel, freshnessTitle, loadWorkspaceSettings, saveWorkspaceSettings, type WorkspaceSettings } from './lib/presentation';
 
 // Єдина версія інтерфейсу: футер колись лишився на 0.1.47, бо магія чисел не оновлювалася разом із бампами.
-const APP_VERSION = '0.2.91';
+const APP_VERSION = '0.2.92';
 const coins = [
   {symbol:'BTCUSDT', name:'Bitcoin', ticker:'BTC', color:'#f7931a', icon:'₿'},
   {symbol:'ETHUSDT', name:'Ethereum', ticker:'ETH', color:'#8b9eff', icon:'◆'},
@@ -168,6 +168,10 @@ export default function App() {
   const [activityLog,setActivityLog]=useState<string[]>([]);
   const [arenaToolsOpen,setArenaToolsOpen]=useState(false);
   const bulkActivityRef=useRef('');
+  // 0.2.92: точності попереднього та поточного завантаження арени — стрілки
+  // тренду на табло показують реальну зміну між завантаженнями (без вигадок).
+  const arenaPrevAccuracyRef=useRef<Map<string,number>>(new Map());
+  const arenaFetchedAccuracyRef=useRef<Map<string,number>>(new Map());
   const [liveBusy,setLiveBusy]=useState(false);
   const [backtestBusy,setBacktestBusy]=useState(false);
   // BACKTEST-001 (0.1.104): вибір стратегії правила та виду моделі бектесту.
@@ -306,7 +310,7 @@ export default function App() {
   const loadArena=useCallback(async()=>{
     if(arenaInFlightRef.current)return;
     arenaInFlightRef.current=true;
-    try{const report=await api.predictionsArena();if(report)setArenaReport(report);}
+    try{const report=await api.predictionsArena();if(report){arenaPrevAccuracyRef.current=arenaFetchedAccuracyRef.current;const fetched=new Map<string,number>();(report.models??[]).forEach(row=>{if(row.strategy&&row.accuracy_pct!=null)fetched.set(row.strategy,row.accuracy_pct);});arenaFetchedAccuracyRef.current=fetched;setArenaReport(report);}}
     catch{/* арена необов'язкова: список прогнозів показуємо й без неї */}
     finally{arenaInFlightRef.current=false}
   },[]);
@@ -386,7 +390,7 @@ export default function App() {
         bulkActivityRef.current=key;
         if(status.error)push(`[${stamp()}] ⚠ Зупинилося на монеті ${status.done}/${status.total}: ${status.error}`);
         else if(status.cancelled)push(`[${stamp()}] ⏹ Зупинено вручну на ${status.done}/${status.total} монет: записано ${status.recorded} прогнозів`);
-        else if(status.running&&status.current)push(`[${stamp()}] ${status.current}: готово ${status.done}/${status.total} монет · записано прогнозів ${status.recorded} · перехід до наступної монети…`);
+        else if(status.running&&status.current)push(`[${stamp()}] ⚡ Усі 7 моделей переходять до обробки ${status.current} · готово ${status.done}/${status.total} монет · записано прогнозів ${status.recorded}…`);
         else if(status.running)push(`[${stamp()}] Йде навчання: ${status.done}/${status.total} монет (${status.interval??historyInterval})…`);
         else if(status.total>0)push(`[${stamp()}] ✓ Готово: ${status.done}/${status.total} монет, записано ${status.recorded} прогнозів`);
       }
@@ -1377,11 +1381,25 @@ export default function App() {
   const arenaAccuracyByStrategy=new Map<string,number>();
   (arenaReport?.models??[]).forEach(row=>{if(row.strategy&&row.accuracy_pct!=null)arenaAccuracyByStrategy.set(row.strategy,row.accuracy_pct);});
   const arenaRankedStrategies=[...arenaAccuracyByStrategy.entries()].sort((a,b)=>b[1]-a[1]).map(([strategy])=>strategy);
-  const arenaTopStrategy=arenaRankedStrategies[0];
+  // 0.2.92: табло впорядковано за спаданням точності (як макет користувача);
+  // моделі без точності лишаються внизу у вихідному порядку AI1–AI7.
+  const arenaBoardOrder=[...ARENA_MODEL_ORDER].sort((a,b)=>{
+    const accA=arenaAccuracyByStrategy.get(a);const accB=arenaAccuracyByStrategy.get(b);
+    if(accA==null&&accB==null)return ARENA_MODEL_ORDER.indexOf(a)-ARENA_MODEL_ORDER.indexOf(b);
+    if(accA==null)return 1;
+    if(accB==null)return -1;
+    return accB-accA;
+  });
+  const arenaBoardRank=(strategy:string)=>{const index=arenaRankedStrategies.indexOf(strategy);return index>=0?index+1:null;};
   const bulkRunning=Boolean(bulkStatus?.running)||perBarAllBusy;
   const bulkDoneCount=bulkStatus?.done??0;
   const bulkTotalCount=bulkStatus?.total??0;
   const bulkProgressPct=bulkTotalCount>0?Math.min(100,Math.round(bulkDoneCount/bulkTotalCount*100)):0;
+  // 0.2.92: чесна оцінка залишку часу прогону за фактичним темпом від
+  // started_at у статусі backend; без стартових даних ETA немає.
+  const bulkStartedMs=bulkStatus?.started_at?Date.parse(bulkStatus.started_at):NaN;
+  const bulkEtaMinutes=bulkRunning&&bulkDoneCount>0&&bulkTotalCount>bulkDoneCount&&Number.isFinite(bulkStartedMs)?Math.max(1,Math.round((Date.now()-bulkStartedMs)/bulkDoneCount*(bulkTotalCount-bulkDoneCount)/60000)):null;
+  const pluralMinutes=(value:number)=>value%10===1&&value%100!==11?'хвилину':value%10>=2&&value%10<=4&&(value%100<12||value%100>14)?'хвилини':'хвилин';
   const arenaModelStatus=(strategy:string)=>{
     const inThisRun=strategy!=='multi_1m5m'||!bulkStatus?.interval||bulkStatus.interval==='1m';
     if(bulkRunning&&inThisRun)return '🟢 В бою';
@@ -1394,18 +1412,19 @@ export default function App() {
       <p className="table-filter-note">{guideDatasetReady?`Датасет готовий (${guideDatasetEntry?.status} · рядків ${guideDatasetEntry?.total_rows?.toLocaleString('en-US')??'—'}) — кнопки навчання активні для ${activeSymbol} (${historyInterval}).`:`Датасет ще не готовий: натисніть «Підготувати дані» або кнопку автоматики на сторінці «Стан системи» (історія → Parquet → датасет). Кнопка «Live з історії» доступна раніше — їй потрібна лише зібрана історія ${activeSymbol}.`}</p>
       {trainingError&&<small className="history-error" role="alert">{trainingError}</small>}
       <div className="arena-launch">
+        <div className="arena-title">НАВЧАННЯ ШІ: АРЕНА 7 МОДЕЛЕЙ</div>
         <div className="arena-launch-buttons">
-          <button type="button" className="arena-launch-btn" onClick={()=>void collectPerBarPredictionsAll()} disabled={!guideDatasetReady||perBarBusy||perBarAllBusy} title="Масовий прогін тренування: прогнози по свічках моделей для всіх монет із щонайменше 300 свічок на інтервалі графіка; готові монети пропускаються без повторного тренування, прогін іде у фоні програми">{perBarAllBusy?'⏳ Йде навчання всіх монет…':'▶ Запустити навчання всіх монет'}</button>
-          <button type="button" className="arena-stop-btn" onClick={()=>{void api.historyPerBarAllCancel()}} disabled={!perBarAllBusy} title="Зупинити масовий прогін тренування у фоні програми">⏹ Зупинити</button>
+          <button type="button" className="arena-launch-btn" onClick={()=>void collectPerBarPredictionsAll()} disabled={!guideDatasetReady||perBarBusy||perBarAllBusy} title="Масовий прогін тренування: прогнози по свічках моделей для всіх монет із щонайменше 300 свічок на інтервалі графіка; готові монети пропускаються без повторного тренування, прогін іде у фоні програми">{perBarAllBusy?'⏳ ЙДЕ НАВЧАННЯ…':'▶ ЗАПУСТИТИ'}</button>
+          <button type="button" className="arena-stop-btn" onClick={()=>{void api.historyPerBarAllCancel()}} disabled={!perBarAllBusy} title="Зупинити масовий прогін тренування у фоні програми">■ ЗУПИНИТИ</button>
         </div>
-        <div className="arena-status-line" role="status">{bulkRunning?`Статус: 🟢 Йде навчання на таймфреймах 1m, 3m, 5m${bulkStatus?.interval?` (поточний інтервал: ${bulkStatus.interval})`:''} | Всього монет: ${bulkTotalCount}`:bulkStatus?.error?'Статус: 🔴 Масовий прогін зупинився з помилкою — дивіться червону нотатку вище':bulkTotalCount>0?`Статус: 💤 Навчання завершено: ${bulkDoneCount}/${bulkTotalCount} монет`:'Статус: ⚪ Очікує запуску'}</div>
+        <div className="arena-status-line" role="status">{bulkRunning?<><span>🟢 СТАТУС: ТРИВАЄ НАВЧАННЯ 7 МОДЕЛЕЙ</span><br/><span>В роботі: {bulkTotalCount} монет | Таймфрейми: [ 1m ] [ 3m ] [ 5m ]</span></>:bulkStatus?.error?<span>🔴 СТАТУС: ПРОГІН ЗУПИНИВСЯ З ПОМИЛКОЮ — дивіться червону нотатку вище</span>:bulkTotalCount>0?<span>💤 СТАТУС: НАВЧАННЯ ЗАВЕРШЕНО: {bulkDoneCount}/{bulkTotalCount} монет</span>:<span>⚪ СТАТУС: ОЧІКУЄ ЗАПУСКУ</span>}</div>
         <div className="arena-progress" role="progressbar" aria-label="Прогрес навчання всіх монет" aria-valuemin={0} aria-valuemax={100} aria-valuenow={bulkProgressPct}><span style={{width:`${bulkProgressPct}%`}}/></div>
-        <div className="arena-progress-text">{bulkTotalCount>0?`${bulkDoneCount} / ${bulkTotalCount} монет · ${bulkProgressPct}%`:'Прогрес з’явиться під час масового прогону'}</div>
-        {bulkStatus?.current&&<div className="arena-current">Зараз у процесі: <b>{bulkStatus.current}</b></div>}
+        <div className="arena-progress-text">{bulkTotalCount>0?`${bulkProgressPct}% (Оброблено: ${bulkDoneCount} з ${bulkTotalCount} монет)`:'Прогрес з’явиться під час масового прогону'}</div>
+        {bulkStatus?.current&&<div className="arena-current">Зараз навчається на: <b>{bulkStatus.current}</b>{bulkStatus.interval?` | Інтервал: ${bulkStatus.interval}`:''}{bulkEtaMinutes!=null?` | Залишилось приблизно: ~${bulkEtaMinutes} ${pluralMinutes(bulkEtaMinutes)}`:''}</div>}
       </div>
-      <div className="arena-board table-wrap"><table><thead><tr><th>МОДЕЛЬ</th><th>СТАТУС</th><th>ТАЙМФРЕЙМИ</th><th>ТОЧНІСТЬ</th><th>РЕЙТИНГ</th></tr></thead><tbody>{ARENA_MODEL_ORDER.map(strategy=>{const accuracy=arenaAccuracyByStrategy.get(strategy);const rank=arenaRankedStrategies.indexOf(strategy);return <tr key={strategy}><td><b>{arenaModelName(strategy)}</b>{arenaTopStrategy===strategy&&<span className="arena-crown" title="Найточніша модель арени за точністю"> 👑</span>}</td><td>{arenaModelStatus(strategy)}</td><td>{strategy==='multi_1m5m'?'1m / 5m':'1m / 3m / 5m'}</td><td>{accuracy!=null?accuracy.toFixed(1)+'%':'—'}</td><td>{accuracy==null?'—':`#${rank+1}`}</td></tr>;})}</tbody></table></div>
-      <div className="arena-log" aria-label="Стрічка поточної активності навчання"><div className="arena-log-title">Активність</div>{activityLog.length?activityLog.slice(-3).map((line,index)=><div className="arena-log-line" key={`${index}-${line}`}>{line}</div>):<div className="arena-log-line">Поки тихо — запустіть навчання кнопкою вище або будь-якою кнопкою в технічному блоці нижче.</div>}</div>
-      <button type="button" className="arena-tools-toggle" aria-expanded={arenaToolsOpen} onClick={()=>setArenaToolsOpen(open=>!open)}>⚙️ Розширені технічні інструменти та бектести (натисніть, щоб розгорнути)</button>
+      <div className="arena-board-title">ТАБЛО ГЛАДІАТОРІВ <span>(Хто як вгадує прямо зараз)</span></div><div className="arena-board table-wrap"><table><thead><tr><th>#</th><th>МОДЕЛЬ ШІ</th><th>МІСЦЕ В БОЮ</th><th>СТАТУС</th><th>ТАЙМФРЕЙМИ</th><th>ТОЧНІСТЬ</th></tr></thead><tbody>{arenaBoardOrder.map(strategy=>{const accuracy=arenaAccuracyByStrategy.get(strategy);const rank=arenaBoardRank(strategy);const medal=rank===1?'🥇 ':rank===2?'🥈 ':rank===3?'🥉 ':'';const previousAccuracy=arenaPrevAccuracyRef.current.get(strategy);const trend=accuracy!=null&&previousAccuracy!=null&&accuracy!==previousAccuracy?(accuracy>previousAccuracy?' ▲':' ▼'):'';return <tr key={strategy}><td>{rank??'—'}</td><td><b>{medal}{arenaModelName(strategy)}</b>{rank===1&&<div className="arena-model-sub"><span className="arena-crown" title="Найточніша модель арени за точністю">👑</span> лідер точності</div>}</td><td>{rank===1?'1-е місце':rank===2?'2-е місце':rank===3?'3-є місце':'—'}</td><td>{arenaModelStatus(strategy)}</td><td>{strategy==='multi_1m5m'?'1m / 5m':'1m / 3m / 5m'}</td><td>{accuracy!=null?accuracy.toFixed(1)+'%'+trend:'—'}</td></tr>;})}</tbody></table></div>
+      <div className="arena-log" aria-label="Стрічка поточної активності навчання"><div className="arena-log-title">Живий радар (що відбувається в цю секунду)</div>{activityLog.length?activityLog.slice(-3).map((line,index)=><div className="arena-log-line" key={`${index}-${line}`}>{line}</div>):<div className="arena-log-line">Поки тихо — запустіть навчання кнопкою вище або будь-якою кнопкою в технічному блоці нижче.</div>}</div>
+      <button type="button" className="arena-tools-toggle" aria-expanded={arenaToolsOpen} onClick={()=>setArenaToolsOpen(open=>!open)}>{arenaToolsOpen?'▼':'▶'} ⚙️ Розширені технічні налаштування та кнопки (Натисніть, щоб розгорнути)</button>
       <div className={arenaToolsOpen?'arena-tools-body':'arena-tools-body closed'}>
       <div className="history-block">
         <button type="button" onClick={()=>void collectBaselines()} disabled={!guideDatasetReady||baselinesBusy} title="Базові правила руху ціни на тестових даних — точка відліку для моделей">{baselinesBusy?'Міряємо…':`Бейзлайн ${activeSymbol}`}</button>
