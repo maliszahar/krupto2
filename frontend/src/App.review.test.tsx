@@ -1019,8 +1019,8 @@ describe('0.1.62 topbar cleanup, sidebar settings/logs, auto dataset rebuild', (
     await act(async () => { logsButton.click(); });
     const area = container.querySelector<HTMLTextAreaElement>('.logs-text')!;
     expect(area).toBeTruthy();
-    expect(area.value).toContain('Версія: 0.2.92');
-    expect(container.querySelector('footer.footer')?.textContent).toContain('0.2.92'); // футер без застарілої 0.1.47
+    expect(area.value).toContain('Версія: 0.2.93');
+    expect(container.querySelector('footer.footer')?.textContent).toContain('0.2.93'); // футер без застарілої 0.1.47
     expect(area.value).toContain('Самоперевірка:');
     const copyButton = [...container.querySelectorAll<HTMLButtonElement>('button')]
       .find(button => button.textContent?.includes('Копіювати діагностику'))!;
@@ -2429,32 +2429,12 @@ describe('0.2.69 combined top signals menu page (SIG-001)', () => {
       note: 'Це довідка за минулими свічами, не фінансова порада.',
     } as never);
     await renderApp();
-    // 0.2.69: топ сигналів — окремий пункт меню (і кнопка праворуч угорі), а не блок
-    // десь унизу «Стан системи»; клік по пункту меню відкриває його сторінку.
-    expect(container.querySelector('.top-signals-btn')?.textContent).toContain('Топ сигналів');
+    // 0.2.93 (запит користувача): кнопки «Топ сигналів» у шапці та пункту меню
+    // «Топ сигналів» більше немає — сигнали й сповіщення живуть у «Моїх сигналах».
+    expect(container.querySelector('.top-signals-btn')).toBeNull();
     const navButton = [...container.querySelectorAll<HTMLButtonElement>('nav .nav-item')]
-      .find(candidate => candidate.textContent?.includes('Топ сигналів'))!;
-    expect(navButton).toBeTruthy();
-    await act(async () => { navButton.click(); });
-    expect(container.querySelector('.signals-panel h2')?.textContent).toBe('Топ сигналів');
-    const select = container.querySelector<HTMLSelectElement>('select[aria-label="Кількість монет у топі сигналів"]')!;
-    expect(select).not.toBeNull();
-    const setter = Object.getOwnPropertyDescriptor(
-      window.HTMLSelectElement.prototype, 'value')?.set!;
-    setter.call(select, '5');
-    select.dispatchEvent(new Event('change', {bubbles: true}));
-    const button = [...container.querySelectorAll<HTMLButtonElement>('button')]
-      .find(candidate => candidate.textContent?.includes('Топ монет'))!;
-    expect(button).toBeTruthy();
-    await act(async () => { button.click(); });
-    expect(mockedApi.topSignals).toHaveBeenCalledWith('1m', 5);
-    expect(container.textContent).toContain('BTCUSDT');
-    expect(container.textContent).toContain('72%');
-    expect(container.textContent).toContain('Сильний угору');
-    expect(container.textContent).toContain('Суперечка моделей');
-    expect(container.textContent).toContain('Genri 80%');
-    expect(container.textContent).toContain('Krok');
-    expect(container.textContent).toContain('SOLUSDT');
+      .find(candidate => candidate.textContent?.includes('Топ сигналів'));
+    expect(navButton).toBeUndefined();
   });
 });
 
@@ -2961,8 +2941,8 @@ describe('My Signals page (MY SIGNALS, 0.2.89)', () => {
       ],
     } as never);
     await renderApp();
-    // Дзвіночок сповіщень із лічильником — у шапці.
-    expect([...container.querySelectorAll('button')].some(b => b.textContent?.includes('Сповіщення'))).toBe(true);
+    // 0.2.93 (запит користувача): кнопки «Сповіщення» (дзвіночка) в шапці більше немає.
+    expect(container.querySelector('.notify-bell-btn')).toBeNull();
     const navButton = [...container.querySelectorAll('button')].find(b => b.textContent?.includes('Мої сигнали'));
     expect(navButton).toBeTruthy();
     await act(async () => { navButton!.click(); });

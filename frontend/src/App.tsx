@@ -1,5 +1,5 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
-import { Activity, AlertCircle, Bell, BookOpen, Check, CircleHelp, Cpu, Crosshair, ExternalLink, History, LayoutDashboard, Menu, Radar, RefreshCw, ScrollText, Search, Settings, ShieldCheck, Sparkles, TrendingUp, Wallet, Wifi, X } from 'lucide-react';
+import { Activity, AlertCircle, BookOpen, Check, CircleHelp, Cpu, Crosshair, ExternalLink, History, LayoutDashboard, Menu, RefreshCw, ScrollText, Search, Settings, ShieldCheck, Sparkles, TrendingUp, Wallet, Wifi, X } from 'lucide-react';
 import { MarketChart } from './components/MarketChart';
 import { WalletPanel } from './components/WalletPanel';
 import { TradeHistoryPanel } from './components/TradeHistoryPanel';
@@ -7,7 +7,7 @@ import { api, candleSelectionMatches, fmt, type CandleSnapshot, type CoinStatist
 import { fmtPrice, formatReceivedTime, freshnessLabel, freshnessTitle, loadWorkspaceSettings, saveWorkspaceSettings, type WorkspaceSettings } from './lib/presentation';
 
 // Єдина версія інтерфейсу: футер колись лишився на 0.1.47, бо магія чисел не оновлювалася разом із бампами.
-const APP_VERSION = '0.2.92';
+const APP_VERSION = '0.2.93';
 const coins = [
   {symbol:'BTCUSDT', name:'Bitcoin', ticker:'BTC', color:'#f7931a', icon:'₿'},
   {symbol:'ETHUSDT', name:'Ethereum', ticker:'ETH', color:'#8b9eff', icon:'◆'},
@@ -23,7 +23,6 @@ const menuItems = [
   {label:'ОГЛЯД', items:[
     ['Панель керування',LayoutDashboard,'Головний екран: ціни основних монет, пошук по всьому універсу USDT, графік, віртуальний гаманець і стан системи.'],
     ['Сканер монет',Search,'Рух монет за 1г / 24г / 7д / 30д по всьому універсу Binance — лише за закритими свічками.'],
-    ['Топ сигналів',Radar,'Об’єднаний шанс угору по топ-монетах на цю хвилину: думка моделей арени одним відсотком на монету, із чесною «Суперечкою моделей», коли вони сперечаються.'],
   ]},
   {label:'ВІРТУАЛЬНА ТОРГІВЛЯ', items:[
     ['Віртуальний гаманець',Wallet,'Віртуальні USDT: створення рахунку, ручні купівля/продаж, позиції та комісії. Реальні кошти не використовуються.'],
@@ -201,10 +200,6 @@ export default function App() {
   const [votingInterval,setVotingInterval]=useState('1m');
   const [votingReport,setVotingReport]=useState<SignalVotingReport|null>(null);
   const [votingBusy,setVotingBusy]=useState(false);
-  const [notifyLatestId,setNotifyLatestId]=useState(0);
-  const [notifyReadId,setNotifyReadId]=useState<number>(()=>{try{return Number(localStorage.getItem('crypto-ai-scalper.notifications.readId.v1')??'0')||0;}catch{return 0;}});
-  const [notifyPanelOpen,setNotifyPanelOpen]=useState(false);
-  const [notifyHistory,setNotifyHistory]=useState<NotificationItem[]>([]);
   const mySignalsInFlightRef=useRef(false);
   const signalSettingsSaveTimer=useRef<number|null>(null);
   const notifyBaselineRef=useRef(false);
@@ -563,14 +558,7 @@ export default function App() {
         const report=await api.notifications(notifyLastIdRef.current);
         if(cancelled)return;
         notifyLastIdRef.current=report.latest_id;
-        setNotifyLatestId(report.latest_id);
-        if(!notifyBaselineRef.current){
-          notifyBaselineRef.current=true;
-          if(!localStorage.getItem('crypto-ai-scalper.notifications.readId.v1')){
-            setNotifyReadId(report.latest_id);
-            try{localStorage.setItem('crypto-ai-scalper.notifications.readId.v1',String(report.latest_id));}catch{}
-          }
-        }
+        if(!notifyBaselineRef.current)notifyBaselineRef.current=true; // 0.2.93: baseline-прапор лишився для першого опитування; відмітка прочитаності була лише для бейджа дзвіночка
         showNotifications(report.items);
       }catch{/* наступний poll повторить */}
       finally{inFlight=false}
@@ -597,16 +585,6 @@ export default function App() {
     if(patchBody.enabled!==undefined)updateNotifySettings({enabled:patchBody.enabled});
     if(patchBody.sound!==undefined)updateNotifySettings({sound:patchBody.sound});
     void api.saveSignalSettings({notifications:patchBody}).then(setSignalSettings).catch(()=>void loadSignalSettings());
-  };
-  const notifyUnread=Math.max(0,notifyLatestId-notifyReadId);
-  const toggleNotifyPanel=async()=>{
-    const open=!notifyPanelOpen;
-    setNotifyPanelOpen(open);
-    if(!open)return;
-    try{ const report=await api.notifications(0,200); setNotifyHistory(report.items); }
-    catch{ setNotifyHistory([]); }
-    setNotifyReadId(notifyLatestId);
-    try{localStorage.setItem('crypto-ai-scalper.notifications.readId.v1',String(notifyLatestId));}catch{}
   };
   const sendTestNotification=async()=>{
     try{
@@ -1564,7 +1542,7 @@ export default function App() {
 <SysBar label="VRAM" percent={system?.vram_percent??null} color="#60a5fa"/>
 <SysBar label="HDD" percent={system?.disk_free_gb!=null&&system?.disk_total_gb?((system.disk_total_gb-system.disk_free_gb)/system.disk_total_gb*100):null} color="#a855f7"/>
 <div className="sys-item"><span className={`glow-dot ${connection}`}/><span className="sys-label">BINANCE API</span></div>
-</div></div><div className="top-right"><span className="notify-wrap"><button type="button" className="notify-bell-btn" onClick={()=>void toggleNotifyPanel()} aria-label="Сповіщення" title="Історія сповіщень: нові сигнали, TP/SL і зміни статусів"><Bell size={14}/><span>Сповіщення</span>{notifyUnread>0&&<span className="notify-badge">{notifyUnread>99?'99+':notifyUnread}</span>}</button>{notifyPanelOpen&&(<div className="notify-panel">{notifyHistory.length===0?<p className="wallet-note">Сповіщень поки немає.</p>:[...notifyHistory].reverse().slice(0,50).map(item=>(<button type="button" key={item.id} className="notify-item" onClick={()=>{setNotifyPanelOpen(false); if(item.category==='signal')setActivePage('Мої сигнали');}}><b>{item.title}</b><small>{item.detail}</small><small>{String(item.ts).slice(0,16).replace('T',' ')}</small></button>))}</div>)}</span><button type="button" className={`top-signals-btn${activePage==='Топ сигналів'?' selected':''}`} onClick={()=>setActivePage('Топ сигналів')} aria-label="Топ сигналів" title="Топ сигналів: обʼєднаний шанс угору по топ-монетах на цю хвилину"><Radar size={14}/><span>Топ сигналів</span></button><span className="topbar-safety" title="Віртуальна платформа: реальні кошти не використовуються. Програма читає відкриті ринкові дані та виконує лише віртуальні (paper) угоди у гаманці; реальні біржові ордери вона розміщувати не може."><ShieldCheck size={13}/><span className="topbar-safety-text">БЕЗПЕЧНИЙ РЕЖИМ</span></span><button type="button" className="refresh-circle has-tooltip tooltip-left" data-tooltip={retryAfterSeconds>0?`Binance тимчасово обмежив запити. Зачекайте ще приблизно ${retryAfterSeconds} с.`:'Запитати свіжі ціни п’яти основних монет у Binance зараз.'} onClick={()=>void loadPrices()} disabled={refreshing||retryAfterSeconds>0} aria-label="Оновити дані" title="Оновити дані"><RefreshCw size={15} className={refreshing?'spin':''}/>{(connection==='disconnected'||connection==='degraded'||priceError)&&<span className="refresh-alert" title={priceError?`Не вдалося оновити ціну вибраної монети: ${priceError}`:'Дані цін зараз не оновлюються'}>!</span>}</button></div></header>
+</div></div><div className="top-right"><span className="topbar-safety" title="Віртуальна платформа: реальні кошти не використовуються. Програма читає відкриті ринкові дані та виконує лише віртуальні (paper) угоди у гаманці; реальні біржові ордери вона розміщувати не може."><ShieldCheck size={13}/><span className="topbar-safety-text">БЕЗПЕЧНИЙ РЕЖИМ</span></span><button type="button" className="refresh-circle has-tooltip tooltip-left" data-tooltip={retryAfterSeconds>0?`Binance тимчасово обмежив запити. Зачекайте ще приблизно ${retryAfterSeconds} с.`:'Запитати свіжі ціни п’яти основних монет у Binance зараз.'} onClick={()=>void loadPrices()} disabled={refreshing||retryAfterSeconds>0} aria-label="Оновити дані" title="Оновити дані"><RefreshCw size={15} className={refreshing?'spin':''}/>{(connection==='disconnected'||connection==='degraded'||priceError)&&<span className="refresh-alert" title={priceError?`Не вдалося оновити ціну вибраної монети: ${priceError}`:'Дані цін зараз не оновлюються'}>!</span>}</button></div></header>
       <div className="workspace">
         
 

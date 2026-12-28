@@ -141,6 +141,9 @@
 .arena-board-title span{color:#7e8ba0;font-weight:500;text-transform:none}
 .arena-model-sub{color:#f5c451;font-size:9px;margin-top:2px}
 .arena-tools-toggle{text-transform:uppercase;letter-spacing:.04em}
+html{scrollbar-gutter:stable}
+.sys-value{font-variant-numeric:tabular-nums}
+.nav-status-chip{min-width:60px;text-align:center}
 @keyframes trainingPulse{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.55;transform:scale(.78)}}
 .system-busy-line{height:3px;border-radius:999px;background:rgba(56,189,248,.14);overflow:hidden;margin:0 0 10px}
 .system-busy-line span{display:block;height:100%;width:35%;border-radius:999px;background:linear-gradient(90deg,transparent,#38bdf8,transparent);animation:systemBusySlide 1.2s ease-in-out infinite}
